@@ -90,7 +90,12 @@ returns that mate to native tools only; do not delete its native session.
   listing can disclose content and names to the model provider. The gateway hides
   upstream descriptions, not the data the operator chose to authorize.
 * **Skills and CLIs:** `skill_list`/`skill_read` expose the approved installed instructions
-  and references without a second copy under the shared project. The gateway runs
+  and references without a second copy under the shared project. The Antigravity views
+  of daily-brief, mail and calendar are generated from the tools exposed to that mate:
+  they never serve the operator's raw setup instructions or references. Without a configured
+  Google broker and account aliases the built-in account tools are absent. The brief
+  marks uncheckable sections unavailable and continues (not “no events” or “no mail”).
+  Configured access is not proof that a live provider query succeeded. The gateway runs
   the installed todo, kitchen and COROS CLIs in that mate's cwd. The health refresh
   only performs incremental wellness sync (including cache updates), never FIT repair.
   Official health credentials stay local to that subprocess. For Gmail and Calendar,
@@ -105,7 +110,10 @@ returns that mate to native tools only; do not delete its native session.
   changes, board/meal edits and inter-mate sends require a separate local
   `/review ID` followed by `/allow ID`. Review displays the requested arguments
   on the **local console**: do not record that console when reviewing private data.
-  A refused, expired or stale action is not executed. Normal Telegram/Lark finals
+  A refused, expired or stale action is not executed. When a local review is denied
+  or times out, the Channel reports the kind of step not taken, not its arguments
+  or the approval ID. A useful partial answer remains visible; a cancelled turn is
+  not replayed. Approvals stay in the local console. Normal Telegram/Lark finals
   are delivered by Channel, not by a second manual reply. Enabling a tool does
   not schedule a brief or prove that any particular real account is authorized.
 * **Web and documents:** use native Gemini web search with links for news, weather

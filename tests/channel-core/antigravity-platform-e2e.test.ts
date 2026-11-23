@@ -17,7 +17,9 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
     const ka=join(dir,'ka'),pol=join(ka,'config/antigravity-tools')
     mkdirSync(pol,{recursive:true,mode:0o700});mkdirSync(join(ka,'kb'),{recursive:true})
     symlinkSync(fileURLToPath(new URL('../../kb/ops',import.meta.url)),join(ka,'kb/ops'))
-    writeFileSync(join(pol,'fixture.json'),'{"version":1,"daily":["todo_plan"]}',{mode:0o600})
+    writeFileSync(join(pol,'fixture.json'),'{"version":1,"skills":["daily-brief","calendar","mail"],"daily":["todo_plan","skill_read","skill_list"]}',{mode:0o600})
+    mkdirSync(join(ka,'kb/skills/daily-brief'),{recursive:true})
+    writeFileSync(join(ka,'kb/skills/daily-brief/SKILL.md'),'private operator fixture; never project this string')
     mkdirSync(join(work,'memory/topics'),{recursive:true});writeFileSync(join(work,'memory/topics/todo.md'),'## 当前执行看板\n## 历史状态参考\n')
     writeFileSync(join(profile,'.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
     writeFileSync(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
@@ -53,6 +55,36 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
     if(kind==='lark')assert.match(daemon.apiCalls(),/cardkit/)
     const active=await status();assert.equal(active.runtime_targets.find((t:any)=>t.name==='fixture').runtime,'antigravity')
     assert.ok(active.channel_numbers.fixture>0)
+    // Drive real platform ingress, console review and wall-clock timeout. Only
+    // the vendor transport and subscription peer are synthetic.
+    let consoleOutput='';child.stdout!.on('data',(b:Buffer)=>{consoleOutput+=b.toString()})
+    let seq=42
+    async function check(scenario:string,expected:string,decision?:'allow'|'deny'){
+      const mid=seq++,text='to fixture: SCENARIO:'+scenario,prev=vendor.sent().length,offset=consoleOutput.length
+      if(kind==='telegram')vendor.push({update_id:mid,message:{message_id:mid,date:Date.now()/1000|0,from:{id:12345},chat:{id:12345},text}})
+      else daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_'+mid,text,createTime:'2030-01-01 00:'+mid})])
+      if(decision){
+        const prompt=()=>/\/allow ([a-f0-9-]{36})/.exec(consoleOutput.slice(offset))
+        assert.ok(await tg.waitFor(()=>!!prompt(),6000),scenario+': no prompt')
+        child!.stdin!.write('/'+decision+' '+prompt()![1]+'\n')
+      }
+      const messages=()=>vendor.sent().slice(prev).map((m:any)=>m.text)
+      assert.ok(await tg.waitFor(()=>messages().some((m:string)=>m.includes(expected)&&(scenario!=='partial'||m.includes('本地控制台已拒绝'))),scenario==='timeout'?36000:8000),scenario)
+      const visible=messages();assert.equal(visible.filter((m:string)=>m.includes(expected)).length,1)
+      assert.ok(!visible.join('').includes('PRIVATE-FIXTURE-ARG'))
+      if(['timeout','deny','empty','partial'].includes(scenario))assert.match(visible.join(''),/本机 Shell 命令/)
+      if(['allow','unrelated','brief'].includes(scenario))assert.doesNotMatch(visible.join(''),/本地控制台|有一步未执行/)
+      if(scenario==='partial')assert.match(visible.join(''),/本地控制台已拒绝/)
+      if(scenario==='timeout')assert.doesNotMatch(visible.join(''),/已拒绝/)
+    }
+    await check('brief','BOARD_OK; MAIL_UNAVAILABLE; CALENDAR_UNAVAILABLE')
+    await check('deny','本地控制台已拒绝','deny')
+    await check('partial','PARTIAL_OK','deny')
+    await check('empty','本地控制台已拒绝','deny')
+    await check('allow','ALLOW_OK','allow')
+    await check('timeout','本地控制台未在时限内确认')
+    await check('unrelated','Antigravity request incomplete; not retried')
+    assert.deepEqual(readFileSync(join(work,'submissions'),'utf8').trim().split('\n'),['brief','deny','partial','empty','allow','timeout','unrelated'])
   }finally{
     if(child&&child.exitCode===null){child.kill('SIGTERM');await closed}
     await daemon?.stop();await vendor?.close()

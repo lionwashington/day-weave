@@ -4,7 +4,7 @@ import {appendFile,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 const mode=process.argv[2], work=process.cwd(),profile=process.env.HOME
-let id,model='gemini-a',pending,permit,server
+let id,model='gemini-a',pending,permit,server,approvalCase
 const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\n')
 const result=(id,result)=>send({id,result})
 const delta=(sid,text)=>send({method:'session/update',params:{sessionId:sid,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
@@ -12,6 +12,15 @@ const opts=()=>[{id:'gemini-model',name:'Model',type:'select',category:'model',c
   options:[{group:'available',name:'Available',options:[{value:'gemini-a',name:'A'},{value:'gemini-b',name:'B'},{value:'unrelated',name:'Other'}]}]}]
 async function handle(msg){
   const p=msg.params??{}
+  if(!msg.method && msg.id===778){
+    const selected=msg.result.outcome.outcome==='selected'
+    if(selected!==(approvalCase==='allow'))throw Error('unexpected permission grant')
+    if(selected||approvalCase==='partial'){
+      delta(id,selected?'ALLOW_OK':'PARTIAL_OK');result(permit,{stopReason:'end_turn'})
+    }else if(approvalCase==='empty'){result(permit,{stopReason:'end_turn'})}
+    else result(permit,{stopReason:'cancelled'})
+    return
+  }
   if(!msg.method && msg.id===777){delta(id,msg.result.outcome.outcome);result(permit,{stopReason:'end_turn'});return}
   if(msg.method==='initialize'){
     result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:'fixture'},
@@ -39,6 +48,20 @@ async function handle(msg){
     const list=await rpc('tools/list',{},2);if(!list.result.tools.some(t=>t.name==='todo_plan'))throw Error('missing daily tool')
     const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
     const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
+    const scenario=/SCENARIO:(deny|timeout|partial|allow|empty|unrelated|brief)$/.exec(p.prompt.at(-1).text)?.[1]
+    if(scenario){
+      await appendFile(join(work,'submissions'),scenario+'\n')
+      if(scenario==='unrelated'){send({id:msg.id,error:{code:-32603,message:'PRIVATE-FIXTURE-ARG'}});return}
+      if(scenario==='brief'){
+        const guide=await rpc('tools/call',{name:'skill_read',arguments:{skill:'daily-brief'}},4)
+        const body=guide.result.content[0].text
+        if(guide.result.isError||!body.includes('Email: unavailable')||!body.includes('Calendar: unavailable')||/keyring|gogcli/i.test(body))throw Error('unsafe guide')
+        delta(id,'BOARD_OK; MAIL_UNAVAILABLE; CALENDAR_UNAVAILABLE');result(msg.id,{stopReason:'end_turn'});return
+      }
+      permit=msg.id;approvalCase=scenario
+      send({id:778,method:'session/request_permission',params:{sessionId:id,toolCall:{toolCallId:'call_fixture',kind:'execute',title:'PRIVATE-FIXTURE-ARG'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+      return
+    }
     await writeFile(join(work,'turn-active'),'1');let released=false
     for(let i=0;i<160;i++){try{await readFile(join(work,'finish-turn'));released=true;break}catch{await new Promise(ok=>setTimeout(ok,50))}}if(!released)throw Error('missing release')}
   if(text==='drop'){process.exit(3)}

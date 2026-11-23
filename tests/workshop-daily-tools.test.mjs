@@ -33,6 +33,25 @@ test('SDK wire auth, list, no real paths in descriptions, missing/private skills
  for(const [n,a] of [['skill_read',{skill:'not-authorized'}],['skill_read',{skill:'mail',reference:'../../x'}],['todo_plan',{file:'/etc/passwd'}],['gmail_search',{account:'demo',query:'--help'}],['gmail_get',{account:'other',id:'x'}]])assert.equal((await call(n,a)).isError,true)
  assert.match((await call('skill_read',{skill:'daily-brief'})).content[0].text,/review_candidates/)
 })
+test('unbound mail and calendar cannot leak operating instructions directly or via the daily brief',async t=>{
+ const {call,c,data,g,s}=await setup(t,f=>({policy:{...f.policy,accounts:{},unattended:['gmail_search']}}))
+ const listed=(await c.listTools()).tools.map(t=>t.name)
+ for(const n of ['google_accounts','gmail_search','calendar_list'])assert.ok(!listed.includes(n))
+ assert.equal(g.autoRead({kind:'other',toolCallId:'call_test',name:'mcp_'+s.name+'_gmail_search'}),false)
+ const skills=await data('skill_list');assert.ok(skills.includes('daily-brief'));assert.ok(!skills.includes('mail')&&!skills.includes('calendar'))
+ for(const n of ['mail','calendar'])assert.ok((await call('skill_read',{skill:n})).isError)
+ const guide=(await call('skill_read',{skill:'daily-brief'})).content[0].text
+ assert.match(guide,/todo_plan/);assert.match(guide,/Email: unavailable/);assert.match(guide,/Calendar: unavailable/)
+ assert.doesNotMatch(guide,/gogcli|keyring|auth list|gmail_search|calendar_list/);assert.ok((await call('skill_read',{skill:'daily-brief',reference:'references/setup.md'})).isError)
+})
+test('bound account with only mail search projects that operation, not writes or calendar',async t=>{
+ const {call,data}=await setup(t,f=>({policy:{...f.policy,daily:['skill_read','skill_list','gmail_search','google_accounts']}}))
+ assert.deepEqual((await data('skill_list')).filter(n=>['mail','calendar'].includes(n)),['mail'])
+ for(const skill of ['mail','daily-brief']){
+  const r=await call('skill_read',{skill});assert.ok(!r.isError)
+  assert.match(r.content[0].text,/gmail_search/);assert.doesNotMatch(r.content[0].text,/gmail_send|calendar_list|gogcli|keyring|auth list/)
+ }
+})
 test('real deterministic CLIs: board, health cache, kitchen, aliases; scoped Google argv',async t=>{
  const {f,data}=await setup(t)
  assert.equal((await data('todo_plan',{date:'2031-04-03'})).user_actions[0].title,f.nonce)

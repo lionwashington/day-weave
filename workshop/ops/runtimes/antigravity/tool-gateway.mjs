@@ -7,6 +7,7 @@ import {constants} from 'node:fs'
 import {join,isAbsolute,resolve,relative} from 'node:path'
 import {dep} from './deps.mjs'
 import {catalog,invokeDaily} from './daily-tools.mjs'
+import {accountTool} from './workflow-guides.mjs'
 const {z}=dep('zod')
 const {Server}=dep('@modelcontextprotocol/sdk/server/index.js')
 const {StreamableHTTPServerTransport}=dep('@modelcontextprotocol/sdk/server/streamableHttp.js')
@@ -57,9 +58,11 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
  const serviceHome=await realpath(p.serviceHome||privateHome)
  const inside=(root,path)=>{const r=relative(root,path);return !r||(!r.startsWith('../')&&r!=='..'&&!isAbsolute(r))}
  if(inside(cwd,serviceHome)||inside(home,serviceHome)||inside(serviceHome,home))fail()
- const ctx={...p,cwd,ka,serviceHome}
  const defs=new Map(),links=[],clients=new Set(),failed=new Set()
- for(const name of p.daily){const d=catalog.get(name);defs.set(name,{description:d.desc,inputSchema:z.toJSONSchema(d.schema,{target:'draft-7'}),write:d.write,run:async a=>asText(await invokeDaily(name,a,ctx))})}
+ const ctx={...p,cwd,ka,serviceHome,hasTool:n=>defs.has(n)}
+ for(const name of p.daily){
+  if(accountTool(name)&&(!p.gog||!Object.keys(p.accounts).length))continue
+  const d=catalog.get(name);defs.set(name,{description:d.desc,inputSchema:z.toJSONSchema(d.schema,{target:'draft-7'}),write:d.write,run:async a=>asText(await invokeDaily(name,a,ctx))})}
  // Connect lazily, and close only this mate's clients. Do not publish upstream
  // descriptions (KB includes topic names) or unapproved schemas to the model.
  for(const s of p.sources){
@@ -103,7 +106,8 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
   }catch{if(!res.headersSent)res.writeHead(400);res.end()}
  })
  await new Promise((ok,no)=>{http.once('error',no);http.listen(0,'127.0.0.1',ok)})
- const allowed=new Set(p.unattended.map(n=>'mcp_'+serverName+'_'+n))
- return {autoRead:t=>t?.kind==='other'&&typeof t.toolCallId==='string'&&t.toolCallId.startsWith('call_')&&allowed.has(t.name),
+ const prefix='mcp_'+serverName+'_'
+ const allowed=name=>typeof name==='string'&&name.startsWith(prefix)&&defs.has(name.slice(prefix.length))&&p.unattended.includes(name.slice(prefix.length))
+ return {autoRead:t=>t?.kind==='other'&&typeof t.toolCallId==='string'&&t.toolCallId.startsWith('call_')&&allowed(t.name),
    servers:[{name:serverName,type:'http',url:'http://127.0.0.1:'+http.address().port+'/mcp',headers:[{name:'Authorization',value:'Bearer '+token}]}],close:async()=>{http.closeAllConnections();await new Promise(ok=>http.close(ok));await Promise.allSettled([...clients].map(c=>c.close()));if(privateHome)await rm(privateHome,{recursive:true,force:true})}}
 }

@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {dirname,isAbsolute,join,relative} from 'node:path'
 import {dep} from './deps.mjs'
+import {visibleSkills,workflowGuide} from './workflow-guides.mjs'
 const {z}=dep('zod')
 const run=promisify(execFile), word=z.string().min(1).max(512).regex(/^[^-\x00-\x1f][^\x00]*$/)
 const date=z.iso.date(),stamp=z.iso.datetime({offset:true}), ident=z.string().regex(/^[a-zA-Z0-9._:-]{1,200}$/)
@@ -13,11 +14,13 @@ const days=z.number().int().min(1).max(366), actions=new Map()
 function add(name,desc,fields,fn,write=false){actions.set(name,{name,desc,schema:z.strictObject(fields),fn,write})}
 const doc=(script,args=[])=>({bin:process.execPath,args:[script,...args]})
 const account={account:ident}, span={from:date,to:date}
-add('skill_list','List enabled KA workflow instructions.',{},(_a,c)=>({data:c.skills}))
+add('skill_list','List enabled KA workflow instructions.',{},(_a,c)=>({data:visibleSkills(c)}))
 add('skill_read','Read approved KA Skill instructions or one relative references/*.md. Use before performing a workflow.',{skill:ident,reference:z.string().regex(/^references\/[A-Za-z0-9_.-]+\.md$/).optional()},async(a,c)=>{
- if(!c.skills.includes(a.skill))throw Error('skill_not_allowed')
+ if(!visibleSkills(c).includes(a.skill))throw Error('skill_not_allowed')
+ const view=workflowGuide(a.skill,c,a.reference)
  const root=await realpath(join(c.ka,'kb','skills',a.skill)), f=await realpath(join(root,a.reference||'SKILL.md'))
  if(relative(root,f).startsWith('..')||isAbsolute(relative(root,f)))throw Error('invalid_reference')
+ if(view!==null)return {text:view}
  const b=await readFile(f);if(b.length>128*1024)throw Error('too_large');return {text:b.toString()}
 })
 add('todo_plan','Read the actual execution board; calendar checked only when explicitly requested.',{date:date.optional(),calendar:z.boolean().optional()},(a,c)=>doc(join(c.ka,'kb/ops/todo-plan.mjs'),['plan',...(a.date?['--date',a.date]:[]),...(a.calendar?['--calendar',join(c.cwd,'data/planning/calendar-snapshot.json')]:[])]))

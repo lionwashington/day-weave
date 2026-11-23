@@ -4,6 +4,7 @@ import {realpath,stat,mkdir,readFile,chmod,unlink} from 'node:fs/promises'
 import {join,resolve,isAbsolute} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
+import {channelWorkflowRule} from './workflow-guides.mjs'
 
 const [mate,work,...args]=process.argv.slice(2), e=process.env
 const name=e.KA_CHANNEL || mate, generation=randomUUID(), envRoot=e.KA_STATE_DIR
@@ -30,33 +31,48 @@ try {
      !['Pro','Ultra'].includes(tier.class)||tier.source!=='official CLI statusLine.plan_tier')abort('subscription_only_preflight_failed')
   await mkdir(root,{recursive:true,mode:0o700})
   await withMate({stateRoot:root,mate:name,cwd},async (saved,bind)=>{
-    const ask=(title,review)=>new Promise(resolve=>{
-      if(pending||closing||!busy){resolve(false);return}
+    let reportApproval
+    const ask=(title,review,operation)=>new Promise(resolve=>{
+      if(closing||!busy){resolve(false);return}
+      if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
       const id=randomUUID()
       // Local operator only; never auto-approve, never display raw shell contents on Channel.
       const label=String(title||'tool').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,200)
       console.log('Permission:',label,'/allow '+id+' or /deny '+id,review?'(inspect locally: /review '+id+')':'')
-      const timeout=setTimeout(()=>{if(pending?.id===id)pending.finish(false)},25000)
-      pending={id,review,seen:!review,finish:allow=>{clearTimeout(timeout);pending=null;resolve(allow)}}
+      const observe=reportApproval
+      const timeout=setTimeout(()=>{if(pending?.id===id)pending.finish(false,'timeout')},25000)
+      pending={id,review,seen:!review,finish:(allow,outcome)=>{
+        clearTimeout(timeout);pending=null
+        if(observe===reportApproval && outcome)observe?.({outcome,operation})
+        resolve(allow)
+      }}
     })
-    const approveOnce=async({choices,toolCall})=>(gateway.autoRead?.(toolCall)||await ask(toolCall.title))?choices[0].optionId:null
+    const approveOnce=async({choices,toolCall})=>(gateway.autoRead?.(toolCall)||await ask(toolCall.title,null,
+      toolCall.kind==='execute'?'command':toolCall.kind==='read'?'read':'tool'))?choices[0].optionId:null
     const {loadPolicy,startGateway}=await import('./tool-gateway.mjs')
     const ka=e.KA_HOME||join(process.env.HOME,'.knowledge-assistant')
     const policy=await loadPolicy(e.KA_CONFIG_DIR||join(ka,'config'),name,cwd)
     gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&turnKey,
-      confirm:(tool,args)=>ask('Confirm '+tool,JSON.stringify(args))})
+      confirm:(tool,args)=>ask('Confirm '+tool,JSON.stringify(args),({
+        gmail_send:'mail_send',calendar_create:'calendar_change',calendar_delete:'calendar_change',calendar_update:'calendar_change',
+        todo_update:'todo_change',kitchen_record:'kitchen_change',send_to_channel:'channel_send',coros_sync:'health_sync',
+      })[tool]||'tool')})
     peer=await connect({binary:e.KA_AGY_BIN,cwd,home,approveOnce,mcpServers:gateway.servers})
     const id=await peer.open(saved);await peer.model(requested);await bind(id)
     const status=()=>({name,cwd,generation,id,model:peer.advertisedGemini().current,busy,frozen,alive:peer.isAlive()&&!closing})
-    async function turn(input,emit) {
+    async function turn(input,emit,observe) {
       if(frozen||closing||busy)abort('busy')
       busy=true;turnKey=randomUUID()
-      const guide='Workshop: for daily workflows use skill_list/skill_read and the named tools when available. Use native web search with dated sources. Report unavailable inputs, never invent a result. Channel delivers the final reply automatically.'
+      const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. '+channelWorkflowRule
       const payload=policy?[{type:'text',text:guide},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
-      try {return await peer.prompt(payload,emit)} finally {pending?.finish(false);busy=false;turnKey=undefined}
+      reportApproval=observe
+      try {return await peer.prompt(payload,emit)} finally {reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined}
     }
     server=createServer(async(req,res)=>{
       const finish=(code,obj)=>{res.statusCode=code;res.end(JSON.stringify(obj)+'\n')}
+      // Keep only structured observations from this request, never the command,
+      // title, local review data, external error string, or an approval token.
+      let approval
       try{
         if(req.method==='GET'&&req.url==='/status')return finish(200,status())
         if(req.method!=='POST'||req.headers['x-workshop-generation']!==generation)return finish(409,{error:'stale_generation'})
@@ -73,9 +89,9 @@ try {
         const emit=obj=>res.write(JSON.stringify(obj)+'\n')
         emit({kind:'start'})
         // Do not cancel or retry if the caller disappears after submitting.
-        const answer=await turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}))
-        return finish(200,{kind:'final',text:answer})
-      }catch{if(res.headersSent)res.end('{"kind":"error","error":"turn_incomplete"}\n');else finish(400,{error:'request_rejected'})}
+        const answer=await turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}),note=>{approval=note})
+        return finish(200,{kind:'final',text:answer,approval})
+      }catch{if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',approval})+'\n');else finish(400,{error:'request_rejected'})}
     })
     // withMate holds the exclusive identity lock. Only its owner may replace a stale socket.
     await unlink(socket).catch(err=>{if(err.code!=='ENOENT')throw err})
@@ -96,7 +112,7 @@ try {
       if(s==='/status')console.log(JSON.stringify(status()))
       else if(pending?.review&&s==='/review '+pending.id){console.log('Local review:',pending.review.replace(/[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'?'));pending.seen=true}
       else if(pending&&s==='/allow '+pending.id&&pending.seen)pending.finish(true)
-      else if(pending&&s==='/deny '+pending.id)pending.finish(false)
+      else if(pending&&s==='/deny '+pending.id)pending.finish(false,'denied')
       else if(s==='/cancel'){turnKey=undefined;pending?.finish(false);await peer.cancel()}
       else if(s.startsWith('/model ')&&!busy&&!frozen)console.log(await peer.model(s.slice(7).trim()))
       else if(s.startsWith('/'))console.log('Unsupported or busy')

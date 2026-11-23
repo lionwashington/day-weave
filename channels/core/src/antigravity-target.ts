@@ -7,6 +7,15 @@ import {randomUUID} from 'node:crypto'
 import type {RuntimeTargetMessage} from './targets.ts'
 import type {CodexChannelEvent} from './codex/channel-target.ts'
 
+function approvalNotice(note:any):string {
+  const actions:Record<string,string>={command:'本机 Shell 命令',read:'读取文件',tool:'工具操作',mail_send:'发送邮件',
+    calendar_change:'更改日历',todo_change:'更改待办',kitchen_change:'记录厨房数据',health_sync:'同步运动数据',channel_send:'发送通道消息'}
+  if(!note||typeof note.operation!=='string'||!Object.hasOwn(actions,note.operation))return ''
+  const why=note.outcome==='timeout'?'本地控制台未在时限内确认':note.outcome==='denied'?'本地控制台已拒绝':
+    note.outcome==='overlap'?'已有另一项本地审批在等待，此项未获授权':null
+  return why?'有一步未执行：'+actions[note.operation]+'（'+why+'）。':''
+}
+
 export function callHost(socketPath:string, path:string, generation:string, body?:unknown) {
   return new Promise<import('node:http').IncomingMessage>((ok,no)=>{
     const r=request({socketPath,path,method:body===undefined?'GET':'POST',headers:{'x-workshop-generation':generation,'content-type':'application/json'}},res=>{
@@ -61,6 +70,7 @@ export class AntigravityTarget {
     this.pending++
     const run=async()=>{
       const turnId=randomUUID(),threadId=this.registration.threadId
+      let approval=''
       try{
         if(!this.isAlive())throw Error('host offline')
         this.activeSource=source
@@ -70,10 +80,17 @@ export class AntigravityTarget {
           const v=JSON.parse(line)
           if(v.kind==='start'&&!started){started=true;await this.onEvent({type:'turn-started',threadId,turnId},source)}
           else if(started&&!done&&v.kind==='delta'&&typeof v.text==='string')await this.onEvent({type:'text-delta',turnId,threadId,delta:v.text},source)
-          else if(started&&!done&&v.kind==='final'&&typeof v.text==='string'&&v.text.trim()){done=true;await this.onEvent({type:'final',turnId,threadId,text:v.text},source);return}
+          else if(started&&!done&&(v.kind==='final'||v.kind==='error')){
+            approval=approvalNotice(v.approval)
+            if(v.kind==='error'||typeof v.text!=='string'||!v.text.trim())throw Error('incomplete ACP turn')
+            done=true;await this.onEvent({type:'final',turnId,threadId,text:approval?v.text+'\n\n'+approval:v.text},source);return
+          }
           else throw Error('incomplete ACP turn')
         }throw Error('missing final')
-      }catch{await this.onEvent({type:'error',threadId,turnId,error:Error('Antigravity request incomplete; not retried')},source);throw Error('Antigravity delivery unconfirmed')}
+      }catch{
+        await this.onEvent({type:'error',threadId,turnId,error:Error(approval?approval+'本轮未取得完整答复，未自动重试。':'Antigravity request incomplete; not retried')},source)
+        throw Error(approval?'Antigravity turn incomplete after local approval check; not retried':'Antigravity delivery unconfirmed')
+      }
       finally{this.activeSource=null;this.pending--}
     }
     const result=this.tail.then(run);this.tail=result.catch(()=>{});return result
