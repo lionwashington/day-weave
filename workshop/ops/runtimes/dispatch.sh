@@ -4,7 +4,7 @@
 # Usage (from a `ka` CLI subcommand):
 #
 #     source "$KA_RUNTIMES_DIR/dispatch.sh"
-#     runtime_load "cc"                 # sources workshop/ops/runtimes/cc/*.sh
+#     runtime_load "cc"                 # loads the CC adapter contract
 #     runtime::ready_match "$content"   # call any adapter function
 #
 # Adapters live at `workshop/ops/runtimes/<name>/*.sh` and define shell functions
@@ -38,7 +38,9 @@ runtime_default_from_config() {
     printf '%s' "$rt"
 }
 
-# Source every *.sh adapter file for the given runtime. Does not fail if the
+# Source only adapter definition modules, never standalone service programs.
+# A service may exec a credentialed CLI even if sourced with no arguments.
+# Does not fail if the
 # adapter dir is missing specific topic files — the interface only mandates the
 # function names, not the filename layout.
 runtime_load() {
@@ -64,8 +66,9 @@ runtime_load() {
     for fn in runtime::launch_pane_script runtime::launch_binary runtime::ready_match runtime::inject_prompt runtime::post_launch; do
         unset -f "$fn" >/dev/null 2>&1 || true
     done
-    local f
-    for f in "$dir"/*.sh; do
+    local f module
+    for module in launch post-launch ready-signals send-prompt; do
+        f="$dir/$module.sh"
         [ -f "$f" ] || continue
         # shellcheck disable=SC1090
         source "$f"
