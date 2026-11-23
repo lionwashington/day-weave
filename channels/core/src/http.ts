@@ -156,6 +156,8 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       runtime_targets: runtimeEntries.map(([name, target]) => ({
         name,
         runtime: target.runtime,
+        ...('state' in target && target.state && typeof target.state==='object' && 'held' in target.state && target.state.held===true ?
+          {holding:true,native_registered:modelByName.has(name)} : {}),
         alive: target.isAlive?.() ?? true,
         ...(modelByName.get(name)?.observed_model ? { observed_model: modelByName.get(name)!.observed_model } : {}),
       })),
@@ -208,7 +210,9 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       res.status(400).json({ ok: false, error: 'name, cwd, thread_id, and a loopback endpoint or absolute socket_path are required' }); return
     }
     try {
-      await runtimeManager.register({ name, cwd, endpoint: validEndpoint ? endpoint : undefined, socketPath: socketPath || undefined, threadId, threadPath: threadPath || undefined, allowUnpersistedThread })
+      const generation=req.body?.generation
+      if(generation!==undefined&&(typeof generation!=='string'||!/^[a-f0-9-]{36}$/.test(generation))){res.status(400).json({ok:false});return}
+      await runtimeManager.register({ name, generation, cwd, endpoint: validEndpoint ? endpoint : undefined, socketPath: socketPath || undefined, threadId, threadPath: threadPath || undefined, allowUnpersistedThread })
       res.json({ ok: true, name })
     } catch (error: any) {
       log(`Codex runtime registration failed (${name}): ${error?.message ?? error}`)
@@ -216,10 +220,20 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     }
   })
 
-  app.post('/api/runtimes/codex/:name/session-switch', async (req, res) => {
+  app.all('/api/runtimes/antigravity/:name', async(req,res)=>{
+    const name=req.params.name,generation=req.body?.generation
+    if(!runtimeManager||!/^[a-z0-9_-]{1,64}$/.test(name)||typeof generation!=='string'||!/^[a-f0-9-]{36}$/.test(generation)){res.status(400).json({ok:false});return}
+    try{
+      if(req.method==='POST')await runtimeManager.registerAgy(name,generation)
+      else if(req.method==='DELETE')await runtimeManager.unregisterAgy(name,generation)
+      else {res.sendStatus(405);return}
+      res.json({ok:true})
+    }catch{res.status(409).json({ok:false,error:'host registration refused'})}
+  })
+  app.post(['/api/runtimes/codex/:name/session-switch','/api/runtimes/active/:name/session-switch'], async (req, res) => {
     if (!runtimeManager) { res.status(503).json({ ok: false }); return }
     try {
-      const result = await runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), String(req.body?.action ?? ''), req.body?.thread_id, req.body?.cwd)
+      const result = await runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), String(req.body?.action ?? ''), req.body?.thread_id, req.body?.cwd,req.body?.next_runtime)
       res.json({ ok: true, result })
     } catch (error: any) { res.status(409).json({ ok: false, error: error.message }) }
   })
@@ -227,18 +241,18 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   app.delete('/api/runtimes/codex/:name', async (req, res) => {
     if (!runtimeManager) { res.status(503).json({ ok: false, error: 'Codex runtime routing is unavailable' }); return }
     const name = sanitizeChannelName(req.params.name)
-    res.json({ ok: true, name, removed: await runtimeManager.unregister(name) })
+    res.json({ ok: true, name, removed: await runtimeManager.unregister(name,req.get('x-workshop-generation')) })
   })
 
   // Loopback automation entrypoint. Unlike tmux injection, this creates a
   // Channel-owned turn, so the normal runtime event path sends the final answer
   // to Telegram/Lark. It is scoped to an already registered Codex target.
-  app.post('/api/runtimes/codex/:name/deliver', async (req, res) => {
+  app.post(['/api/runtimes/codex/:name/deliver','/api/runtimes/active/:name/deliver'], async (req, res) => {
     const name = sanitizeChannelName(req.params.name)
     const content = String(req.body?.content ?? '')
     const target = runtimeTargetOf(name)
     if (!content) { res.status(400).json({ ok: false, error: 'content is required' }); return }
-    if (!target || target.runtime !== 'codex') {
+    if (!target || (target.runtime !== 'codex' && !(req.path.includes('/active/') && target.runtime==='antigravity'))) {
       res.status(404).json({ ok: false, error: `Codex runtime target is not online: ${name}` }); return
     }
     try {

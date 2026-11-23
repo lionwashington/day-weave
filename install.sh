@@ -202,6 +202,19 @@ deploy_ka() {            # ka CLI + the by-part sh trees copied to runtime (D1, 
     echo "  [dry-run] cp repo/{shared,workshop,channels,cron,kb}/ops -> ${RUNTIME}/<part>/ops; cp config/*.example.* -> ${RUNTIME}/config (templates only; NEVER touch config.yaml/secrets.yaml/state)"
     return 0
   fi
+  # Opt-in Google adapter; existing Codex/Claude installs remain offline. Stage immutable,
+  # lockfile-addressed dependencies before replacing any Workshop entry points.
+  if [ "${KA_WITH_ANTIGRAVITY:-0}" = 1 ]; then
+    local ag_src="$REPO_ROOT/workshop/ops/runtimes/antigravity" ag_lib="$RUNTIME/lib/antigravity-acp" ag_hash ag_tmp
+    ag_hash="$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$ag_src/package-lock.json")" || return 1
+    if [ ! -d "$ag_lib/$ag_hash" ]; then
+      mkdir -p "$ag_lib" || return 1
+      ag_tmp="$(mktemp -d "$ag_lib/.stage.XXXXXX")" || return 1
+      cp "$ag_src/package.json" "$ag_src/package-lock.json" "$ag_tmp/" || return 1
+      (cd "$ag_tmp" && npm ci --ignore-scripts --no-fund --no-audit) || return 1
+      mv "$ag_tmp" "$ag_lib/$ag_hash" || return 1
+    fi
+  fi
   mkdir -p "$RUNTIME/shared/bin"
   cp "$REPO_ROOT/shared/bin/ka" "$RUNTIME/shared/bin/ka"; chmod +x "$RUNTIME/shared/bin/ka"
   # WHITELIST: install only ever rewrites the code dirs (<part>/ops here; the compiled
@@ -211,7 +224,9 @@ deploy_ka() {            # ka CLI + the by-part sh trees copied to runtime (D1, 
   local part
   for part in shared workshop channels cron kb; do
     rm -rf "$RUNTIME/$part/ops"; mkdir -p "$RUNTIME/$part"
-    cp -R "$REPO_ROOT/$part/ops" "$RUNTIME/$part/ops"
+    if [ "$part" = workshop ]; then
+      (set -o pipefail; tar --exclude=node_modules -C "$REPO_ROOT/workshop" -cf - ops | tar -C "$RUNTIME/workshop" -xf -) || return 1
+    else cp -R "$REPO_ROOT/$part/ops" "$RUNTIME/$part/ops"; fi
   done
   # config templates only — copy the *.example.* in, but NEVER wipe config/ (it also
   # holds the live config.yaml / secrets.yaml). state/ is never touched by install.

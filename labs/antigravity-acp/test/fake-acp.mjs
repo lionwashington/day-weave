@@ -1,0 +1,58 @@
+// A synthetic protocol peer, no external API, credentials or shell execution.
+import {createInterface} from 'node:readline'
+import {appendFile,readFile,writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+import {randomUUID} from 'node:crypto'
+const mode=process.argv[2], work=process.cwd(),profile=process.env.HOME
+let id,model='gemini-a',pending,permit,server
+const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\n')
+const result=(id,result)=>send({id,result})
+const delta=(sid,text)=>send({method:'session/update',params:{sessionId:sid,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
+const opts=()=>[{id:'gemini-model',name:'Model',type:'select',category:'model',currentValue:model,
+  options:[{group:'available',name:'Available',options:[{value:'gemini-a',name:'A'},{value:'gemini-b',name:'B'},{value:'unrelated',name:'Other'}]}]}]
+async function handle(msg){
+  const p=msg.params??{}
+  if(!msg.method && msg.id===777){delta(id,msg.result.outcome.outcome);result(permit,{stopReason:'end_turn'});return}
+  if(msg.method==='initialize'){
+    result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:'fixture'},
+      agentCapabilities:{loadSession:mode!=='no-resume'},authMethods:[{id:'oauth-personal',name:'Personal'}]});return}
+  if(msg.method==='session/new'||msg.method==='session/load'){
+    if(p.cwd!==work||(mode==='overlap'?p.mcpServers?.length!==1:p.mcpServers?.length)) throw Error('bad scope')
+    if(mode==='overlap')server=p.mcpServers[0]
+    if(mode==='auth'){send({id:msg.id,error:{code:-32000,message:'DO_NOT_PRINT_THIS_DIAGNOSTIC'}});return}
+    if(msg.method==='session/load'){
+      id=p.sessionId
+      try{model=await readFile(join(profile,id),'utf8')}catch{send({id:msg.id,error:{code:-32602,message:'missing'}});return}
+      delta(id,'old historical content')
+    }else{id=randomUUID();await writeFile(join(profile,id),model)}
+    result(msg.id,{sessionId:id,configOptions:opts()});return}
+  if(msg.method==='session/set_config_option'){
+    if(mode!=='stale')model=p.value
+    await writeFile(join(profile,id),model);result(msg.id,{configOptions:opts()});return}
+  if(msg.method==='session/cancel'){
+    if(pending!=null){result(pending,{stopReason:'cancelled'});pending=null}return}
+  if(msg.method!=='session/prompt'||p.sessionId!==id) throw Error('unexpected')
+  const text=p.prompt[0].text
+  if(mode==='overlap'){
+    const rpc=async(method,params,id)=>{const r=await fetch(server.url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',id,method,params})});if(!r.ok)throw Error('gateway unavailable');return r.json()}
+    await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture',version:'1'}},1)
+    const list=await rpc('tools/list',{},2);if(!list.result.tools.some(t=>t.name==='todo_plan'))throw Error('missing daily tool')
+    const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
+    const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
+    await writeFile(join(work,'turn-active'),'1');let released=false
+    for(let i=0;i<160;i++){try{await readFile(join(work,'finish-turn'));released=true;break}catch{await new Promise(ok=>setTimeout(ok,50))}}if(!released)throw Error('missing release')}
+  if(text==='drop'){process.exit(3)}
+  if(text==='wait'){pending=msg.id;delta(id,'waiting');return}
+  if(['permission','other-permission','question'].includes(text)){permit=msg.id;send({id:777,method:'session/request_permission',params:{sessionId:text==='other-permission'?'foreign':id,
+    toolCall:{toolCallId:text==='question'?'interaction_question':'fixture-action',title:'test action'},options:[{optionId:'yes',name:'yes',kind:'allow_once'},{optionId:'forever',name:'all',kind:'allow_always'}]}});return}
+  if(text==='file'){const p=join(work,'draft.txt');if(await readFile(p,'utf8')!=='original\n')throw Error('wrong draft')
+    if(mode==='host'){
+      const tracked=join(work,'tracked.txt');if(await readFile(tracked,'utf8')!=='base\ncodex-dirty\n')throw Error('wrong tracked file')
+      await appendFile(tracked,'agy\n')
+    }
+    await appendFile(p,'revised\n')}
+  if(text==='drift'){model='unrelated';send({method:'session/update',params:{sessionId:id,update:{sessionUpdate:'config_option_update',configOptions:opts()}}})}
+  delta('another-session','incorrect')
+  delta(id,'first:');delta(id,model);result(msg.id,{stopReason:'end_turn'})
+}
+createInterface({input:process.stdin}).on('line',line=>handle(JSON.parse(line)).catch(()=>process.exit(4)))

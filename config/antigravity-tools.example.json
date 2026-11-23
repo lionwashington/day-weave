@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "skills": ["daily-brief", "kb", "calendar", "mail", "coros-health", "kitchen-planner"],
+  "daily": ["skill_list", "skill_read", "todo_plan", "todo_update", "google_accounts", "gmail_search", "gmail_get", "gmail_thread", "gmail_send", "calendar_list", "calendar_create", "calendar_update", "calendar_delete", "coros_read", "coros_details", "coros_wellness_refresh", "coros_sync", "kitchen_read", "kitchen_record"],
+  "unattended": ["skill_list", "skill_read", "todo_plan", "google_accounts", "gmail_search", "gmail_get", "gmail_thread", "calendar_list", "coros_read", "coros_wellness_refresh", "kitchen_read", "kb_search", "kb_read_topic", "kb_list_topics", "kb_status", "list_channels"],
+  "gog": "/operator/runtime/workshop/ops/runtimes/antigravity/gog-service.sh",
+  "gogConfig": "/operator/private/google-config",
+  "accounts": {"primary": "sandbox@example.invalid"},
+  "sources": [
+    {"type": "http", "url": "http://127.0.0.1:7705/mcp", "read": ["kb_status", "kb_list_topics", "kb_search", "kb_read_topic"]},
+    {"type": "http", "url": "http://127.0.0.1:9877/mcp?name=main&mode=tools", "read": ["list_channels"], "confirm": ["send_to_channel", "reply"]}
+  ]
+}

@@ -1,0 +1,122 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,writeFile,symlink,chmod,rm} from 'node:fs/promises'
+import {existsSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {execFileSync} from 'node:child_process'
+import {join} from 'node:path'
+import {createServer} from 'node:http'
+import {fixture} from '../labs/antigravity-acp/test/daily-fixture.mjs'
+import {loadPolicy,parsePolicy,startGateway} from '../workshop/ops/runtimes/antigravity/tool-gateway.mjs'
+import {dep} from '../workshop/ops/runtimes/antigravity/deps.mjs'
+const {Client}=dep('@modelcontextprotocol/sdk/client/index.js'),{StreamableHTTPClientTransport}=dep('@modelcontextprotocol/sdk/client/streamableHttp.js')
+async function setup(t,fn){
+ const f=await fixture(),opts=await fn?.(f)||{},g=await startGateway({...f,...opts})
+ const s=g.servers[0],transport=new StreamableHTTPClientTransport(new URL(s.url),{requestInit:{headers:{Authorization:s.headers[0].value}}})
+ const c=new Client({name:'sandbox-client',version:'1'});await c.connect(transport)
+ t.after(async()=>{await c.close();await g.close();await rm(f.dir,{recursive:true,force:true})})
+ const call=(name,args={})=>c.callTool({name,arguments:args}),data=async(n,a)=>{const r=await call(n,a);assert.ok(!r.isError,r.content[0].text);return JSON.parse(r.content[0].text)}
+ return {f,g,c,s,call,data}
+}
+test('policy opt-in: same cwd, different mates, symlinks/open permissions/extra fields/remote/pseudo-read denied',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'policy-')),dir=join(root,'antigravity-tools'),work=join(root,'w');t.after(()=>rm(root,{force:true,recursive:true}))
+ await mkdir(work);assert.equal(await loadPolicy(root,'alpha',work),null);await mkdir(dir,{mode:0o700})
+ const path=join(dir,'alpha.json');await writeFile(path,'{"version":1,"daily":["todo_plan"]}',{mode:0o600});assert.deepEqual((await loadPolicy(root,'alpha',work)).daily,['todo_plan']);assert.equal(await loadPolicy(root,'beta',work),null)
+ await symlink(path,join(dir,'beta.json'));await assert.rejects(loadPolicy(root,'beta',work));await assert.rejects(loadPolicy(root,'alpha',root))
+ await chmod(path,0o644);await assert.rejects(loadPolicy(root,'alpha',work))
+ for(const extra of [{token:'fixture'},{daily:['todo_plan','todo_plan']},{sources:[{type:'http',url:'https://example.invalid/mcp'}]},{sources:[{type:'http',url:'http://127.0.0.1/mcp',read:['send_to_channel']}]}])assert.throws(()=>parsePolicy({version:1,...extra}))
+})
+test('SDK wire auth, list, no real paths in descriptions, missing/private skills and injected options denied',async t=>{
+ const {call,c,s}=await setup(t);assert.equal((await fetch(s.url,{method:'POST'})).status,403)
+ assert.equal((await fetch(s.url,{method:'POST',headers:{Authorization:s.headers[0].value,Origin:'http://evil.invalid'}})).status,403)
+ assert.ok((await c.listTools()).tools.some(i=>i.name==='skill_read'))
+ for(const [n,a] of [['skill_read',{skill:'not-authorized'}],['skill_read',{skill:'mail',reference:'../../x'}],['todo_plan',{file:'/etc/passwd'}],['gmail_search',{account:'demo',query:'--help'}],['gmail_get',{account:'other',id:'x'}]])assert.equal((await call(n,a)).isError,true)
+ assert.match((await call('skill_read',{skill:'daily-brief'})).content[0].text,/review_candidates/)
+})
+test('real deterministic CLIs: board, health cache, kitchen, aliases; scoped Google argv',async t=>{
+ const {f,data}=await setup(t)
+ assert.equal((await data('todo_plan',{date:'2031-04-03'})).user_actions[0].title,f.nonce)
+ assert.equal((await data('coros_read',{action:'wellness-trend',days:1})).latest.hrv_ms,42)
+ assert.ok(await data('kitchen_read',{action:'inventory list'}))
+ assert.deepEqual(await data('google_accounts'),['demo'])
+ assert.equal((await data('gmail_search',{account:'demo',query:'label:inbox'})).marker,f.nonce)
+ assert.equal((await data('gmail_get',{account:'demo',id:'fixture'})).adapter,'gmail/get')
+ assert.deepEqual((await data('gmail_thread',{account:'demo',id:'fixture'})).args,['get','fixture'])
+ assert.equal((await data('calendar_list',{account:'demo',from:'2031-04-03',to:'2031-04-04'})).adapter,'calendar/events')
+})
+test('gog wrapper keeps the synthetic key scoped; unsafe permissions fail before CLI launch',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'gog-fixture-'));t.after(()=>rm(root,{recursive:true,force:true}))
+ const dir=join(root,'gogcli');await mkdir(dir);const key=join(dir,'keyring-env.zsh')
+ await writeFile(key,'export GOG_KEYRING_PASSWORD=synthetic-secret\n',{mode:0o600})
+ await writeFile(join(root,'gogcli-test'),'#!/bin/sh\n[ "$GOG_KEYRING_PASSWORD" = synthetic-secret ] && echo scoped\n',{mode:0o700})
+ const bin=join(root,'bin');await mkdir(bin);await symlink(join(root,'gogcli-test'),join(bin,'gogcli'))
+ const run=()=>execFileSync('bash',['workshop/ops/runtimes/antigravity/gog-service.sh'],{encoding:'utf8',env:{PATH:bin+':/usr/bin:/bin',HOME:root,XDG_CONFIG_HOME:root}})
+ assert.equal(run(),'scoped\n');await chmod(key,0o644);assert.throws(run)
+})
+test('offline wellness refresh never turns missing OAuth into a fresh complete report',async t=>{
+ const {data}=await setup(t);const r=await data('coros_wellness_refresh')
+ assert.equal(r.remote.status,'failed');assert.equal((await data('coros_read',{action:'wellness-trend'})).report.ready,false)
+})
+test('confirmed synthetic board and kitchen changes persist through the original CLIs; stale hash rejected',async t=>{
+ const {data,call}=await setup(t,()=>({confirm:async()=>true}))
+ const plan=await data('todo_plan',{date:'2031-04-03'})
+ const task={id:'fixture',title:'Audited change',priority:'P1',priority_reason:'test',status:'active',next_action:'test',owner:'user',waiting_for:null,next_check:null,dependencies:[],source:'fixture',last_verified:'2031-04-03',hard_deadline:null,prepare_by:null}
+ assert.equal((await data('todo_update',{expected_hash:plan.source_hash,task})).applied,true)
+ assert.equal((await call('todo_update',{expected_hash:plan.source_hash,task})).isError,true)
+ await data('kitchen_record',{action:'equipment set',payload:{operation_id:'set-pan',id:'pan',name:'Synthetic pan'}})
+ assert.ok((await data('kitchen_read',{action:'equipment list'})).some(x=>x.id==='pan'))
+})
+test('writes require independent operator grant, including a turn change while awaiting permission',async t=>{
+ let verdict=false,epoch='first',count=0
+ const {call,data}=await setup(t,()=>({isActive:()=>epoch,confirm:async()=>{count++;if(verdict==='stale')epoch='next';return !!verdict}}))
+ const mail={account:'demo',to:'nobody@example.invalid',subject:'fixture',body:'nothing was sent'}
+ assert.equal((await call('gmail_send',mail)).isError,true)
+ verdict='stale';assert.equal((await call('gmail_send',mail)).isError,true)
+ verdict=true;assert.equal((await data('gmail_send',mail)).adapter,'gmail/send')
+ const event={account:'demo',calendar:'sandbox',summary:'fixture',from:'2031-04-01T12:00:00Z',to:'2031-04-01T13:00:00Z'}
+ assert.equal((await data('calendar_create',event)).adapter,'calendar/create');assert.equal((await data('calendar_update',{...event,id:'fixture'})).adapter,'calendar/update')
+ assert.equal((await data('calendar_delete',{account:'demo',calendar:'sandbox',id:'fixture'})).adapter,'calendar/delete');assert.equal(count,6)
+ epoch=null;assert.equal((await call('google_accounts')).isError,true)
+})
+test('one offline upstream does not break local skills or expose disallowed tools',async t=>{
+ const {c,data}=await setup(t,f=>({policy:{...f.policy,sources:[{type:'http',url:'http://127.0.0.1:1/mcp',read:['kb_search']}]}}))
+ const l=await c.listTools();assert.equal(l._meta.unavailable_sources,1);assert.ok(!l.tools.some(x=>x.name==='kb_search'))
+ assert.deepEqual(await data('google_accounts'),['demo'])
+})
+test('unattended reads require the exact official structured tool identity; titles and other mates do not confer grants',async t=>{
+ const {g,s}=await setup(t,f=>({policy:{...f.policy,unattended:['todo_plan']}}))
+ const req={toolCallId:'call_fixture',name:'mcp_'+s.name+'_todo_plan',kind:'other',title:'fake display'}
+ assert.equal(g.autoRead(req),true)
+ for(const spoof of [{name:'run_command',title:req.name},{kind:'execute'},{toolCallId:'interaction_question'},{name:'mcp_other_todo_plan'},{name:'mcp_'+s.name+'_gmail_send'}])assert.equal(g.autoRead({...req,...spoof}),false)
+ assert.throws(()=>parsePolicy({version:1,daily:['gmail_send'],unattended:['gmail_send']}))
+})
+test('real gogcli parses read and write command shapes without contacting Google',{skip:!existsSync('/usr/local/bin/gogcli')},()=>{
+ for(const pair of [['gmail','get'],['gmail','thread','get'],['gmail','search'],['gmail','send'],['calendar','events'],['calendar','create'],['calendar','update'],['calendar','delete']]){
+  assert.match(execFileSync('/usr/local/bin/gogcli',[...pair,'--help'],{encoding:'utf8'}),/Usage:/)
+ }
+})
+test('scoped PDF: actual extraction and directory-symlink/parent escape rejection',{skip:!existsSync('/opt/pdf/bin/python')},async t=>{
+ const {f,data,call}=await setup(t,f=>({policy:{...f.policy,daily:['document_text'],documents:['samples'],pdfPython:'/opt/pdf/bin/python'}}))
+ await mkdir(join(f.cwd,'samples'));const path=join(f.cwd,'samples','x.pdf')
+ execFileSync('/opt/pdf/bin/python',['-I','-c',[
+ 'from pypdf import PdfWriter','from pypdf.generic import *','import sys',
+ 'w=PdfWriter();p=w.add_blank_page(300,300);font=DictionaryObject({NameObject("/Type"):NameObject("/Font"),NameObject("/Subtype"):NameObject("/Type1"),NameObject("/BaseFont"):NameObject("/Helvetica")})',
+ 'p[NameObject("/Resources")]=DictionaryObject({NameObject("/Font"):DictionaryObject({NameObject("/F1"):w._add_object(font)})})',
+ 's=DecodedStreamObject();s.set_data(b"BT /F1 12 Tf 25 25 Td (LAB-PDF-PROOF) Tj ET");p[NameObject("/Contents")]=w._add_object(s);w.write(sys.argv[1])'].join('\n'),path])
+ assert.deepEqual((await data('document_text',{path:'samples/x.pdf'})).text,['LAB-PDF-PROOF'])
+ await symlink(join(f.cwd,'samples'),join(f.cwd,'samples','alias'))
+ for(const p of ['samples/alias/x.pdf','samples/../samples/x.pdf','/samples/x.pdf'])assert.equal((await call('document_text',{path:p})).isError,true)
+})
+test('installed Linux HK property MCP over stdio: discovery + real offline district lookup',{skip:!existsSync('/opt/hkprop/bin/python')},async t=>{
+ const {c,call}=await setup(t,f=>({policy:{...f.policy,sources:[{type:'stdio',command:'/opt/hkprop/bin/python',args:['-I','-m','hkprop_mcp'],confirm:['list_districts']}]},confirm:async()=>true}))
+ const names=(await c.listTools()).tools.map(x=>x.name);assert.ok(names.includes('list_districts'));assert.ok(!names.includes('agent_contact'))
+ const r=await call('list_districts');assert.ok(!r.isError);assert.match(JSON.stringify(r.content),/Tuen Mun|屯門|tuen.?mun/i)
+})
+test('real Playwright MCP + isolated Chromium navigate, read synthetic page, no real profile or WAN',{skip:!existsSync('/opt/browser/node_modules/@playwright/mcp/cli.js')},async t=>{
+ const page=createServer((_q,r)=>r.end('<html><title>Synthetic</title><h1>LAB-BROWSER-PROOF</h1></html>'))
+ await new Promise(ok=>page.listen(0,'127.0.0.1',ok));t.after(()=>page.close())
+ const {c,call}=await setup(t,f=>({policy:{...f.policy,sources:[{type:'stdio',command:process.execPath,args:['/opt/browser/node_modules/@playwright/mcp/cli.js','--headless','--isolated','--executable-path','/opt/google/chrome/chrome','--no-sandbox'],confirm:['browser_navigate','browser_snapshot']}]},confirm:async()=>true}))
+ const names=(await c.listTools()).tools.map(x=>x.name);assert.ok(names.includes('browser_snapshot'));assert.ok(!names.includes('browser_run_code'))
+ assert.ok(!(await call('browser_navigate',{url:'http://127.0.0.1:'+page.address().port})).isError)
+ const r=await call('browser_snapshot');assert.ok(!r.isError);assert.match(JSON.stringify(r.content),/LAB-BROWSER-PROOF/)
+})

@@ -60,6 +60,8 @@ RUNTIME_NAME="${KA_CHANNEL:-$PANE_NAME}"
 SAFE_NAME="$(printf '%s' "$RUNTIME_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')"
 [ -n "$SAFE_NAME" ] || SAFE_NAME="main"
 SERVER_LOG="$SOCKET_DIR/$SAFE_NAME.log"
+KA_CODEX_INSTANCE="$(node -p 'require("crypto").randomUUID()')"
+export KA_CODEX_INSTANCE
 printf '[start-pane:%s] selected %s\n' "$PANE_NAME" "$CODEX_LAUNCH_VERSION" >> "$SERVER_LOG"
 INSTANCE_LOCK_DIR="$SOCKET_DIR/$SAFE_NAME.instance.lock"
 INSTANCE_OWNER_FILE="$INSTANCE_LOCK_DIR/pid"
@@ -82,7 +84,7 @@ cleanup() {
     [ "$INSTANCE_LOCK_HELD" = "1" ] || return 0
     [ -n "$REGISTRAR_PID" ] && kill "$REGISTRAR_PID" 2>/dev/null || true
     [ -n "$REGISTRAR_PID" ] && wait "$REGISTRAR_PID" 2>/dev/null || true
-    curl -sf -X DELETE "http://127.0.0.1:${KA_CHANNEL_PORT:-9877}/api/runtimes/codex/$SAFE_NAME" >/dev/null 2>&1 || true
+    curl -sf -X DELETE -H "x-workshop-generation: $KA_CODEX_INSTANCE" "http://127.0.0.1:${KA_CHANNEL_PORT:-9877}/api/runtimes/codex/$SAFE_NAME" >/dev/null 2>&1 || true
     [ -n "$APP_SERVER_PID" ] && kill "$APP_SERVER_PID" 2>/dev/null || true
     [ -n "$APP_SERVER_PID" ] && wait "$APP_SERVER_PID" 2>/dev/null || true
     rm -f "$INSTANCE_OWNER_FILE"
@@ -307,7 +309,7 @@ register_loop() {
             fi
         fi
         body="$(PANE_NAME="$SAFE_NAME" PANE_CWD="$EXPECTED_CWD" APP_SERVER_ENDPOINT="$APP_SERVER_ENDPOINT" THREAD_ID="$canonical_thread_id" THREAD_PATH="$thread_path" ALLOW_UNPERSISTED_THREAD="$allow_unpersisted" node -e \
-            'process.stdout.write(JSON.stringify({name:process.env.PANE_NAME,cwd:process.env.PANE_CWD,endpoint:process.env.APP_SERVER_ENDPOINT,thread_id:process.env.THREAD_ID,thread_path:process.env.THREAD_PATH||undefined,allow_unpersisted_thread:process.env.ALLOW_UNPERSISTED_THREAD==="1"}))')"
+            'process.stdout.write(JSON.stringify({name:process.env.PANE_NAME,generation:process.env.KA_CODEX_INSTANCE,cwd:process.env.PANE_CWD,endpoint:process.env.APP_SERVER_ENDPOINT,thread_id:process.env.THREAD_ID,thread_path:process.env.THREAD_PATH||undefined,allow_unpersisted_thread:process.env.ALLOW_UNPERSISTED_THREAD==="1"}))')"
         status="$(curl -sf --max-time 1 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
         if [ "$last_registered_allow" != "$allow_unpersisted" ] || ! printf '%s' "$status" | PANE_NAME="$SAFE_NAME" node -e \
             'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.runtime_targets?.some(x=>x.name===process.env.PANE_NAME)?0:1)}catch{process.exit(1)}})' \

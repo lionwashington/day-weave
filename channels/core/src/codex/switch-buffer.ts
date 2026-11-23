@@ -9,14 +9,16 @@ export class SwitchBuffer implements RuntimeTarget {
   readonly name: string
   readonly file: string
   draining = false
-  state: { held: boolean; entries: Array<{ message: RuntimeTargetMessage; status: string }> }
+  state: { held: boolean; expectedRuntime?: string; entries: Array<{ message: RuntimeTargetMessage; status: string }> }
   constructor(name: string, file: string) {
     this.name = name; this.file = file
     this.state = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { held: true, entries: [] }
+    // A previous owner may have submitted these before dying. Never replay.
+    for(const entry of this.state.entries)if(entry.status==='in-flight')entry.status='uncertain'
     this.save()
   }
   isAlive(): boolean { return true }
-  private save(): void {
+  save(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
     writeFileSync(this.file + '.tmp', JSON.stringify(this.state), { mode: 0o600 })
     renameSync(this.file + '.tmp', this.file)
@@ -25,16 +27,19 @@ export class SwitchBuffer implements RuntimeTarget {
     this.state.entries.push({ message, status: 'pending' })
     this.save()
   }
-  async drain(target: RuntimeTarget): Promise<void> {
+  async drain(target: RuntimeTarget, canRelease:()=>boolean=()=>true, handoff:()=>void=()=>{}): Promise<void> {
     if (this.draining) throw new Error('queue already draining')
     this.draining = true
-    for (const entry of this.state.entries) {
+    try{for (const entry of this.state.entries) {
       if (entry.status !== 'pending') continue
+      if(!canRelease())throw Error('runtime ownership changed while draining')
       entry.status = 'in-flight'; this.save()
       try { await target.deliver(entry.message); entry.status = 'delivered' }
       catch { entry.status = 'uncertain' }
       this.save()
     }
-    this.state.held = false; this.save()
+    if(!canRelease())throw Error('runtime ownership changed during release')
+    this.state.held = false; this.save();handoff()
+    }finally{this.draining=false}
   }
 }

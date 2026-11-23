@@ -96,7 +96,10 @@ def stop(home, name, pane_name, port):
         response.read()
     with urllib.request.urlopen(url + '/api/status', timeout=3) as response:
         status = json.load(response)
-    if any(t['name'] == name for t in status.get('runtime_targets', [])):
+    # A durable Channel hold is not a running native process. Ignore it only
+    # after the daemon explicitly confirms no underlying runtime registration.
+    if any(t['name'] == name and not (t.get('holding') is True and t.get('native_registered') is False)
+           for t in status.get('runtime_targets', [])):
         raise RuntimeError('runtime still registered after stop')
 
 

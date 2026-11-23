@@ -22,9 +22,13 @@ COMMANDS
                       ka workshop stop [<name>]
                           No name: stop the whole workshop. <name>: stop one pane.
                       ka workshop restart [<name>]
-                      ka workshop new-session <name> [--dry-run|--recover]
                           No name: restart the WHOLE workshop (stop all → start
                           all; run from a plain terminal). <name>: restart one pane.
+                      ka workshop new-session <name> [--dry-run|--recover]
+                      ka workshop switch-runtime <name> <codex|antigravity> [--model ID] [--dry-run|--recover]
+                          Keep this mate and workdir; save and resume each native session separately.
+                      ka workshop runtime-status <name>
+                          Show configured and live runtime, native session and hold state.
                       ka workshop spawn-mates <name> [<workdir>]
                           With <workdir>: register the mate into workshop.yaml
                           (default=false) and launch it. Without: alias for

@@ -4,6 +4,20 @@ import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SwitchBuffer } from '../../channels/core/src/codex/switch-buffer.ts'
+test('a restarted drain marks in-flight uncertain, retains pending on ownership loss and never replays the uncertain entry',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'switch-fences-'))
+  try{
+    const f=join(dir,'mate.json'),orig=new SwitchBuffer('mate',f)
+    for(const content of ['possibly-sent','pending'])await orig.deliver({content,meta:{}})
+    orig.state.entries[0].status='in-flight';orig.save()
+    const restarted=new SwitchBuffer('mate',f),seen:string[]=[]
+    const target={name:'mate',runtime:'antigravity',deliver:async (m:any)=>{seen.push(m.content)}}
+    await assert.rejects(restarted.drain(target,()=>false))
+    assert.equal(restarted.state.held,true);assert.equal(restarted.draining,false)
+    let switched=false;await restarted.drain(target,()=>true,()=>{switched=true})
+    assert.deepEqual(seen,['pending']);assert.equal(switched,true);assert.equal(restarted.state.entries[0].status,'uncertain')
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
 
 test('session switch preserves ordered attachments and restores a durable hold without replaying uncertain deliveries', async () => {
   const root = mkdtempSync(join(tmpdir(), 'switch-buffer-'))

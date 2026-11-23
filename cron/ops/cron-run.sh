@@ -112,17 +112,17 @@ run_cmd() {
                 [ -n "$ch" ] || continue
                 # A Codex cron turn enters through Channel rather than tmux so
                 # its final response is delivered to the Telegram/Lark owner.
-                local port="${KA_CHANNEL_PORT:-9877}" status body
+                local port="${KA_CHANNEL_PORT:-$(ka_channel_port)}" status body pane_runtime
                 status="$(curl -sf --max-time 2 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
                 if printf '%s' "$status" | CHANNEL_NAME="$ch" "$node_bin" -e '
-let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.runtime_targets?.some(x=>x.name===process.env.CHANNEL_NAME&&x.runtime==="codex"&&x.alive)?0:1)}catch{process.exit(1)}})
+let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.runtime_targets?.some(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive)?0:1)}catch{process.exit(1)}})
 ' 2>/dev/null; then
                     body="$(PROMPT_TEXT="$command_str" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
                     if curl -sf -H 'content-type: application/json' -d "$body" \
-                        "http://127.0.0.1:$port/api/runtimes/codex/$ch/deliver" >/dev/null; then
+                        "http://127.0.0.1:$port/api/runtimes/active/$ch/deliver" >/dev/null; then
                         injected=1
                     else
-                        echo "inject-prompt: Codex Channel delivery failed for '$ch'" >&2
+                        echo "inject-prompt: Channel runtime delivery failed for '$ch'" >&2
                     fi
                     continue
                 fi
@@ -131,6 +131,10 @@ let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s
                     echo "inject-prompt: channel '$ch' has no running pane — skipping" >&2
                     continue
                 fi
+                pane_runtime="$("$TMUX_BIN" show-options -p -v -t "$pane" @ka_runtime 2>/dev/null || true)"
+                case "$pane_runtime" in
+                    codex|antigravity) echo "inject-prompt: '$ch' has no confirmed Channel route; no console fallback" >&2; continue ;;
+                esac
                 "$inject" "$pane" "$command_str" && injected=1
             done <<< "$channels"
             if [ "$injected" != 1 ]; then

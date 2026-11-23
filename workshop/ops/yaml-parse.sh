@@ -24,7 +24,7 @@
 # `~` at the start of a cwd is expanded via $HOME.
 #
 # `runtime: <name>` at top level sets the default agent runtime. `cc` and
-# `codex` are implemented; `gemini` remains reserved and fails closed.
+# `codex` and opt-in `antigravity` are supported; `gemini` remains reserved.
 # Same key on an entry overrides the default for that entity.
 # Consumers that don't care about runtime / mate_args can safely ignore those
 # records — unknown `kind` values are dropped by all current
@@ -39,7 +39,7 @@ set -euo pipefail
 CONFIG="${1:?config yaml path required}"
 
 python3 - "$CONFIG" <<'PY'
-import sys, re, os
+import sys, re, os, json
 
 path = sys.argv[1]
 with open(path) as f:
@@ -72,6 +72,7 @@ entries = []        # single unified list (the `mates:` section)
 section = None      # 'mates' | None
 cur = None
 in_args = False
+in_models = False
 
 def flush():
     global cur
@@ -85,9 +86,9 @@ for raw in lines:
     if not line.strip():
         continue
     if re.match(r'^models:\s*$', line):
-        section = 'models'; continue
+        flush(); section = 'models'; continue
     if section == 'models':
-        m = re.match(r'^\s{2}(cc|codex):\s*(.+)$', line)
+        m = re.match(r'^\s{2}(cc|codex|antigravity):\s*(.+)$', line)
         if m:
             models[m.group(1)] = unquote(m.group(2)); continue
         if not line.startswith(' '): section = None
@@ -95,7 +96,7 @@ for raw in lines:
     if m:
         session = unquote(m.group(1)); continue
     # Top-level runtime (only valid outside a section)
-    if section is None:
+    if not line.startswith(' '):
         m = re.match(r'^runtime:\s*(.+)$', line)
         if m:
             runtime_default = unquote(m.group(1)); continue
@@ -110,9 +111,16 @@ for raw in lines:
         if section == 'mates':
             cur = {'name': unquote(m.group(1)), 'cwd': '', 'args': [],
                    'description': '', 'main': False, 'default': True, 'runtime': '', 'model': ''}
-        in_args = False; continue
+        in_args = in_models = False; continue
     if cur is None:
         continue
+    if re.match(r'^    models:\s*$', line):
+        in_models, in_args = True, False; continue
+    if in_models:
+        opt = re.match(r'^      (cc|codex|antigravity):\s*(.+)$', line)
+        if opt:
+            cur.setdefault('models', {})[opt[1]] = unquote(opt[2]); continue
+        in_models = False
     m = re.match(r'^\s{4}model:\s*(.+)$', line)
     if m:
         cur['model'] = unquote(m.group(1)); in_args = False; continue
@@ -163,7 +171,30 @@ for m in entries:
     print(f"mate\t{m['name']}\t{m['cwd']}\t{m['description']}\t{d}")
     if m['main']:
         print(f"mate_main\t{m['name']}\t1")
-    model = m['model'] or models.get(m['runtime'] or runtime_default, '')
+    base = m['runtime'] or runtime_default
+    active = base
+    prefs = {}
+    state_dir = os.environ.get('KA_STATE_DIR')
+    if state_dir and re.fullmatch(r'[a-zA-Z0-9_-]+', m['name']):
+        pref_file = os.path.join(state_dir, 'mate-runtimes', m['name']+'.json')
+        if os.path.isfile(pref_file):
+            pref = json.load(open(pref_file))
+            if (pref.get('v') != 1 or pref.get('cwd') != os.path.realpath(m['cwd'])
+                    or pref.get('runtime') not in ('codex','antigravity') or pref.get('base') != base):
+                sys.exit('invalid runtime binding; inspect mate configuration')
+            active, prefs = pref['runtime'], pref['models']
+            m['runtime'] = active
+    if active != base:
+        m['args'] = []
+    elif active in prefs:
+        # Explicit switch model wins without dropping other native options.
+        args = iter(m['args']); rest=[]
+        for v in args:
+            if v in ('-m','--model'):
+                if next(args,None) is None: sys.exit('model argument missing value')
+            elif not v.startswith(('--model=', '-m=')):rest.append(v)
+        m['args']=rest
+    model = prefs.get(active) or m.get('models', {}).get(active) or (m['model'] if base==active else '') or models.get(active,'')
     if model and not any(a in ('--model', '-m') or a.startswith(('--model=', '-m=')) for a in m['args']):
         if not re.fullmatch(r'[a-zA-Z0-9_.:/-]+', model):
             print('ERROR: invalid model identifier', file=sys.stderr); sys.exit(2)

@@ -1,0 +1,10 @@
+{
+  "name": "day-weave-antigravity",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "@agentclientprotocol/sdk": "1.9.0",
+    "zod": "4.6.7"
+  }
+}

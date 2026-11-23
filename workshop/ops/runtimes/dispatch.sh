@@ -12,7 +12,7 @@
 # is active per CLI invocation — we use a flat `runtime::` namespace instead of
 # an associative dispatch table to stay bash 3.2 compatible.
 #
-# `cc` and `codex` are implemented. `gemini` remains reserved.
+# cc, codex and the opt-in official antigravity adapter; gemini remains reserved.
 
 if [ -z "${KA_RUNTIMES_DIR:-}" ]; then
     KA_RUNTIMES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,11 +50,12 @@ runtime_load() {
         return 1
     fi
     case "$rt" in
-        cc|codex) ;;
+        cc|codex|antigravity) ;;
         gemini)
             echo "runtime_load: '$rt' adapter not yet implemented (phase 3+); see docs/KA_CLI_RUNTIME_DESIGN.md" >&2
             return 1
             ;;
+        *) echo 'unknown runtime' >&2; return 1 ;;
     esac
     # The namespace is intentionally flat for bash 3.2. Clear every contract
     # function before switching adapters so optional capabilities cannot leak

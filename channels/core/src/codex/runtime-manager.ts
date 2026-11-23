@@ -2,7 +2,7 @@ import { AppServerClient } from './app-server-client.ts'
 import { CodexChannelTarget, type CodexChannelEvent } from './channel-target.ts'
 import { SwitchBuffer } from './switch-buffer.ts'
 import { BindingStore, type ChannelPlatform } from '../bindings.ts'
-import { registerRuntimeTarget, unregisterRuntimeTarget } from '../targets.ts'
+import { registerRuntimeTarget, unregisterRuntimeTarget, targetCount } from '../targets.ts'
 import { channelNumberOf } from '../sessions.ts'
 import type { Platform } from '../platform.ts'
 import { log } from '../log.ts'
@@ -10,9 +10,12 @@ import { counters } from '../counters.ts'
 import { mkdirSync, writeFileSync, renameSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
+import { AntigravityTarget } from '../antigravity-target.ts'
 
 export interface CodexRuntimeRegistration {
   name: string
+  generation?: string
   cwd: string
   endpoint?: string
   socketPath?: string
@@ -52,6 +55,31 @@ export class CodexRuntimeManager {
   private readonly generations = new Map<string, number>()
   private stopped = false
   private readonly switches = new Map<string, SwitchBuffer>()
+  private readonly agy = new Map<string, AntigravityTarget>()
+  private readonly expected = new Map<string,string>()
+  private allowed(name:string, runtime:string) {
+    if(this.expected.has(name)&&this.expected.get(name)!==runtime)throw Error('runtime not selected')
+  }
+  registerAgy(name:string,generation:string){
+    return this.serialize(name,async()=>{
+      this.allowed(name,'antigravity')
+      if(this.stopped||this.targets.has(name))throw Error('another runtime owns mate')
+      const socket=join(process.env.KA_STATE_DIR||join(process.env.KA_HOME||join(homedir(),'.knowledge-assistant'),'state'),'antigravity',name+'.sock')
+      const s=await AntigravityTarget.discover(name,socket,generation)
+      const old=this.agy.get(name)
+      if(old?.generation===generation){if(old.registration.threadId!==s.id||old.registration.cwd!==s.cwd)throw Error('identity changed')
+        old.lastSeen=Date.now();old.registration.model=s.model;return}
+      if(old){if(old.isAlive()||old.isBusy())throw Error('old host still active');unregisterRuntimeTarget(name,old);old.closed=true}
+      const a=new AntigravityTarget(name,socket,generation,{threadId:s.id,cwd:s.cwd,model:s.model},join(dirname(this.config.bindingsPath),'attachments'),
+        (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId))
+      if(!this.switches.has(name))registerRuntimeTarget(a)
+      this.agy.set(name,a)
+    })
+  }
+  unregisterAgy(name:string,generation:string){return this.serialize(name,async()=>{
+    const a=this.agy.get(name);if(!a||a.generation!==generation)return false
+    a.closed=true;this.agy.delete(name);unregisterRuntimeTarget(name,a);return true
+  })}
 
   constructor(platform: Platform, config: CodexRuntimeConfig) {
     this.platform = platform
@@ -60,22 +88,40 @@ export class CodexRuntimeManager {
     const dir = join(dirname(config.bindingsPath), 'session-switches')
     if (existsSync(dir)) for (const file of readdirSync(dir)) {
       if (!/^[a-z0-9_-]+\.json$/.test(file)) continue
-      if (!JSON.parse(readFileSync(join(dir, file), 'utf8')).held) continue
       const name = file.slice(0, -5)
+      const saved=JSON.parse(readFileSync(join(dir,file),'utf8'))
+      if(saved.expectedRuntime)this.expected.set(name,saved.expectedRuntime)
+      if(!saved.held)continue
       const buffer = new SwitchBuffer(name, join(dir, file))
       this.switches.set(name, buffer)
       registerRuntimeTarget(buffer)
     }
   }
 
-  async sessionSwitch(name: string, action: string, expectedThread?: string, expectedCwd?: string): Promise<unknown> {
+  async sessionSwitch(name: string, action: string, expectedThread?: string, expectedCwd?: string, nextRuntime?:string): Promise<unknown> {
     return this.serialize(name, async () => {
       const managed = this.targets.get(name)
-      if (action === 'status') return { held: this.switches.has(name), threadId: managed?.registration.threadId, cwd: managed?.registration.cwd, alive: managed?.target.isAlive() ?? false }
+      const agy=this.agy.get(name),target=managed?.target??agy,reg=managed?.registration??agy?.registration
+      if (action === 'status') return { held: this.switches.has(name), threadId: reg?.threadId, cwd: reg?.cwd, alive: target?.isAlive() ?? false, runtime:target?.runtime, model:target?.modelStatus().observed_model, expectedRuntime:this.expected.get(name) }
+      if(nextRuntime&&!['antigravity','codex'].includes(nextRuntime))throw Error('unsupported switch target')
+      if(action==='select-offline'){
+        if(!nextRuntime||target||targetCount(name)||this.switches.has(name)||!expectedCwd?.startsWith('/'))throw Error('mate is not offline')
+        const buffer=new SwitchBuffer(name,join(dirname(this.config.bindingsPath),'session-switches',name+'.json'))
+        buffer.state.held=false;buffer.state.expectedRuntime=nextRuntime;buffer.save();this.expected.set(name,nextRuntime)
+        return {online:false,expectedRuntime:nextRuntime}
+      }
+      if(action==='expect'){
+        const buffer=this.switches.get(name)
+        if(!buffer||!nextRuntime||buffer.draining)throw Error('mate not held')
+        buffer.state.expectedRuntime=nextRuntime;buffer.save();this.expected.set(name,nextRuntime);return {}
+      }
       if (action === 'begin' || action === 'begin-new') {
         if (this.switches.has(name)) throw new Error('session switch already held; recover before starting another')
         if (action === 'begin-new') {
-          if (managed || !expectedCwd?.startsWith('/')) throw new Error('first session requires an unregistered mate and absolute cwd')
+          if (target || !expectedCwd?.startsWith('/')) throw new Error('first session requires an unregistered mate and absolute cwd')
+        } else if(agy){
+          if(!nextRuntime||agy.isBusy()||!agy.isAlive()||agy.registration.cwd!==expectedCwd||agy.registration.threadId!==expectedThread)throw Error('source not idle or identity mismatch')
+          await agy.freeze()
         } else {
           if (!managed || !managed.target.isAlive() || managed.target.isBusy()) throw new Error('mate is offline or busy')
           if (managed.registration.allowUnpersistedThread) throw new Error('current thread has not persisted; complete its first turn before rotating')
@@ -87,22 +133,23 @@ export class CodexRuntimeManager {
         const file = join(dirname(this.config.bindingsPath), 'session-switches', `${name}.json`)
         const buffer = new SwitchBuffer(name, file)
         buffer.state.held = true
+        if(nextRuntime){buffer.state.expectedRuntime=nextRuntime;this.expected.set(name,nextRuntime)}
         // Persist the hold before replacing routing; retain prior audit entries.
         writeFileSync(file + '.tmp', JSON.stringify(buffer.state), { mode: 0o600 }); renameSync(file + '.tmp', file)
-        if (managed) unregisterRuntimeTarget(name, managed.target)
+        if (target) unregisterRuntimeTarget(name,target)
         registerRuntimeTarget(buffer)
         this.switches.set(name, buffer)
-        return { threadId: managed?.registration.threadId, cwd: managed?.registration.cwd ?? expectedCwd }
+        return { threadId: reg?.threadId, cwd: reg?.cwd ?? expectedCwd }
       }
       if (action !== 'release') throw new Error('invalid session switch action')
       const buffer = this.switches.get(name)
-      if (!managed?.target.isAlive() || managed.registration.threadId !== expectedThread) throw new Error('session switch target not ready')
+      if (!target?.isAlive() || reg?.threadId !== expectedThread || (nextRuntime&&target.runtime!==nextRuntime)) throw new Error('session switch target not ready')
       if (!buffer || buffer.draining) return { released: true, threadId: expectedThread }
       // Keep the buffer visible until all queued messages have been dispatched.
-      void buffer.drain(managed.target).then(() => {
-        if (this.stopped || this.targets.get(name) !== managed) return
+      if(agy)await agy.unfreeze()
+      void buffer.drain(target,()=>!this.stopped && (this.targets.get(name)?.target??this.agy.get(name))===target && target.isAlive(),() => {
         unregisterRuntimeTarget(name, buffer)
-        registerRuntimeTarget(managed.target)
+        registerRuntimeTarget(target)
         this.switches.delete(name)
       }).catch(() => log(`session switch queue retained for ${name}; recovery required`))
       return { released: true, threadId: expectedThread }
@@ -134,7 +181,11 @@ export class CodexRuntimeManager {
   }
 
   private async registerSerial(item: CodexRuntimeRegistration, cancelled: () => boolean): Promise<void> {
+    this.allowed(item.name,'codex')
+    if(this.agy.has(item.name))throw Error('another runtime owns mate')
     const current = this.targets.get(item.name)
+    if(current?.registration.generation && current.registration.generation!==item.generation && current.target.isAlive())
+      throw Error('another runtime generation is active')
     // The Workshop registrar intentionally retries registration whenever its
     // status probe is inconclusive. Treat the App Server endpoint + canonical
     // thread as the runtime identity. Metadata such as threadPath may be absent
@@ -194,7 +245,8 @@ export class CodexRuntimeManager {
     }
   }
 
-  unregister(name: string): Promise<boolean> {
+  unregister(name: string, generation?:string): Promise<boolean> {
+    if(generation&&this.targets.get(name)?.registration.generation!==generation)return Promise.resolve(false)
     this.generations.set(name, (this.generations.get(name) ?? 0) + 1)
     // Cancel a slow resume immediately instead of waiting up to ten minutes.
     const cancelling = this.connectingClients.get(name)?.stop() ?? Promise.resolve()
@@ -217,6 +269,7 @@ export class CodexRuntimeManager {
 
   async stop(): Promise<void> {
     this.stopped = true
+    for(const [name,a] of this.agy){a.closed=true;unregisterRuntimeTarget(name,a)}this.agy.clear()
     const names = new Set([...this.targets.keys(), ...this.registrationQueues.keys()])
     await Promise.all(Array.from(names, name => this.unregister(name)))
     for (const [name, buffer] of this.switches) unregisterRuntimeTarget(name, buffer)
@@ -225,11 +278,13 @@ export class CodexRuntimeManager {
   }
 
   registrations(): Array<{ name: string; alive: boolean; observed_model?: string }> {
-    return Array.from(this.targets, ([name, managed]) => ({ name, alive: managed.target.isAlive(), ...managed.target.modelStatus() }))
+    return [...Array.from(this.targets, ([name, managed]) => ({ name, alive: managed.target.isAlive(), ...managed.target.modelStatus() })),
+      ...Array.from(this.agy,([name,a])=>({name,alive:a.isAlive(),...a.modelStatus()}))]
   }
 
   hasActiveDelivery(name: string, replyTarget: string): boolean {
-    return this.targets.get(name)?.target.hasActiveDelivery(replyTarget) ?? false
+    return !!(this.targets.get(name)?.target.hasActiveDelivery(replyTarget) ||
+      this.agy.get(name)?.hasActiveDelivery(replyTarget,this.config.externalChatId))
   }
 
   private async onEvent(name: string, event: CodexChannelEvent, replyTarget: string): Promise<void> {
@@ -282,7 +337,7 @@ export class CodexRuntimeManager {
         const error = await this.finishStream(event.turnId, stream, event.text)
         if (error) throw new Error(error)
         counters.replies++
-        log(`codex target ${name} replied (turn=${event.turnId})`)
+        log(`runtime target ${name} replied (turn=${event.turnId})`)
         return
       }
       const target = this.platform.resolveReplyTarget(replyTarget)
@@ -290,7 +345,7 @@ export class CodexRuntimeManager {
       const error = await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${event.text}`)
       if (error) throw new Error(error)
       counters.replies++
-      log(`codex target ${name} replied (turn=${event.turnId})`)
+      log(`runtime target ${name} replied (turn=${event.turnId})`)
     } else if (event.type === 'activity') {
       const target = this.platform.resolveReplyTarget(replyTarget)
       if (target) await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${event.text}`)
@@ -301,11 +356,12 @@ export class CodexRuntimeManager {
         await this.platform.send(target, `⚠️ ${name} requests approval ${event.requestId}: ${action}\nReply with \`to ${name}: /approve ${event.requestId}\` or \`to ${name}: /deny ${event.requestId}\`.`)
       }
     } else if (event.type === 'error') {
-      log(`codex target ${name} failed: ${event.error.message}`)
+      const engine=this.agy.has(name)?'Antigravity':'Codex'
+      log(`${engine} target ${name} failed: ${event.error.message}`)
       counters.repliesFailed++
       const stream = event.turnId ? this.streams.get(event.turnId) : undefined
       if (stream && this.platform.finishStream) {
-        const suffix = stream.text ? `\n\n⚠️ Codex turn failed: ${event.error.message}` : `⚠️ Codex turn failed: ${event.error.message}`
+        const suffix = stream.text ? `\n\n⚠️ ${engine} turn failed: ${event.error.message}` : `⚠️ ${engine} turn failed: ${event.error.message}`
         const streamError = await this.finishStream(event.turnId!, stream, `${stream.text}${suffix}`)
           .catch(error => error?.message ?? String(error))
         if (!streamError) return
@@ -314,7 +370,7 @@ export class CodexRuntimeManager {
         throw new Error('channel error response delivery failed')
       }
       const target = this.platform.resolveReplyTarget(replyTarget)
-      if (target) await this.platform.send(target, `⚠️ ${name}: Codex turn failed: ${event.error.message}`)
+      if (target) await this.platform.send(target, `⚠️ ${name}: ${engine} turn failed: ${event.error.message}`)
     } else if (event.type === 'turn-completed') {
       // A completed/interrupted/failed turn is not guaranteed to contain an
       // agent-message delta. Close any placeholder stream so Lark never leaves

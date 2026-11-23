@@ -79,12 +79,13 @@ ONLY=""
 SKIP_DAEMON=0     # --skip-daemon → don't even check the daemon (workshop never manages it)
 ASSUME_YES=0      # --yes → skip the interactive confirm on remove-mate
 RECOVER_SESSION=0
+SWITCH_MODEL=""
 LAYOUT="pane"     # default (P2): all CCs as split-panes in ONE window (one screen).
                   # --window → one tmux window per CC (Ctrl-b 0/1/2/w to switch).
 
 VERB="start"
 case "${1:-}" in
-    start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session) VERB="$1"; shift ;;
+    start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session|switch-runtime|runtime-status) VERB="$1"; shift ;;
 esac
 
 if [ "$VERB" = "status" ]; then
@@ -102,11 +103,14 @@ for arg in "$@"; do
         --skip-daemon)    SKIP_DAEMON=1 ;;
         --yes|-y)         ASSUME_YES=1 ;;
         --recover)        RECOVER_SESSION=1 ;;
+        --model=*)        SWITCH_MODEL="${arg#--model=}" ;;
+        --model)          : ;;
         --pane)           LAYOUT="pane" ;;
         --window)         LAYOUT="window" ;;
         --*)              log_warn "unknown flag: $arg" ;;
         *)
-            if [ "$prev_arg" = "--only" ]; then ONLY="$arg"
+            if [ "$prev_arg" = "--model" ]; then SWITCH_MODEL="$arg"
+            elif [ "$prev_arg" = "--only" ]; then ONLY="$arg"
             else POSITIONAL+=("$arg"); fi
             ;;
     esac
@@ -166,6 +170,11 @@ build_channel_cmd() {
     local cmd
     printf -v cmd 'KA_CHANNEL=%q KA_CHANNEL_PORT=%q KA_CHANNEL_KIND=%q %q %q %q %q' \
         "$channel" "$PORT" "$CHANNEL_KIND" "$START_PANE" "$runtime" "$pane_name" "$cwd"
+    # tmux may predate opt-in. Forward only non-secret launcher/profile paths,
+    # never auth environment or provider keys from the controlling terminal.
+    if [ "$runtime" = antigravity ];then
+        printf -v cmd 'KA_AGY_BIN=%q KA_AGY_PROFILE=%q %s' "${KA_AGY_BIN:-}" "${KA_AGY_PROFILE:-}" "$cmd"
+    fi
     if [ -n "$raw_args" ]; then
         local -a args; IFS='|' read -r -a args <<<"$raw_args"
         local a; for a in "${args[@]}"; do printf -v cmd '%s %q' "$cmd" "$a"; done
@@ -197,6 +206,7 @@ case "$TMUX_DETACHED_WIDTH:$TMUX_DETACHED_HEIGHT" in
     *[!0-9:]*|:*) log_err "KA_WORKSHOP_TMUX_WIDTH and KA_WORKSHOP_TMUX_HEIGHT must be positive integers"; exit 2 ;;
 esac
 declare -a MATE_NAMES=() MATE_CWDS=() MATE_DEFAULTS=() MATE_MAINS=() MATE_ARGS=() MATE_RUNTIMES=()
+parsed_config="$("$YAML_PARSE" "$CONFIG")" || { log_err 'invalid Workshop configuration; no mate started'; exit 2; }
 while IFS= read -r rec; do
     [ -z "$rec" ] && continue
     # tab is an IFS-whitespace char, so `read` folds consecutive tabs and drops
@@ -218,7 +228,7 @@ while IFS= read -r rec; do
         mate_runtime)
             MATE_RUNTIMES[$(( ${#MATE_RUNTIMES[@]} - 1 ))]="$b" ;;
     esac
-done < <("$YAML_PARSE" "$CONFIG")
+done <<< "$parsed_config"
 
 if [ -z "$SESSION" ] || [ "${#MATE_NAMES[@]}" -eq 0 ]; then
     log_err "config parsed empty (session='$SESSION' agents=${#MATE_NAMES[@]})"
@@ -778,7 +788,19 @@ cmd_remove_mate() {
 }
 
 # ---- dispatch ---------------------------------------------------------------
+cmd_runtime_control() {
+    [ -n "$TARGET" ] || { log_err "explicit mate required"; return 2; }
+    build_entries
+    [ "${#ENTRY_NAMES[@]}" = 1 ] || { log_err "unknown mate"; return 2; }
+    KA_SWITCH_PANE="$(find_pane_by_channel "${ENTRY_CHANNELS[0]}" || true)"
+    export KA_SWITCH_PANE
+    if [ "$VERB" = switch-runtime ] && [ -n "${TMUX_PANE:-}" ] && [ "$KA_SWITCH_PANE" = "$TMUX_PANE" ]; then
+        log_err 'switch from another terminal'; return 2
+    fi
+    node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$0" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
+}
 case "$VERB" in
+    switch-runtime|runtime-status) cmd_runtime_control ;;
     start)              cmd_start ;;
     stop)               cmd_stop ;;
     restart)            cmd_restart ;;

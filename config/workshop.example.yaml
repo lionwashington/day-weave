@@ -10,7 +10,8 @@
 session: workshop
 
 # Agent runtime for every entry unless overridden per-entry.
-# Supported runtimes are `cc` (Claude Code) and `codex`. `gemini` remains
+# Supported runtimes are `cc` (Claude Code), `codex`, and opt-in
+# `antigravity` (official agy personal subscription). `gemini` remains
 # reserved and fails closed, see docs/KA_CLI_RUNTIME_DESIGN.md.
 # Omit this key to accept the default (cc).
 # runtime: cc
@@ -20,6 +21,7 @@ session: workshop
 # models:
 #   cc: claude-opus-4-8
 #   codex: gpt-6-astra
+#   antigravity: gemini-4-neon  # must be advertised by this account
 
 # Each entry supports these keys:
 #   name         (required) agent / channel name
@@ -27,6 +29,8 @@ session: workshop
 #                ~ is expanded. Any entry refuses to start on a missing cwd.
 #   args         (optional) extra CLI args passed verbatim to the agent.
 #   model        (optional) overrides the matching runtime model default.
+#   models       (optional) per-runtime startup choices for this mate, e.g.
+#                an indented mapping with separate codex: and antigravity: keys.
 #   description  (optional) human note; shown by `ka status` for mates.
 #   main         (optional) default FALSE. Zero or one entry may set true. It is
 #                only a channel alias (`main`), not a privileged lifecycle role.
