@@ -109,6 +109,16 @@ test('unattended reads require the exact official structured tool identity; titl
  for(const spoof of [{name:'run_command',title:req.name},{kind:'execute'},{toolCallId:'interaction_question'},{name:'mcp_other_todo_plan'},{name:'mcp_'+s.name+'_gmail_send'}])assert.equal(g.autoRead({...req,...spoof}),false)
  assert.throws(()=>parsePolicy({version:1,daily:['gmail_send'],unattended:['gmail_send']}))
 })
+test('daily public bridge requires a brief, structured identity, and public inputs; it grants no other permission',async t=>{
+ let brief=false
+ const {call,g,s}=await setup(t,()=>({isBriefActive:()=>brief}))
+ const op={kind:'other',toolCallId:'call_fixture',name:'mcp_'+s.name+'_brief_public_lookup'}
+ assert.equal(g.autoRead(op),false)
+ assert.match((await call('brief_public_lookup',{section:'news'})).content[0].text,/daily_brief_only/)
+ brief=true;assert.equal(g.autoRead(op),true);assert.equal(g.autoRead({...op,name:'mcp_fake_brief_public_lookup'}),false)
+ assert.equal(g.autoRead({...op,name:'mcp_'+s.name+'_coros_wellness_refresh'}),false)
+ assert.ok((await call('brief_public_lookup',{section:'news',url:'http://localhost'})).isError)
+})
 test('real gogcli parses read and write command shapes without contacting Google',{skip:!existsSync('/usr/local/bin/gogcli')},()=>{
  for(const pair of [['gmail','get'],['gmail','thread','get'],['gmail','search'],['gmail','send'],['calendar','events'],['calendar','create'],['calendar','update'],['calendar','delete']]){
   assert.match(execFileSync('/usr/local/bin/gogcli',[...pair,'--help'],{encoding:'utf8'}),/Usage:/)

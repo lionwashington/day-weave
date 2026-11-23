@@ -52,7 +52,7 @@ export async function loadPolicy(config,mate,cwd){
 }
 const asText=text=>({content:[{type:'text',text}]})
 const error=code=>({...asText(code),isError:true})
-export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,isActive=()=>true,onResult=()=>{}}){
+export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,isActive=()=>true,isBriefActive=()=>false,onResult=()=>{}}){
  if(!policy)return {servers:[],close:async()=>{}}
  const p=parsePolicy(policy),privateHome=p.serviceHome?null:await mkdtemp(join(tmpdir(),'workshop-tools-'))
  const serviceHome=await realpath(p.serviceHome||privateHome)
@@ -60,7 +60,8 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
  if(inside(cwd,serviceHome)||inside(home,serviceHome)||inside(serviceHome,home))fail()
  const defs=new Map(),links=[],clients=new Set(),failed=new Set()
  const ctx={...p,cwd,ka,serviceHome,hasTool:n=>defs.has(n)}
- for(const name of p.daily){
+ const briefLookup=p.skills.includes('daily-brief')&&p.daily.includes('skill_read')
+ for(const name of new Set([...p.daily,...(briefLookup?['brief_public_lookup']:[])])){
   if(accountTool(name)&&(!p.gog||!Object.keys(p.accounts).length))continue
   const d=catalog.get(name);defs.set(name,{description:d.desc,inputSchema:z.toJSONSchema(d.schema,{target:'draft-7'}),write:d.write,run:async a=>asText(await invokeDaily(name,a,ctx))})}
  // Connect lazily, and close only this mate's clients. Do not publish upstream
@@ -92,6 +93,7 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
    server.setRequestHandler(CallToolRequestSchema,async r=>{
     const turn=isActive();if(!turn)return error('no_active_turn')
     const n=r.params.name,a=r.params.arguments||{};let d=defs.get(n)
+    if(n==='brief_public_lookup'&&(!briefLookup||!isBriefActive()))return error('daily_brief_only')
     if(!d){await discover();d=defs.get(n)}if(!d)return error('tool_unavailable')
     try{
      if(d.write&&(!await confirm(n,a)||isActive()!==turn))return error('operator_confirmation_required')
@@ -107,7 +109,7 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
  })
  await new Promise((ok,no)=>{http.once('error',no);http.listen(0,'127.0.0.1',ok)})
  const prefix='mcp_'+serverName+'_'
- const allowed=name=>typeof name==='string'&&name.startsWith(prefix)&&defs.has(name.slice(prefix.length))&&p.unattended.includes(name.slice(prefix.length))
+ const allowed=name=>typeof name==='string'&&name.startsWith(prefix)&&defs.has(name.slice(prefix.length))&&(name===prefix+'brief_public_lookup'?briefLookup&&isBriefActive():p.unattended.includes(name.slice(prefix.length)))
  return {autoRead:t=>t?.kind==='other'&&typeof t.toolCallId==='string'&&t.toolCallId.startsWith('call_')&&allowed(t.name),
    servers:[{name:serverName,type:'http',url:'http://127.0.0.1:'+http.address().port+'/mcp',headers:[{name:'Authorization',value:'Bearer '+token}]}],close:async()=>{http.closeAllConnections();await new Promise(ok=>http.close(ok));await Promise.allSettled([...clients].map(c=>c.close()));if(privateHome)await rm(privateHome,{recursive:true,force:true})}}
 }

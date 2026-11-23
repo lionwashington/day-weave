@@ -114,10 +114,19 @@ run_cmd() {
                 # its final response is delivered to the Telegram/Lark owner.
                 local port="${KA_CHANNEL_PORT:-$(ka_channel_port)}" status body pane_runtime
                 status="$(curl -sf --max-time 2 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
-                if printf '%s' "$status" | CHANNEL_NAME="$ch" "$node_bin" -e '
-let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.runtime_targets?.some(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive)?0:1)}catch{process.exit(1)}})
-' 2>/dev/null; then
-                    body="$(PROMPT_TEXT="$command_str" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
+                local route prompt wellness
+                route="$(printf '%s' "$status" | CHANNEL_NAME="$ch" "$node_bin" -e '
+let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s).runtime_targets?.find(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive);if(t)process.stdout.write(t.runtime)}catch{}})
+' 2>/dev/null)"
+                if [ -n "$route" ]; then
+                    prompt="$command_str"
+                    if [[ $route == antigravity && $NAME == daily-brief && $command_str == /daily-brief ]]; then
+                        wellness="$("$node_bin" "$KA_RUNTIMES_DIR/antigravity/brief-refresh.mjs" "$ch" 2>/dev/null)" || wellness=failed
+                        case "$wellness" in ok|partial|failed|unavailable) ;; *) wellness=failed ;; esac
+                        printf 'daily-brief: wellness remote=%s (scheduled preflight)\n' "$wellness"
+                        prompt="$(printf '/daily-brief\nKA_CRON_WELLNESS=%s' "$wellness")"
+                    fi
+                    body="$(PROMPT_TEXT="$prompt" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
                     if curl -sf -H 'content-type: application/json' -d "$body" \
                         "http://127.0.0.1:$port/api/runtimes/active/$ch/deliver" >/dev/null; then
                         injected=1

@@ -5,6 +5,7 @@ import {join,resolve,isAbsolute} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule} from './workflow-guides.mjs'
+import {briefMode,briefGuide,isBriefBody} from './brief-contract.mjs'
 
 const [mate,work,...args]=process.argv.slice(2), e=process.env
 const name=e.KA_CHANNEL || mate, generation=randomUUID(), envRoot=e.KA_STATE_DIR
@@ -31,7 +32,7 @@ try {
      !['Pro','Ultra'].includes(tier.class)||tier.source!=='official CLI statusLine.plan_tier')abort('subscription_only_preflight_failed')
   await mkdir(root,{recursive:true,mode:0o700})
   await withMate({stateRoot:root,mate:name,cwd},async (saved,bind)=>{
-    let reportApproval
+    let reportApproval,activeBrief=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
       if(closing||!busy){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
@@ -52,7 +53,7 @@ try {
     const {loadPolicy,startGateway}=await import('./tool-gateway.mjs')
     const ka=e.KA_HOME||join(process.env.HOME,'.knowledge-assistant')
     const policy=await loadPolicy(e.KA_CONFIG_DIR||join(ka,'config'),name,cwd)
-    gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&turnKey,
+    gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&turnKey,isBriefActive:()=>activeBrief,
       confirm:(tool,args)=>ask('Confirm '+tool,JSON.stringify(args),({
         gmail_send:'mail_send',calendar_create:'calendar_change',calendar_delete:'calendar_change',calendar_update:'calendar_change',
         todo_update:'todo_change',kitchen_record:'kitchen_change',send_to_channel:'channel_send',coros_sync:'health_sync',
@@ -64,9 +65,15 @@ try {
       if(frozen||closing||busy)abort('busy')
       busy=true;turnKey=randomUUID()
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. '+channelWorkflowRule
-      const payload=policy?[{type:'text',text:guide},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
+      const briefRun=briefMode(input)
+      activeBrief=!!briefRun
+      const payload=policy||briefRun?[{type:'text',text:guide+(briefRun?'\n'+briefGuide(briefRun):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
       reportApproval=observe
-      try {return await peer.prompt(payload,emit)} finally {reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined}
+      try {
+        const body=await peer.prompt(payload,briefRun?()=>{}:emit)
+        if(briefRun&&!isBriefBody(body))abort('daily_brief_incomplete')
+        return body
+      } finally {activeBrief=false;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined}
     }
     server=createServer(async(req,res)=>{
       const finish=(code,obj)=>{res.statusCode=code;res.end(JSON.stringify(obj)+'\n')}
@@ -91,7 +98,8 @@ try {
         // Do not cancel or retry if the caller disappears after submitting.
         const answer=await turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}),note=>{approval=note})
         return finish(200,{kind:'final',text:answer,approval})
-      }catch{if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',approval})+'\n');else finish(400,{error:'request_rejected'})}
+      }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',approval,
+        notice:err.message==='daily_brief_incomplete'?'日报未生成完整正文，已记为失败；没有自动重跑。':undefined})+'\n');else finish(400,{error:'request_rejected'})}
     })
     // withMate holds the exclusive identity lock. Only its owner may replace a stale socket.
     await unlink(socket).catch(err=>{if(err.code!=='ENOENT')throw err})

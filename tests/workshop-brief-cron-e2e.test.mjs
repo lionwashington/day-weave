@@ -1,0 +1,54 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {execFile,spawn} from 'node:child_process'
+import {promisify} from 'node:util'
+import {createServer} from 'node:http'
+import {mkdtemp,mkdir,symlink,writeFile,readFile,rm} from 'node:fs/promises'
+import {join,dirname} from 'node:path'
+import {tmpdir} from 'node:os'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+import {AntigravityTarget} from '../channels/core/src/antigravity-target.ts'
+const exec=promisify(execFile),root=fileURLToPath(new URL('../',import.meta.url))
+test('actual cron runner → route → actual host/gateway → synthetic ACP → delivery: receipt-only fails; degraded report delivers once', {skip:process.env.KA_TEST_SANDBOX!=='1',timeout:40000},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'brief-e2e-')),ka=join(dir,'ka'),state=join(dir,'state'),cwd=join(dir,'work'),profile=join(dir,'profile'),cfg=join(ka,'config')
+ const put=async(p,s,mode=0o600)=>{await mkdir(dirname(p),{recursive:true,mode:0o700});await writeFile(p,s,{mode})}
+ let target,host;const finals=[],errors=[],submissions=[]
+ const server=createServer(async(req,res)=>{try{
+   let data='';for await(const chunk of req)data+=chunk
+   const url=req.url
+   if(url==='/api/status')return res.end(JSON.stringify({runtime_targets:[{name:'main',runtime:'antigravity',alive:true}]}))
+   if(req.method==='POST'&&url==='/api/runtimes/antigravity/main'){
+    const s=JSON.parse(data),{generation,model,cwd,sessionId}=s
+    target=new AntigravityTarget('main',join(state,'antigravity/main.sock'),generation,{threadId:sessionId,cwd,model},dir,async(e)=>{if(e.type==='final')finals.push(e.text);if(e.type==='error')errors.push(e.error.message)})
+    return res.end('{}')
+   }
+   if(url==='/api/runtimes/active/main/deliver'){
+    const {content}=JSON.parse(data);submissions.push(content);await target.deliver({content,meta:{source:'cron'}});return res.end('{"ok":true}')
+   }
+   res.end('{}')
+ }catch{res.statusCode=502;res.end('{}')}})
+ await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+ t.after(async()=>{if(host&&host.exitCode===null&&host.signalCode===null){const done=new Promise(ok=>host.once('exit',ok));host.stdin.end();host.kill();const timeout=setTimeout(()=>host.kill('SIGKILL'),1500);await done;clearTimeout(timeout)}server.closeAllConnections();await new Promise(ok=>server.close(ok));await rm(dir,{recursive:true,force:true})})
+ await mkdir(cwd);await mkdir(ka);for(const name of ['shared','workshop','cron'])await symlink(join(root,name),join(ka,name))
+ await put(join(ka,'kb/core/dist/config-cli.js'),'console.log("main")')
+ await put(join(cfg,'cron.yaml'),'jobs:\n  - name: daily-brief\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: "/daily-brief"\n    enabled: "true"\n')
+ await put(join(cfg,'antigravity-tools/main.json'),JSON.stringify({version:1,skills:['daily-brief'],daily:['skill_read','coros_wellness_refresh'],unattended:['skill_read']}))
+ await put(join(ka,'kb/skills/coros-health/scripts/coros-health.mjs'),"import {appendFileSync} from 'node:fs'; if(process.argv[2]!=='wellness-sync')process.exit(1);appendFileSync('refresh-count','1');console.log(JSON.stringify({remote:{status:'partial'},private_decoy:'secret-fixture-marker'}))")
+ await put(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
+ await put(join(profile,'.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
+ const peer=join(dir,'peer');await put(peer,'#!/bin/sh\nexec '+process.execPath+' '+join(root,'labs/antigravity-acp/test/fake-acp.mjs')+' brief\n',0o700)
+ const env={...process.env,KA_HOME:ka,KA_STATE_DIR:state,KA_CONFIG_DIR:cfg,KA_AGY_BIN:peer,KA_AGY_PROFILE:profile,KA_CHANNEL_PORT:String(server.address().port),KA_CRON_LOG_DIR:join(dir,'logs')}
+ host=spawn(process.execPath,[join(root,'workshop/ops/runtimes/antigravity/host.mjs'),'main',cwd,'--model','gemini-b'],{env,stdio:['pipe','ignore','pipe']})
+ let diag='';host.stderr.on('data',b=>{diag+=b});for(let i=0;i<120&&!target&&host.exitCode===null;i++)await delay(50)
+ assert.ok(target,'fixture host did not register: '+diag)
+ const run=()=>exec('bash',[join(root,'cron/ops/cron-run.sh'),'daily-brief','--foreground'],{env})
+ await put(join(cwd,'scenario'),'empty');await assert.rejects(run(),e=>e.code!==0&&/exit=1/.test(e.stdout+e.stderr))
+ assert.deepEqual(finals,[]);assert.deepEqual(submissions,['/daily-brief\nKA_CRON_WELLNESS=partial'])
+ assert.match(errors[0],/日报未生成/)
+ await put(join(cwd,'scenario'),'valid');const out=await run()
+ assert.match(out.stdout,/exit=0/);assert.doesNotMatch(out.stdout,/secret-fixture-marker/)
+ assert.equal(finals.length,1);assert.match(finals[0],/健康/);assert.equal(errors.length,1)
+ assert.deepEqual(submissions,['/daily-brief\nKA_CRON_WELLNESS=partial','/daily-brief\nKA_CRON_WELLNESS=partial'])
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'11')
+})

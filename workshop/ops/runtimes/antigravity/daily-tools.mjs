@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url'
 import {dirname,isAbsolute,join,relative} from 'node:path'
 import {dep} from './deps.mjs'
 import {visibleSkills,workflowGuide} from './workflow-guides.mjs'
+import {publicLookup} from './brief-public.mjs'
 const {z}=dep('zod')
 const run=promisify(execFile), word=z.string().min(1).max(512).regex(/^[^-\x00-\x1f][^\x00]*$/)
 const date=z.iso.date(),stamp=z.iso.datetime({offset:true}), ident=z.string().regex(/^[a-zA-Z0-9._:-]{1,200}$/)
@@ -14,6 +15,7 @@ const days=z.number().int().min(1).max(366), actions=new Map()
 function add(name,desc,fields,fn,write=false){actions.set(name,{name,desc,schema:z.strictObject(fields),fn,write})}
 const doc=(script,args=[])=>({bin:process.execPath,args:[script,...args]})
 const account={account:ident}, span={from:date,to:date}
+add('brief_public_lookup','Daily brief only: sourced public city forecast, dated market bars, or news feed. No private addresses or personal text. section=weather: city and optional ISO region; quotes: symbols array; news: omit region for world, set region for local.',{section:z.enum(['weather','quotes','news']),city:z.string().max(47).optional(),region:z.string().regex(/^[A-Z]{2}$/).optional(),symbols:z.array(z.string().max(15)).max(8).optional()},async a=>({data:await publicLookup(a)}))
 add('skill_list','List enabled KA workflow instructions.',{},(_a,c)=>({data:visibleSkills(c)}))
 add('skill_read','Read approved KA Skill instructions or one relative references/*.md. Use before performing a workflow.',{skill:ident,reference:z.string().regex(/^references\/[A-Za-z0-9_.-]+\.md$/).optional()},async(a,c)=>{
  if(!visibleSkills(c).includes(a.skill))throw Error('skill_not_allowed')

@@ -116,6 +116,15 @@ returns that mate to native tools only; do not delete its native session.
   not replayed. Approvals stay in the local console. Normal Telegram/Lark finals
   are delivered by Channel, not by a second manual reply. Enabling a tool does
   not schedule a brief or prove that any particular real account is authorized.
+* **Scheduled daily brief:** cron runs the fixed `coros_wellness_refresh` once
+  for the configured Antigravity mate, using its bound directory and enabled
+  capabilities. Only the remote status is forwarded; main reads the local
+  wake-date cache. A scheduled turn never inherits owner or arbitrary-write
+  privileges. The daily-brief workflow can query a bounded public forecast,
+  dated market bars, and headline feeds via `brief_public_lookup` (no API
+  keys); for native `search_web`, pass only `query`. Disclosure of individual
+  missing sources is valid. An empty/receipt-only report returns a failed turn
+  through the existing delivery endpoint, not a successful cron exit.
 * **Web and documents:** use native Gemini web search with links for news, weather
   and markets; do not claim an OpenAI web/finance response or an unchanged JSON
   schema. For interactive navigation, add a pinned isolated Playwright MCP using

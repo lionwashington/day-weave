@@ -26,7 +26,7 @@ async function handle(msg){
     result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:'fixture'},
       agentCapabilities:{loadSession:mode!=='no-resume'},authMethods:[{id:'oauth-personal',name:'Personal'}]});return}
   if(msg.method==='session/new'||msg.method==='session/load'){
-    if(p.cwd!==work||(mode==='overlap'?p.mcpServers?.length!==1:p.mcpServers?.length)) throw Error('bad scope')
+    if(p.cwd!==work||(['overlap','brief'].includes(mode)?p.mcpServers?.length!==1:p.mcpServers?.length)) throw Error('bad scope')
     if(mode==='overlap')server=p.mcpServers[0]
     if(mode==='auth'){send({id:msg.id,error:{code:-32000,message:'DO_NOT_PRINT_THIS_DIAGNOSTIC'}});return}
     if(msg.method==='session/load'){
@@ -42,6 +42,12 @@ async function handle(msg){
     if(pending!=null){result(pending,{stopReason:'cancelled'});pending=null}return}
   if(msg.method!=='session/prompt'||p.sessionId!==id) throw Error('unexpected')
   const text=p.prompt[0].text
+  if(mode==='brief'){
+    const prompt=p.prompt.map(x=>x.text||'').join('\n')
+    if(!prompt.includes('KA_CRON_WELLNESS=partial')||!prompt.includes('Do NOT call coros_wellness_refresh'))throw Error('invalid cron context')
+    if((await readFile(join(work,'scenario'),'utf8'))==='valid')delta(id,['行动','日程','邮件','天气','行情','新闻','健康'].map((x,i)=>x+'：'+(i?'测试数据未齐':'今日核实无待办')).join('\n'))
+    result(msg.id,{stopReason:'end_turn'});return
+  }
   if(mode==='overlap'){
     const rpc=async(method,params,id)=>{const r=await fetch(server.url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',id,method,params})});if(!r.ok)throw Error('gateway unavailable');return r.json()}
     await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture',version:'1'}},1)

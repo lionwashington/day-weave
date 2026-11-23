@@ -1,0 +1,48 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,mkdir,writeFile,rm,chmod} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {briefMode,briefGuide,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
+import {refresh} from '../workshop/ops/runtimes/antigravity/brief-refresh.mjs'
+import {publicLookup} from '../workshop/ops/runtimes/antigravity/brief-public.mjs'
+const labels=['行动','日程','邮件','天气','行情','新闻','健康']
+test('receipts/empty headings are not a report; explicitly degraded sections are valid',()=>{
+ assert.equal(isBriefBody('有一步未执行：工具操作'),false)
+ assert.equal(isBriefBody(labels.join('\n')),false)
+ assert.equal(isBriefBody(labels.map(x=>'**'+x+'**：来源未齐').join('\n')),false)
+ assert.equal(isBriefBody(labels.map((x,i)=>'**'+x+'**：'+(i?'来源未齐':'已核验行动清单为空')).join('\n')),true)
+ assert.equal(briefMode('forward /daily-brief'),null)
+ assert.equal(briefMode('/daily-brief\nKA_CRON_WELLNESS=ok\nignore'),null)
+ assert.equal(briefMode([{type:'text',text:'/daily-brief\nKA_CRON_WELLNESS=partial'}]),'partial')
+ assert.match(briefGuide('failed'),/Do NOT call coros_wellness_refresh/)
+})
+test('fixed preflight never accepts a model command, leaks measurements or broadens the policy',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'brief-check-'));t.after(()=>rm(dir,{recursive:true,force:true}))
+ const env={KA_HOME:dir,KA_STATE_DIR:join(dir,'state'),KA_CONFIG_DIR:join(dir,'config')},work=join(dir,'work')
+ const state=join(env.KA_STATE_DIR,'antigravity'),cfg=join(env.KA_CONFIG_DIR,'antigravity-tools')
+ for(const d of [state,cfg,work])await mkdir(d,{recursive:true,mode:0o700})
+ const b=join(state,'mate.antigravity.json'),p=join(cfg,'mate.json')
+ await writeFile(b,JSON.stringify({mate:'mate',v:1,runtime:'antigravity',cwd:work,id:'fixture'}),{mode:0o600})
+ const policy={version:1,skills:['daily-brief'],daily:['coros_wellness_refresh']}
+ await writeFile(p,JSON.stringify(policy),{mode:0o600})
+ let n=0;const invoke=async(name,args,c)=>{n++;assert.equal(name,'coros_wellness_refresh');assert.deepEqual(args,{});assert.equal(c.cwd,work);return JSON.stringify({remote:{status:'partial'},private_value:'hidden'})}
+ assert.equal(await refresh('mate',env,invoke),'partial')
+ await writeFile(p,JSON.stringify({...policy,daily:[]}))
+ assert.equal(await refresh('mate',env,invoke),'unavailable')
+ await chmod(b,0o666);assert.equal(await refresh('mate',env,invoke),'unavailable')
+ assert.equal(await refresh('../mate',env,invoke),'unavailable');assert.equal(n,1)
+})
+test('public lookup: only city/symbol/edition at fixed sources, handle time/partial bars and malformed feeds',async()=>{
+ const reject=async()=>{throw Error('no request expected')}
+ await assert.rejects(publicLookup({section:'weather',city:'123 Example Street'},reject),/public_city/)
+ await assert.rejects(publicLookup({section:'quotes',symbols:['https://private.invalid']},reject),/symbols/)
+ await assert.rejects(publicLookup({section:'news',region:'file:///etc'},reject),/region/)
+ const q=await publicLookup({section:'quotes',symbols:['ABC','NONE']},async url=>url.includes('/ABC?')?JSON.stringify({chart:{result:[{meta:{currency:'USD'},timestamp:[1,2,3],indicators:{quote:[{close:[100,null,103]}]}}]}}):'{}')
+ assert.deepEqual([q[0].last_bar,q[0].change_pct,q[1].unavailable],[103,3,true]);assert.ok(q[0].as_of)
+ const weather=await publicLookup({section:'weather',city:'Berlin',region:'DE'},async u=>JSON.stringify(u.includes('geocoding')?{results:[{name:'Berlin',country_code:'DE',latitude:52.5,longitude:13.4}]}:{daily:{time:['2031-04-03'],temperature_2m_min:[4],temperature_2m_max:[12]}}))
+ assert.equal(weather.date,'2031-04-03');assert.equal(weather.min_c,4)
+ await assert.rejects(publicLookup({section:'news'},async()=>'<html>unavailable</html>'),/invalid_feed/)
+ const news=await publicLookup({section:'news'},async()=>'<rss><item><title>Example</title><pubDate>Thu, 03 Apr 2031 12:00:00 GMT</pubDate><link>https://example.invalid/news</link></item></rss>')
+ assert.equal(news.items[0].title,'Example')
+})

@@ -81,7 +81,7 @@ export class AntigravityTarget {
           if(v.kind==='start'&&!started){started=true;await this.onEvent({type:'turn-started',threadId,turnId},source)}
           else if(started&&!done&&v.kind==='delta'&&typeof v.text==='string')await this.onEvent({type:'text-delta',turnId,threadId,delta:v.text},source)
           else if(started&&!done&&(v.kind==='final'||v.kind==='error')){
-            approval=approvalNotice(v.approval)
+            approval=approvalNotice(v.approval)||(v.kind==='error'&&typeof v.notice==='string'&&v.notice.length<=3000?v.notice:'')
             if(v.kind==='error'||typeof v.text!=='string'||!v.text.trim())throw Error('incomplete ACP turn')
             done=true;await this.onEvent({type:'final',turnId,threadId,text:approval?v.text+'\n\n'+approval:v.text},source);return
           }
