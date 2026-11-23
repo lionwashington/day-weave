@@ -190,6 +190,20 @@ test('readiness timeout rejects invalid values before polling', () => {
   } finally { f.close() }
 })
 
+for (const explicit of [false, true]) test('Antigravity fresh start: '+(explicit?'explicit launcher overrides mate config':'resolve launcher from mate config without operator shell'), () => {
+  const f=fixture('ready','antigravity')
+  try {
+    delete f.env.KA_AGY_BIN; delete f.env.KA_AGY_PROFILE
+    const base=join(f.env.KA_CONFIG_DIR,'antigravity-launch','test-mate')
+    const bin=explicit?join(f.root,'explicit-peer'):join(base,'peer'), profile=explicit?join(f.root,'explicit-profile'):join(base,'profile')
+    if(explicit){f.env.KA_AGY_BIN=bin;f.env.KA_AGY_PROFILE=profile}
+    writeFileSync(join(f.root,'bin','curl'),'#!/bin/sh\necho \'{"result":{"alive":true,"threadId":"synthetic","runtime":"antigravity"}}\'\n',{mode:0o755})
+    const r=f.invoke('start','test-mate','--skip-daemon');assert.equal(r.status,0,r.output)
+    const command=f.journal().find(a=>a[0]==='new-session').at(-1)
+    assert.ok(command.includes('KA_AGY_BIN='+bin+' '));assert.ok(command.includes('KA_AGY_PROFILE='+profile+' '))
+  } finally { f.close() }
+})
+
 test('runtime dispatch clears the Codex post-launch hook when changing adapters', () => {
   const f = fixture('ready')
   try {

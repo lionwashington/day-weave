@@ -173,7 +173,8 @@ build_channel_cmd() {
     # tmux may predate opt-in. Forward only non-secret launcher/profile paths,
     # never auth environment or provider keys from the controlling terminal.
     if [ "$runtime" = antigravity ];then
-        printf -v cmd 'KA_AGY_BIN=%q KA_AGY_PROFILE=%q %s' "${KA_AGY_BIN:-}" "${KA_AGY_PROFILE:-}" "$cmd"
+        local launch_cfg="$KA_CONFIG_DIR/antigravity-launch/$channel"
+        printf -v cmd 'KA_AGY_BIN=%q KA_AGY_PROFILE=%q %s' "${KA_AGY_BIN:-$launch_cfg/peer}" "${KA_AGY_PROFILE:-$launch_cfg/profile}" "$cmd"
     fi
     if [ -n "$raw_args" ]; then
         local -a args; IFS='|' read -r -a args <<<"$raw_args"
@@ -797,7 +798,9 @@ cmd_runtime_control() {
     if [ "$VERB" = switch-runtime ] && [ -n "${TMUX_PANE:-}" ] && [ "$KA_SWITCH_PANE" = "$TMUX_PANE" ]; then
         log_err 'switch from another terminal'; return 2
     fi
-    node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$0" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
+    local launch_cfg="$KA_CONFIG_DIR/antigravity-launch/${ENTRY_CHANNELS[0]}"
+    KA_AGY_BIN="${KA_AGY_BIN:-$launch_cfg/peer}" KA_AGY_PROFILE="${KA_AGY_PROFILE:-$launch_cfg/profile}" \
+        node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$0" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
 }
 case "$VERB" in
     switch-runtime|runtime-status) cmd_runtime_control ;;
