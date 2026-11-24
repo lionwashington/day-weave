@@ -69,12 +69,14 @@ one ordered execution slot. While it is busy:
   restore it. Non-interactive output starts private; no transcript file is added.
   The existing explicit local permission review still works.
 
-Five minutes without a native progress event is **advisory**: the console warns,
-and host status exposes `quiet` and `native_idle_s`. A live peer may buffer a
-large tool call without reporting intermediate tokens. Only 30 continuous
-minutes of native inactivity terminate the turn; native tool, plan, text or
-thinking updates reset that clock. There is a separate two-hour ceiling. Channel heartbeats
-keep the transport open but do **not** reset that watchdog. On child failure
+Running prompts have **no Workshop inactivity or wall-clock deadline**, and
+silence does not trigger a warning, restart or retry. Status reports
+`turn_timeout_policy: "none"` and `native_idle_s` for inspection only.
+An operator can still cancel a stuck turn. Startup, explicit cancel, permission
+requests and dead transports retain their own safeguards. Channel heartbeats
+keep the transport open even when the model sends nothing. This is not a
+durable job scheduler: for work spanning days or months, save intermediate
+artifacts and a checkpoint so it can be resumed after a provider or host loss. On child failure
 the owning host keeps its lock, generation and pane and reconnects with backoff
 to the same native session and confirmed model. No turn is automatically
 resubmitted, even after an uncertain write. Failure to recover the binding or

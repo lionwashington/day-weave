@@ -18,10 +18,7 @@ const {ClientSideConnection,ndJsonStream,PROTOCOL_VERSION}=await import(pathToFi
 
 const fail = code => Object.assign(new Error(code), { code })
 const within = (root, path) => { const r = relative(root, path); return !r || (!r.startsWith('../') && r !== '..' && !isAbsolute(r)) }
-// ACP can stay completely silent while the provider buffers a large tool call.
-// Report silence early; do not mistake the advisory threshold for a dead peer.
-export const turnTiming=Object.freeze({warnMs:5*60_000,idleMs:30*60_000,maxTurnMs:2*60*60_000})
-export async function connect({ binary, args, permissions='review', cwd, home, deadline = 30000, idleMs=turnTiming.idleMs, warnMs=turnTiming.warnMs, maxTurnMs=turnTiming.maxTurnMs, cancelGraceMs=5000, approveOnce, mcpServers = [], onToolEvent, onQuiet }) {
+export async function connect({ binary, args, permissions='review', cwd, home, deadline = 30000, cancelGraceMs=5000, approveOnce, mcpServers = [], onToolEvent }) {
   if (![binary, cwd, home].every(isAbsolute)) throw fail('absolute_paths_required')
   cwd = await realpath(cwd); home = await realpath(home)
   if (within(cwd, home) || within(home, cwd)) throw fail('workspace_profile_overlap')
@@ -36,7 +33,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       XDG_CONFIG_HOME:join(owner,'.config'),XDG_STATE_HOME:join(owner,'.local/state') } })
   let sessionId, active, options = [], stopped = false, approvalEpoch = 0
   const exited = new Promise(resolve => { proc.once('error', resolve); proc.once('close', resolve) })
-  let progress, cancelTimer, lastActivity=0, quiet=false
+  let cancelTimer, lastActivity=null
   const terminate = () => {
     if(stopped)return
     stopped=true;proc.stdin.destroy()
@@ -49,7 +46,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
     async requestPermission({sessionId:id,toolCall,options:choices}) {
       const no={outcome:{outcome:'cancelled'}}, current=active, epoch=approvalEpoch
       if (!approveOnce || !current || id!==sessionId || !toolCall?.toolCallId || toolCall.toolCallId.startsWith('interaction_')) return no
-      progress?.()
+      lastActivity=Date.now()
       const single=choices.filter(o=>o.kind==='allow_once')
       if(!single.length) return no
       let timer
@@ -63,36 +60,31 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
     async sessionUpdate({sessionId: id, update: u}) {
       if (id !== sessionId) return // includes history replays during load
       if(active && (['tool_call','tool_call_update','plan'].includes(u.sessionUpdate)||
-         (['agent_message_chunk','agent_thought_chunk'].includes(u.sessionUpdate)&&u.content?.text)))progress?.()
+         (['agent_message_chunk','agent_thought_chunk'].includes(u.sessionUpdate)&&u.content?.text)))lastActivity=Date.now()
       if (u.sessionUpdate === 'config_option_update') options = u.configOptions
       if(active && onToolEvent && (u.sessionUpdate==='tool_call' || u.sessionUpdate==='tool_call_update'))onToolEvent(u)
       if (active && u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') active(u.content.text)
     },
   }), ndJsonStream(Writable.toWeb(proc.stdin), Readable.toWeb(proc.stdout)))
-  async function rpc(fn, ms = deadline, turn=false) {
+  async function rpc(fn,{turn=false}={}) {
     if (stopped) throw fail('runtime_stopped')
-    let timer, idle, warning, onExit
+    let timer, onExit
     if (proc.exitCode!==null || proc.signalCode!==null) throw fail('runtime_exited')
-    try { return await Promise.race([fn(), new Promise((_, reject)=>{
-      onExit=()=>reject(fail('runtime_exited')); proc.once('error',onExit); proc.once('close',onExit)
-    }),
-      new Promise((_, reject) => {
-        const expire=why=>{reject(fail(why));terminate()}
-        timer=setTimeout(()=>expire(turn?'turn_limit':'deadline_exceeded'),ms)
-        if(turn){
-          progress=()=>{
-            lastActivity=Date.now();quiet=false
-            clearTimeout(idle);clearTimeout(warning)
-            if(warnMs>0 && warnMs<idleMs)warning=setTimeout(()=>{quiet=true;onQuiet?.()},warnMs)
-            idle=setTimeout(()=>expire('turn_stalled'),idleMs)
-          };progress()
-        }
-      })]) }
+    // A prompt can legitimately be silent indefinitely. Timeouts are for
+    // control RPCs only; do not pass Infinity or 0 to Node's timer API.
+    try {
+      const failure=new Promise((_,reject)=>{
+        onExit=()=>reject(fail('runtime_exited'))
+        proc.once('exit',onExit);proc.once('error',onExit);proc.once('close',onExit)
+        if(!turn)timer=setTimeout(()=>{reject(fail('deadline_exceeded'));terminate()},deadline)
+      })
+      return await Promise.race([failure,fn()])
+    }
     catch (e) {
       if (e?.code === -32000) throw fail('authentication_required')
-      if (['deadline_exceeded','runtime_exited','turn_limit','turn_stalled'].includes(e?.code)) throw e
+      if (['deadline_exceeded','runtime_exited'].includes(e?.code)) throw e
       throw fail('acp_request_failed') // raw provider message can include private data
-    } finally { clearTimeout(timer);clearTimeout(idle);clearTimeout(warning);if(turn){progress=undefined;lastActivity=0;quiet=false} if(onExit){proc.off('close',onExit);proc.off('error',onExit)} }
+    } finally { clearTimeout(timer);if(onExit){proc.off('exit',onExit);proc.off('close',onExit);proc.off('error',onExit)} }
   }
   try {
     const init = await rpc(() => conn.initialize({protocolVersion: PROTOCOL_VERSION,
@@ -104,7 +96,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       image:!!init.agentCapabilities?.promptCapabilities?.image, personalOAuth:true}
     let selectedOption
     return { features, cwd, isAlive:()=>!stopped && proc.exitCode===null && proc.signalCode===null,
-      progressStatus:()=>({quiet,native_idle_s:lastActivity?Math.floor((Date.now()-lastActivity)/1000):null}),
+      progressStatus:()=>({native_idle_s:lastActivity===null?null:Math.max(0,Math.floor((Date.now()-lastActivity)/1000))}),
       advertisedGemini() {
         const {choices,current}=geminiSelection(options);return {choices,current}
       },
@@ -128,12 +120,12 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
         if (!sessionId || !selectedOption || !options.some(o=>o.id===selectedOption.id && o.currentValue===selectedOption.value)) throw fail('model_not_confirmed')
         if (active) throw fail('busy')
         let output=''
-        active=t=>{output+=t;emit(t)}
+        active=t=>{output+=t;emit(t)};lastActivity=Date.now()
         try {
-          const r = await rpc(()=>conn.prompt({sessionId,prompt:Array.isArray(text)?text:[{type:'text',text}]}),maxTurnMs,true)
+          const r = await rpc(()=>conn.prompt({sessionId,prompt:Array.isArray(text)?text:[{type:'text',text}]}),{turn:true})
           if (r.stopReason!=='end_turn') throw fail(r.stopReason==='cancelled'?'cancelled':'incomplete_turn')
           return output
-        } finally { active=null;clearTimeout(cancelTimer) }
+        } finally { active=null;lastActivity=null;clearTimeout(cancelTimer) }
       },
       async cancel() {
         if(!active)return false

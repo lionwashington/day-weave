@@ -119,8 +119,7 @@ try {
         const old=peer;peer=undefined;await old?.close()
         let next
         try{
-          next=await connect({binary:e.KA_AGY_BIN,cwd,home,permissions,approveOnce,mcpServers:gateway.servers,onToolEvent:labelTool,
-            onQuiet:()=>ui.write('[quiet] No native progress for 5 minutes; still waiting. No retry or duplicate turn.')})
+          next=await connect({binary:e.KA_AGY_BIN,cwd,home,permissions,approveOnce,mcpServers:gateway.servers,onToolEvent:labelTool})
           const exact=await next.open(id),selected=await next.model(model)
           if(closing)abort('closing')
           await bind(exact);id=exact;model=selected;peer=next;next=null
@@ -136,7 +135,7 @@ try {
     }
     try{await ready()}catch(err){if(!saved)throw err}
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
-      alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),...brief(),...peer?.progressStatus()})
+      alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane') {
       if(frozen||closing||busy)abort('busy')
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
@@ -166,10 +165,9 @@ try {
         return finish()
       }catch(err){
         if(!cancelled&&!closing&&['cancelled','incomplete_turn'].includes(err.code))return finish(true)
-        if(['runtime_exited','runtime_stopped','turn_stalled','turn_limit','acp_request_failed','authentication_required','model_not_confirmed'].includes(err.code))replace=true
-        const limitNotice={turn_stalled:'原生运行时连续 30 分钟没有报告进展，本轮已停止。请先核对已写出的文件。',turn_limit:'本轮达到两小时时限，已停止。请先核对已写出的文件。'}[err.code]
-        if(rec.notice||limitNotice){err.receipt=[err.receipt,rec.notice,limitNotice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
-        ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['turn_stalled','turn_limit','runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
+        if(['runtime_exited','runtime_stopped','acp_request_failed','authentication_required','model_not_confirmed'].includes(err.code))replace=true
+        if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
+        ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
       }
       finally {activeBrief=false;ownerTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }

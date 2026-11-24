@@ -59,9 +59,10 @@ test('actual tmux/Unix socket: long tool-only turn, live controls, exact restora
    await wait(async()=>(await status()).alive)
    assert.equal((await submitted()).some(r=>r.text==='must-not-submit'),false)
    assert.ok(!screen().includes('PRIVATE_PROVIDER_ERROR'))
-   // No model text until after 185s: exceeds BOTH former limits (120s ACP,
-   // 180s channel). The stock channel reader must see a single valid turn.
-   const long=remote('long-active');await wait(()=>screen().includes('[tool] read'))
+   // After one tool event the peer sends NOTHING for 185s, longer than the
+   // channel's 180s dead-socket check. Only transport heartbeats keep it open.
+   assert.equal((await status()).turn_timeout_policy,'none')
+   const long=remote('long-silent');await wait(()=>screen().includes('[tool] read'))
    type('draft-survives',false);await delay(5200);mux('send-keys','-t','test:0','Enter')
    const events=await long;assert.deepEqual(events.map(e=>e.kind),['start','delta','final'])
    assert.equal(events.at(-1).text,'long turn finished')

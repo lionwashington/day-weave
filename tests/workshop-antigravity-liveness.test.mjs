@@ -1,42 +1,53 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {connect,turnTiming} from '../workshop/ops/runtimes/antigravity/adapter.mjs'
-import {mkdtemp,mkdir,rm} from 'node:fs/promises'
+import {connect} from '../workshop/ops/runtimes/antigravity/adapter.mjs'
+import {mkdtemp,mkdir,rm,readFile,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {setImmediate as nextIO} from 'node:timers/promises'
 const fake=fileURLToPath(new URL('../labs/antigravity-acp/test/fake-acp.mjs',import.meta.url))
-async function setup(t,settings){
- const root=await mkdtemp(join(tmpdir(),'turn-watch-')),cwd=join(root,'work'),home=join(root,'home')
- await mkdir(cwd);await mkdir(home);let p=await connect({binary:process.execPath,args:[fake,'workbench'],cwd,home,deadline:900,...settings})
- t.after(async()=>{await p.close();await rm(root,{recursive:true,force:true})})
- await p.open();await p.model('gemini-b');return p
+async function config(t,mode='workbench'){
+ const root=await mkdtemp(join(tmpdir(),'turn-life-')),cwd=join(root,'work'),home=join(root,'home')
+ await mkdir(cwd);await mkdir(home)
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ return {binary:process.execPath,args:[fake,mode],cwd,home,deadline:1500}
 }
-test('only real ACP activity renews idle timeout, tool-only working turn outlives idle',async t=>{
- const p=await setup(t,{idleMs:450,maxTurnMs:4000});assert.equal(await p.prompt('pulse'),'long turn finished')
-})
-test('silence and continuously active runaway have distinct finite limits',async t=>{
- for(const [input,idleMs,maxTurnMs,code] of [['silent',300,4000,'turn_stalled'],['pulse',850,500,'turn_limit']]){
-  const p=await setup(t,{idleMs,maxTurnMs});await assert.rejects(p.prompt(input),{code});assert.equal(p.isAlive(),false)
+async function setup(t,settings){
+ const p=await connect({...await config(t),...settings})
+ t.after(()=>p.close());await p.open();await p.model('gemini-b');return p
+}
+test('months of clock time: silence and later progress do not expire, warn, restart or replay a native turn',{timeout:10000},async t=>{
+ const p=await setup(t), day=86400000
+ // Only the adapter clock is accelerated; the ACP peer, SDK transport and I/O are real.
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()})
+ const started=Promise.withResolvers(),checkpoint=Promise.withResolvers()
+ const turn=p.prompt('long-checkpoint',chunk=>{if(chunk==='started')started.resolve();if(chunk==='checkpoint')checkpoint.resolve()})
+ let settled=false;turn.then(()=>{settled=true},()=>{settled=true})
+ await started.promise
+ for(const ms of [5*60000,25*60000,90*60000,90*day]){
+   t.mock.timers.tick(ms);await nextIO()
+   assert.equal(settled,false);assert.equal(p.isAlive(),true)
  }
+ assert.equal(p.progressStatus().native_idle_s,(90*day+2*3600000)/1000)
+ await writeFile(join(p.cwd,'checkpoint'),'1');await checkpoint.promise
+ assert.deepEqual(p.progressStatus(),{native_idle_s:0})
+ t.mock.timers.tick(15*day);await nextIO();assert.equal(settled,false)
+ await writeFile(join(p.cwd,'finish'),'1');assert.equal(await turn,'startedcheckpointfinish')
+ assert.deepEqual(p.progressStatus(),{native_idle_s:null})
+ assert.equal((await readFile(join(p.cwd,'submitted.jsonl'),'utf8')).trim().split('\n').length,1)
+ assert.equal(await p.prompt('next'),'Response: next')
 })
-test('a buffered native turn survives the advisory, completes once, clears quiet and remains reusable',async t=>{
- assert.deepEqual(turnTiming,{warnMs:300000,idleMs:1800000,maxTurnMs:7200000})
- let warnings=0,observed
- const p=await setup(t,{warnMs:100,idleMs:1500,maxTurnMs:3500,onQuiet:()=>{warnings++;observed=p.progressStatus()}})
- assert.equal(await p.prompt('buffered'),'checkpoint ready')
- assert.equal(warnings,1);assert.equal(observed.quiet,true)
- assert.deepEqual(p.progressStatus(),{quiet:false,native_idle_s:null})
- assert.equal(await p.prompt('next'),'Response: next');assert.equal(p.isAlive(),true)
+test('unresponsive initialization still has a control-request deadline',async t=>{
+ await assert.rejects(connect({...await config(t,'unresponsive-init'),deadline:300}),{code:'deadline_exceeded'})
 })
-test('uncooperative cancellation is bounded; second turn is never run on suspect peer',async t=>{
- const p=await setup(t,{idleMs:5000,maxTurnMs:10000,cancelGraceMs:350})
- let resolve;const start=new Promise(r=>resolve=r)
- const ended=assert.rejects(p.prompt('ignore-cancel',resolve));await start;await p.cancel();await ended;assert.equal(p.isAlive(),false)
+test('child exit still ends an unlimited prompt',async t=>{
+ const p=await setup(t)
+ await assert.rejects(p.prompt('crash-once'),e=>['runtime_exited','acp_request_failed'].includes(e.code))
 })
-test('unrelated session chatter cannot suppress the warning or keep a stuck turn alive',async t=>{
- let warnings=0
- const p=await setup(t,{warnMs:120,idleMs:400,maxTurnMs:3000,onQuiet:()=>{warnings++}})
- await assert.rejects(p.prompt('unrelated-pulses'),{code:'turn_stalled'})
- assert.equal(warnings,1);assert.equal(p.isAlive(),false)
+test('operator cancel can end a silent uncooperative peer without waiting for model progress',async t=>{
+ const p=await setup(t,{cancelGraceMs:200})
+ const started=Promise.withResolvers()
+ const ended=assert.rejects(p.prompt('ignore-cancel',started.resolve));await started.promise
+ await p.cancel();await ended;assert.equal(p.isAlive(),false)
 })

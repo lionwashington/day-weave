@@ -24,6 +24,7 @@ async function handle(msg){
   }
   if(!msg.method && msg.id===777){delta(id,msg.result.outcome.outcome);result(permit,{stopReason:'end_turn'});return}
   if(msg.method==='initialize'){
+    if(mode==='unresponsive-init')return
     result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:'fixture'},
       agentCapabilities:{loadSession:mode!=='no-resume'},authMethods:[{id:'oauth-personal',name:'Personal'}]});return}
   if(msg.method==='session/new'||msg.method==='session/load'){
@@ -51,24 +52,18 @@ async function handle(msg){
   }
   if(mode==='workbench'){
     await appendFile(join(work,'submitted.jsonl'),JSON.stringify({id,text})+'\n')
-    if(text==='long-active'||text==='pulse'){
-      const duration=text==='long-active'?185000:1200, until=Date.now()+duration
-      do{
-        send({method:'session/update',params:{sessionId:id,update:{sessionUpdate:'tool_call',toolCallId:'call_fixture',kind:'read',status:'in_progress',title:'PRIVATE_TOOL_ARGS'}}})
-        await new Promise(r=>setTimeout(r,text==='long-active'?5000:70))
-      }while(Date.now()<until)
+    if(text==='long-silent'){
+      send({method:'session/update',params:{sessionId:id,update:{sessionUpdate:'tool_call',toolCallId:'call_fixture',kind:'read',status:'in_progress',title:'PRIVATE_TOOL_ARGS'}}})
+      await new Promise(r=>setTimeout(r,185000))
       delta(id,'long turn finished');result(msg.id,{stopReason:'end_turn'});return
     }
-    if(text==='buffered'){
-      await new Promise(r=>setTimeout(r,420))
-      delta(id,'checkpoint ready');result(msg.id,{stopReason:'end_turn'});return
-    }
-    if(text==='unrelated-pulses'){
-      for(let i=0;i<10;i++){
-        delta('not-the-active-session','unrelated')
-        await new Promise(r=>setTimeout(r,75))
+    if(text==='long-checkpoint'){
+      delta(id,'started')
+      for(const step of ['checkpoint','finish']){
+        while(!(await readFile(join(work,step),'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e})))await new Promise(r=>setTimeout(r,10))
+        delta(id,step)
       }
-      delta(id,'too late');result(msg.id,{stopReason:'end_turn'});return
+      result(msg.id,{stopReason:'end_turn'});return
     }
     if(text==='silent'||text==='ignore-cancel'){delta(id,'acknowledged');return}
     if(text==='crash-once'){delta(id,'started once');process.exit(23)}
