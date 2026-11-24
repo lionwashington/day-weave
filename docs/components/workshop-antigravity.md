@@ -82,8 +82,15 @@ to the same native session and confirmed model. No turn is automatically
 resubmitted, even after an uncertain write. Failure to recover the binding or
 subscription does not authorize a new session or a different provider.
 See the confirmation section for the limited owner-DM forward exception.
-Text and supported
-ordered images are handled; unsupported files are rejected, not silently dropped.
+Telegram documents and Lark files with a PDF signature are read locally with
+Poppler's `pdftotext` (Ubuntu: `poppler-utils`, macOS: `poppler`; Linux also uses
+`prlimit` from util-linux). Page-numbered text and the original caption are
+sent together. Mixed PDFs and images retain their order. The channel accepts
+10 files / 10 MiB total, at most 48 PDF pages per document and 60,000 text
+characters per turn; partial coverage is labelled. This is text extraction,
+not layout analysis or OCR. Image-only, protected, corrupt or unsupported
+files produce a specific error before the model is called. The workspace
+`document_text` tool is separate; no workspace copy or credential is needed.
 Codex and Claude retain their own native startup and permissions.
 
 ## Enablement and account boundary

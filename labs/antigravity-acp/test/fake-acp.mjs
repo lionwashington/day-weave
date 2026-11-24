@@ -116,6 +116,11 @@ async function handle(msg){
       send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'other',toolCallId:'call_fixture',name:'mcp_'+server.name+'_'+n,title:'Run send_to_channel'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
       return
     }
+    if(p.prompt.at(-1).text.includes('SCENARIO:pdf')){
+      const m=JSON.parse(p.prompt.at(-1).text.split('\n').at(-1))
+      if(m[0]?.pages?.[0]?.text!=='REMOTE_TEXT_MARKER'||m[0].truncated!==false)throw Error('missing PDF page')
+      delta(id,'PDF_CONTENT_OK');result(msg.id,{stopReason:'end_turn'});return
+    }
     const scenario=/SCENARIO:(deny|timeout|partial|allow|empty|unrelated|brief|blank)$/.exec(p.prompt.at(-1).text)?.[1]
     if(scenario){
       await appendFile(join(work,'submissions'),scenario+'\n')

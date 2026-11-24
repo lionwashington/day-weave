@@ -4,6 +4,8 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {AntigravityTarget} from '../../channels/core/src/antigravity-target.ts'
+import {pdfExcerpt} from '../../channels/core/src/attachment-pdf.ts'
+import {syntheticPdf} from './pdf-fixture.ts'
 test('ordered, bounded image inputs: do not forward image filenames, unsupported media or symlink escapes',async()=>{
   const root=mkdtempSync(join(tmpdir(),'agy-images-')),files=join(root,'allowed');mkdirSync(files)
   try{
@@ -12,9 +14,25 @@ test('ordered, bounded image inputs: do not forward image filenames, unsupported
     writeFileSync(join(files,'b.jpg'),jpg);writeFileSync(join(files,'a.png'),png);writeFileSync(join(root,'outside'),jpg);symlinkSync(join(root,'outside'),join(files,'link'))
     const payload=(items:Array<[string,string]>)=>({content:'caption',meta:{},attachments:items.map(([p,kind])=>({path:join(files,p),kind}))})
     const inputs=await a.inputs(payload([['b.jpg','photo'],['a.png','image']]))
-    assert.deepEqual(inputs.map(v=>[v.mimeType,v.data]),[['image/jpeg',jpg.toString('base64')],['image/png',png.toString('base64')]])
+    assert.equal(inputs.content,'caption')
+    assert.deepEqual(inputs.images.map(v=>[v.mimeType,v.data]),[['image/jpeg',jpg.toString('base64')],['image/png',png.toString('base64')]])
     assert.ok(!JSON.stringify(inputs).includes('b.jpg'))
     await assert.rejects(a.inputs(payload([['link','photo']])));await assert.rejects(a.inputs(payload([['a.png','audio']])))
     await assert.rejects(a.inputs(payload(Array(11).fill(['b.jpg','photo']))))
+    writeFileSync(join(files,'opaque'),syntheticPdf(['First marker','Second marker']))
+    for(const kind of ['file','document']){
+      const mixed=await a.inputs(payload([['b.jpg','photo'],['opaque',kind],['a.png','image']]))
+      const manifest=JSON.parse(mixed.content.split('\n').at(-1)!)
+      assert.deepEqual(manifest.map((x:any)=>x.kind),['image','pdf','image'])
+      assert.equal(mixed.images.length,2);assert.equal(manifest[1].pages[1].text,'Second marker')
+      assert.equal(manifest[1].truncated,false);assert.ok(!mixed.content.includes(files))
+    }
   }finally{rmSync(root,{recursive:true,force:true})}
+})
+test('Poppler page and text budgets are explicit; blank/invalid PDFs never become successful empty prompts',async()=>{
+  const b=syntheticPdf(Array.from({length:50},(_,i)=>'Page '+(i+1)))
+  const cap=await pdfExcerpt(b,60000);assert.equal(cap.pages.length,48);assert.equal(cap.truncated,true)
+  const text=await pdfExcerpt(b,3);assert.equal(text.used,3);assert.ok(text.truncated)
+  await assert.rejects(pdfExcerpt(syntheticPdf(['']),60000),/没有可提取的文字/)
+  await assert.rejects(pdfExcerpt(Buffer.from('%PDF-1.4\nnot a pdf'),60000),/PDF 无法读取/)
 })

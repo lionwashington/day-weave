@@ -19,6 +19,8 @@ curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 
 corepack enable                          # enable pnpm
 sudo apt update && sudo apt install -y python3 git tmux cron   # basics
+# Optional: local text extraction for Telegram/Lark PDFs sent to Antigravity.
+sudo apt install -y poppler-utils util-linux                  # pdftotext + prlimit
 curl -LsSf https://astral.sh/uv/install.sh | sh                # uv (python MCP venv)
 ```
 

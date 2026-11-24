@@ -7,6 +7,7 @@ import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 import * as lk from '../../channels/lark/tests/harness.ts'
+import {syntheticPdf} from './pdf-fixture.ts'
 
 for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as const)test(variant+' ingress → real ACP host → one platform final, stale unregistration ignored',async()=>{
   const normal=variant.endsWith('-parity'),kind=variant.startsWith('telegram')?'telegram':'lark'
@@ -84,6 +85,17 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     // the vendor transport and subscription peer are synthetic.
     let consoleOutput='';child.stdout!.on('data',(b:Buffer)=>{consoleOutput+=b.toString()})
     let seq=42
+    if(kind==='telegram'){
+      const doc=async(bytes:Buffer,expected:string)=>{
+        const mid=seq++,prev=vendor.sent().length;vendor.setDownloadBytes(bytes)
+        vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},caption:'to fixture: SCENARIO:pdf',document:{file_id:'fixturePDF',file_unique_id:'fixture',file_name:'paper.pdf'}}})
+        assert.ok(await tg.waitFor(()=>vendor.sent().slice(prev).some((m:any)=>m.text.includes(expected)),9000),'PDF ingress: '+expected)
+        assert.equal(vendor.sent().slice(prev).filter((m:any)=>m.text.includes(expected)).length,1)
+      }
+      await doc(syntheticPdf(['REMOTE_TEXT_MARKER']),'PDF_CONTENT_OK')
+      await doc(syntheticPdf(['']),'没有可提取的文字')
+      await doc(Buffer.from('not a PDF'),'附件格式不支持')
+    }
     async function check(scenario:string,expected:string,decision?:'allow'|'deny'){
       const mid=seq++,text='to fixture: SCENARIO:'+scenario,prev=vendor.sent().length,offset=consoleOutput.length
       if(kind==='telegram')vendor.push({update_id:mid,message:{message_id:mid,date:Date.now()/1000|0,from:{id:12345},chat:{id:12345},text}})

@@ -35,6 +35,7 @@ export interface MockTelegram {
   failNextDownloads(n: number): void
   /** Delay the next N downloads, allowing deterministic in-flight flush tests. */
   delayNextDownloads(n: number, ms: number): void
+  setDownloadBytes(bytes: Buffer): void
   close(): Promise<void>
 }
 
@@ -51,6 +52,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   let downloadFailures = 0  // when >0, the next N file downloads abort (transient-failure injection)
   let delayedDownloads = 0
   let downloadDelayMs = 0
+  let fileBytes=Buffer.from('MOCKIMGBYTES')
 
   // grammy posts to ${apiRoot}/bot<token>/<method>
   app.post('/bot:token/getUpdates', (req, res) => {
@@ -105,7 +107,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
       await new Promise(resolve => setTimeout(resolve, downloadDelayMs))
     }
     res.setHeader('content-type', 'application/octet-stream')
-    res.end(Buffer.from('MOCKIMGBYTES'))
+    res.end(fileBytes)
   })
   // anchorOffsetIfFresh uses offset:-1 — handled by the same getUpdates route above.
 
@@ -118,6 +120,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
     failNextSends: (n, accepted = false) => { sendFailures = n; acceptFailedSend = accepted },
     sendAttempts: () => sendAttempts,
     push: u => pending.push(u),
+    setDownloadBytes: bytes => {fileBytes=bytes},
     sent: () => sentMsgs,
     chatActions: () => actions,
     setHang: (on: boolean) => { hang = on },
