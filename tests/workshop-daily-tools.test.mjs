@@ -18,6 +18,30 @@ async function setup(t,fn){
  const call=(name,args={})=>c.callTool({name,arguments:args}),data=async(n,a)=>{const r=await call(n,a);assert.ok(!r.isError,r.content[0].text);return JSON.parse(r.content[0].text)}
  return {f,g,c,s,call,data}
 }
+test('expired channel MCP: reconnect/retry read, preflight write, never replay submitted write',async t=>{
+ let sessions=0,current='',attempts=0,writes=0,loseAck=false
+ const h=createServer(async(req,res)=>{
+   if(req.method!=='POST'){res.writeHead(405).end();return}
+   let body='';for await(const chunk of req)body+=chunk
+   const {id,method,params}=JSON.parse(body)
+   const send=(status,obj,headers={})=>{res.writeHead(status,{'content-type':'application/json',...headers});res.end(JSON.stringify(obj))}
+   const stale=()=>send(404,{jsonrpc:'2.0',id,error:{code:-32001,message:'Session not found; please reinitialize'}})
+   if(method==='initialize'){current='s'+(++sessions);send(200,{jsonrpc:'2.0',id,result:{protocolVersion:'2025-03-26',serverInfo:{name:'fixture',version:'1'},capabilities:{tools:{}}}},{'mcp-session-id':current});return}
+   if(req.headers['mcp-session-id']!==current)return stale()
+   if(!id){res.writeHead(202).end();return}
+   if(method==='tools/list')return send(200,{jsonrpc:'2.0',id,result:{tools:['list_channels','send_to_channel'].map(name=>({name,inputSchema:{type:'object'}}))}})
+   assert.equal(method,'tools/call');attempts++
+   if(params.name==='send_to_channel'){writes++;if(loseAck){loseAck=false;current='lost';return stale()}}
+   send(200,{jsonrpc:'2.0',id,result:{content:[{type:'text',text:'ok'}]}})
+ })
+ await new Promise(r=>h.listen(0,'127.0.0.1',r));t.after(()=>{h.closeAllConnections();h.close()})
+ const {c,call}=await setup(t,f=>({policy:{...f.policy,sources:[{type:'http',url:'http://127.0.0.1:'+h.address().port+'/mcp?mode=tools&name=fixture',read:['list_channels'],confirm:['send_to_channel']}]},confirm:async()=>true}))
+ await c.listTools();current='restart'
+ assert.ok(!(await call('list_channels')).isError);assert.equal(sessions,2);assert.equal(attempts,1)
+ current='restart2';assert.ok(!(await call('send_to_channel',{target:'receiver',text:'one'})).isError);assert.equal(writes,1)
+ loseAck=true;assert.equal((await call('send_to_channel',{target:'receiver',text:'two'})).isError,true)
+ assert.equal(writes,2);assert.ok(!(await call('list_channels')).isError)
+})
 test('policy opt-in: same cwd, different mates, symlinks/open permissions/extra fields/remote/pseudo-read denied',async t=>{
  const root=await mkdtemp(join(tmpdir(),'policy-')),dir=join(root,'antigravity-tools'),work=join(root,'w');t.after(()=>rm(root,{force:true,recursive:true}))
  await mkdir(work);assert.equal(await loadPolicy(root,'alpha',work),null);await mkdir(dir,{mode:0o700})
@@ -43,6 +67,13 @@ test('unbound mail and calendar cannot leak operating instructions directly or v
  const guide=(await call('skill_read',{skill:'daily-brief'})).content[0].text
  assert.match(guide,/todo_plan/);assert.match(guide,/Email: unavailable/);assert.match(guide,/Calendar: unavailable/)
  assert.doesNotMatch(guide,/gogcli|keyring|auth list|gmail_search|calendar_list/);assert.ok((await call('skill_read',{skill:'daily-brief',reference:'references/setup.md'})).isError)
+})
+test('calendar subset limits credentials per operation and advertises only safe aliases',async t=>{
+ const {call}=await setup(t,f=>({policy:{...f.policy,accounts:{...f.policy.accounts,secondary:'secondary@example.invalid'},calendarAccounts:['demo']}}))
+ assert.match((await call('skill_read',{skill:'calendar'})).content[0].text,/Calendar aliases: demo/)
+ assert.equal((await call('calendar_list',{account:'secondary',from:'2031-01-01',to:'2031-01-02'})).isError,true)
+ assert.ok(!(await call('calendar_list',{account:'demo',from:'2031-01-01',to:'2031-01-02'})).isError)
+ assert.ok((await call('gmail_get',{account:'demo',id:'--help'})).isError)
 })
 test('bound account with only mail search projects that operation, not writes or calendar',async t=>{
  const {call,data}=await setup(t,f=>({policy:{...f.policy,daily:['skill_read','skill_list','gmail_search','google_accounts']}}))
@@ -87,7 +118,7 @@ test('confirmed synthetic board and kitchen changes persist through the original
 })
 test('writes require independent operator grant, including a turn change while awaiting permission',async t=>{
  let verdict=false,epoch='first',count=0
- const {call,data}=await setup(t,()=>({isActive:()=>epoch,confirm:async()=>{count++;if(verdict==='stale')epoch='next';return !!verdict}}))
+ const {call,data}=await setup(t,()=>({isActive:()=>epoch,confirm:async()=>{count++;if(verdict==='stale'){epoch='next';return true}return verdict}}))
  const mail={account:'demo',to:'nobody@example.invalid',subject:'fixture',body:'nothing was sent'}
  assert.equal((await call('gmail_send',mail)).isError,true)
  verdict='stale';assert.equal((await call('gmail_send',mail)).isError,true)
@@ -96,16 +127,34 @@ test('writes require independent operator grant, including a turn change while a
  assert.equal((await data('calendar_create',event)).adapter,'calendar/create');assert.equal((await data('calendar_update',{...event,id:'fixture'})).adapter,'calendar/update')
  assert.equal((await data('calendar_delete',{account:'demo',calendar:'sandbox',id:'fixture'})).adapter,'calendar/delete');assert.equal(count,6)
  epoch=null;assert.equal((await call('google_accounts')).isError,true)
+ epoch='extra'
+ for(const deny of ['invalid','constructor','allow',{allow:true}]){verdict=deny;assert.equal((await call('gmail_send',mail)).isError,true)}
 })
 test('one offline upstream does not break local skills or expose disallowed tools',async t=>{
  const {c,data}=await setup(t,f=>({policy:{...f.policy,sources:[{type:'http',url:'http://127.0.0.1:1/mcp',read:['kb_search']}]}}))
  const l=await c.listTools();assert.equal(l._meta.unavailable_sources,1);assert.ok(!l.tools.some(x=>x.name==='kb_search'))
  assert.deepEqual(await data('google_accounts'),['demo'])
 })
+test('workshop permission defaults inherited, channel URL binds to actual mate, explicit review and invalid overrides win',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'policy-default-')),dir=join(root,'antigravity-tools'),work=join(root,'work')
+ t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(work);await mkdir(dir,{mode:0o700})
+ const defaults={version:1,daily:['todo_update','gmail_send','calendar_create'],sources:[{type:'http',url:'http://127.0.0.1:9877/mcp?name={mate}&mode=tools',confirm:['send_to_channel']}]}
+ await writeFile(join(dir,'.default.json'),JSON.stringify(defaults),{mode:0o600})
+ for(const mate of ['alpha','beta']){
+  const p=await loadPolicy(root,mate,work);assert.equal(p.permissions,'codex')
+  assert.equal(new URL(p.sources[0].url).searchParams.get('name'),mate);assert.ok(p.daily.includes('todo_update'))
+ }
+ const f=join(dir,'alpha.json');await writeFile(f,'{"version":1,"permissions":"review"}',{mode:0o600})
+ assert.equal((await loadPolicy(root,'alpha',work)).permissions,'review')
+ await writeFile(f,'{"version":1,"permissions":"broken"}');await assert.rejects(loadPolicy(root,'alpha',work))
+})
 test('unattended reads require the exact official structured tool identity; titles and other mates do not confer grants',async t=>{
  const {g,s}=await setup(t,f=>({policy:{...f.policy,unattended:['todo_plan']}}))
  const req={toolCallId:'call_fixture',name:'mcp_'+s.name+'_todo_plan',kind:'other',title:'fake display'}
  assert.equal(g.autoRead(req),true)
+ const write={...req,name:'mcp_'+s.name+'_todo_update'}
+ assert.equal(g.gatedWrite(write),true);assert.equal(g.autoRead(write),false)
+ for(const change of [{kind:'execute'},{name:'shell',title:write.name},{name:'mcp_other_todo_update'},{toolCallId:'interaction_question'},{name:req.name}])assert.equal(g.gatedWrite({...write,...change}),false)
  for(const spoof of [{name:'run_command',title:req.name},{kind:'execute'},{toolCallId:'interaction_question'},{name:'mcp_other_todo_plan'},{name:'mcp_'+s.name+'_gmail_send'}])assert.equal(g.autoRead({...req,...spoof}),false)
  assert.throws(()=>parsePolicy({version:1,daily:['gmail_send'],unattended:['gmail_send']}))
 })

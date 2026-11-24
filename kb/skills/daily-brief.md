@@ -1,7 +1,6 @@
 ---
 name: daily-brief
 description: Generate a daily briefing with weather, calendar, todos, emails, market data, news, and health reminders. Use when the user asks for a daily report, morning brief, or says "日报" or "早报".
-user-invocable: true
 ---
 
 # Daily Brief
@@ -33,7 +32,7 @@ Collect data in parallel where possible:
 
 **Step 1 (mandatory)**: use the Read tool to read `<your-workspace>/USER.md`
 **Step 2 (mandatory)**: extract the `Location:` field from that file (this is the user's current address, the authoritative source)
-**Step 3**: use the city name extracted in Step 2 to call amap weather / web search for today's weather
+**Step 3**: use only the city (not the full address) in `brief_public_lookup` if advertised, otherwise an available dated forecast or web search
 **Step 4**: output the weather — temperature range, conditions, wind, rain/snow forecast
 
 ❌ **Forbidden**:
@@ -101,22 +100,24 @@ Then **proactively filter for important** (not just highlight):
 Output format: for each account, list 1-3 "important" emails (with sender + subject + a short content judgment); if there are no important ones, explicitly say "none important". **Do not list the unread count number** — unless there's a genuinely important actionable.
 
 ### 5. Market
-Use **WebSearch** for real-time prices. (The `market-data` and IBKR MCP servers are retired — do NOT reference them, and do NOT report any "market data interface down / restart Gateway" degradation: web search IS the normal data path here.)
+Use `brief_public_lookup` when available, otherwise dated public web sources. Label the latest available bar with its date; do not call a closing price a live quote. The old market-data and IBKR MCP servers are retired.
 - Check knowledge base (topics/finance.md or similar) for which assets the user tracks
 - Search crypto prices (e.g. query `bitcoin ethereum solana price today`)
 - Search stocks/indices (e.g. query `SPY QQQ NVDA stock price today`)
 - Show: price, daily change %
 
 ### 6. News
-Search the web for top headlines:
+Use `brief_public_lookup` when available, otherwise search dated public sources (Antigravity native `search_web` takes only `query`). Keep private task and account details out of searches. Select:
 - International news (2-3 items)
 - Domestic news relevant to user's location (1-2 items)
 - Industry news if known from user profile (1-2 items)
 
 ### 7. Health Reminders
 
-When including COROS sleep/recovery, use the coros-health Skill's `wellness-sync`
-then `wellness-trend`. Read `report.date`, `report.ready` and `report.metrics`:
+For an ordinary manual brief, use the coros-health Skill's `wellness-sync` then
+`wellness-trend`. For a scheduled brief with the runner's `KA_CRON_WELLNESS`
+status (ok/partial/failed/unavailable), do not launch another sync: disclose the
+preflight status and read the local trend. Read `report.date`, `report.ready` and `report.metrics`:
 the date must match today's local wake-up day. If incomplete, label missing
 metrics “尚未同步/数据未齐”; show only available values for that day. Do not
 substitute a previous `latest` row or infer completeness from `remote.status=ok`,
@@ -133,61 +134,29 @@ Use the `kb_read_topic` MCP tool to read the "health" topic. Extract:
 ## Output Format
 
 ```
-🌅 Daily Brief — YYYY-MM-DD Day-of-Week
-
-━━━━━━━━━━━━━━━━
-
-🌤 Weather (City)
-<conditions, temperature range, alerts>
-
-━━━━━━━━━━━━━━━━
-
-📅 Today's Schedule
-<events with times, or "No events today">
-
-━━━━━━━━━━━━━━━━
-
-📋 Todos
-🔴 <urgent items>
-🟡 <in-progress items>
-
-━━━━━━━━━━━━━━━━
-
-📧 Email
-<unread count per account, important highlights>
-
-━━━━━━━━━━━━━━━━
-
-📊 Market
-<asset prices and changes>
-
-━━━━━━━━━━━━━━━━
-
-🌍 News
-<top headlines>
-
-━━━━━━━━━━━━━━━━
-
-💊 Health Reminders
-<appointments, medications, exercise status>
-
-━━━━━━━━━━━━━━━━
+日报 — YYYY-MM-DD
+行动：<至多三项本人行动；另列助手待准备、等待、可暂缓>
+日程：<时间、事项、撞期；仅在查证后写无日程>
+邮件：<近三日重要事项，不以未读数代替>
+天气：<城市、当日预报>
+行情：<所关注资产、最新可核实价格/变动及日期>
+新闻：<带日期与来源的简讯>
+健康：<醒来日、已核实指标及缺项>
 ```
 
 ## Delivery
 
-- If running from Telegram: send the brief via the Telegram reply tool
-- If running from terminal: output directly
+- In a channel-routed turn, return the report body as the final response; the channel delivers it. Do not send it again with a reply tool. From a terminal, output directly.
 - Keep it concise — each section should be scannable in seconds
 
 ## Error Handling
 
 If a data source fails (e.g. gogcli not configured, no internet):
-- Skip that section with a brief note: "📧 Email — (gogcli not configured)"
+- Keep all seven section labels. If a source fails, name the unavailable source under its label; do not imply it was checked or replace the report with a delivery receipt.
 - Don't let one failure block the entire brief
 
 ## Notes
 
 - Use the user's timezone (check USER.md or system time)
-- Adapt content to what's actually configured — if no finance topic exists, skip market section
+- If no asset list is configured, say so under 行情.
 - Don't repeat yesterday's brief content — focus on what's new

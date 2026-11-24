@@ -1,7 +1,8 @@
 // Workshop-owned official ACP subprocess. No provider credentials inherited.
 import {geminiSelection, selectGeminiModel} from './model-selection.mjs'
-import { spawn } from 'node:child_process'
-import { mkdir, readFile, realpath, rename, writeFile, lstat, rmdir } from 'node:fs/promises'
+import { spawn, spawnSync } from 'node:child_process'
+import { open, readFile, realpath, rename, writeFile, lstat } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
@@ -17,21 +18,35 @@ const {ClientSideConnection,ndJsonStream,PROTOCOL_VERSION}=await import(pathToFi
 
 const fail = code => Object.assign(new Error(code), { code })
 const within = (root, path) => { const r = relative(root, path); return !r || (!r.startsWith('../') && r !== '..' && !isAbsolute(r)) }
-export async function connect({ binary, args = ['acp', '--sandbox'], cwd, home, deadline = 30000, approveOnce, mcpServers = [], onToolEvent }) {
+export async function connect({ binary, args, permissions='review', cwd, home, deadline = 30000, idleMs=300000, maxTurnMs=7200000, cancelGraceMs=5000, approveOnce, mcpServers = [], onToolEvent }) {
   if (![binary, cwd, home].every(isAbsolute)) throw fail('absolute_paths_required')
   cwd = await realpath(cwd); home = await realpath(home)
   if (within(cwd, home) || within(home, cwd)) throw fail('workspace_profile_overlap')
-  const proc = spawn(binary, args, { cwd, stdio: ['pipe', 'pipe', 'ignore'],
-    env: { HOME: home, GEMINI_HOME: join(home,'.gemini'), PATH: '/usr/bin:/bin', LANG: 'C.UTF-8',
-      XDG_CONFIG_HOME: join(home,'.config'), XDG_STATE_HOME: join(home,'.local/state') } })
+  const normal=permissions==='codex', owner=normal?process.env.HOME:home
+  if(!isAbsolute(owner||''))throw fail('absolute_paths_required')
+  const gemini=join(home,'.gemini')
+  // Personal subscription remains the only provider. Never forward the parent
+  // environment (API keys, ADC, service tokens). ACP still grants per turn.
+  const proc = spawn(binary,args??(normal?['acp','--gemini-dir',gemini,'--disable-telemetry']:['acp','--sandbox']),{
+    cwd,detached:process.platform!=='win32',stdio:['pipe','pipe','ignore'],env:{
+      HOME:owner,GEMINI_HOME:gemini,PATH:normal?process.env.PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
+      XDG_CONFIG_HOME:join(owner,'.config'),XDG_STATE_HOME:join(owner,'.local/state') } })
   let sessionId, active, options = [], stopped = false, approvalEpoch = 0
   const exited = new Promise(resolve => { proc.once('error', resolve); proc.once('close', resolve) })
-  const terminate = () => { stopped = true; proc.stdin.destroy(); proc.kill('SIGKILL') }
+  let progress, cancelTimer
+  const terminate = () => {
+    if(stopped)return
+    stopped=true;proc.stdin.destroy()
+    if(proc.pid&&proc.exitCode===null&&proc.signalCode===null){
+      try{if(process.platform!=='win32')process.kill(-proc.pid,'SIGKILL');else proc.kill('SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}
+    }
+  }
   const conn = new ClientSideConnection(() => ({
     // No production tools or automatic approval. Do not implement host fs/terminal capabilities.
     async requestPermission({sessionId:id,toolCall,options:choices}) {
       const no={outcome:{outcome:'cancelled'}}, current=active, epoch=approvalEpoch
       if (!approveOnce || !current || id!==sessionId || !toolCall?.toolCallId || toolCall.toolCallId.startsWith('interaction_')) return no
+      progress?.()
       const single=choices.filter(o=>o.kind==='allow_once')
       if(!single.length) return no
       let timer
@@ -44,24 +59,30 @@ export async function connect({ binary, args = ['acp', '--sandbox'], cwd, home, 
     },
     async sessionUpdate({sessionId: id, update: u}) {
       if (id !== sessionId) return // includes history replays during load
+      if(active && (['tool_call','tool_call_update','plan'].includes(u.sessionUpdate)||
+         (['agent_message_chunk','agent_thought_chunk'].includes(u.sessionUpdate)&&u.content?.text)))progress?.()
       if (u.sessionUpdate === 'config_option_update') options = u.configOptions
       if(active && onToolEvent && (u.sessionUpdate==='tool_call' || u.sessionUpdate==='tool_call_update'))onToolEvent(u)
       if (active && u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') active(u.content.text)
     },
   }), ndJsonStream(Writable.toWeb(proc.stdin), Readable.toWeb(proc.stdout)))
-  async function rpc(fn, ms = deadline) {
+  async function rpc(fn, ms = deadline, turn=false) {
     if (stopped) throw fail('runtime_stopped')
-    let timer, onExit
+    let timer, idle, onExit
     if (proc.exitCode!==null || proc.signalCode!==null) throw fail('runtime_exited')
     try { return await Promise.race([fn(), new Promise((_, reject)=>{
       onExit=()=>reject(fail('runtime_exited')); proc.once('error',onExit); proc.once('close',onExit)
     }),
-      new Promise((_, reject) => { timer = setTimeout(() => { terminate(); reject(fail('deadline_exceeded')) }, ms) })]) }
+      new Promise((_, reject) => {
+        const expire=why=>{reject(fail(why));terminate()}
+        timer=setTimeout(()=>expire(turn?'turn_limit':'deadline_exceeded'),ms)
+        if(turn){progress=()=>{clearTimeout(idle);idle=setTimeout(()=>expire('turn_stalled'),idleMs)};progress()}
+      })]) }
     catch (e) {
       if (e?.code === -32000) throw fail('authentication_required')
-      if (['deadline_exceeded','runtime_exited'].includes(e?.code)) throw e
+      if (['deadline_exceeded','runtime_exited','turn_limit','turn_stalled'].includes(e?.code)) throw e
       throw fail('acp_request_failed') // raw provider message can include private data
-    } finally { clearTimeout(timer); if(onExit){proc.off('close',onExit);proc.off('error',onExit)} }
+    } finally { clearTimeout(timer);clearTimeout(idle);if(turn)progress=undefined; if(onExit){proc.off('close',onExit);proc.off('error',onExit)} }
   }
   try {
     const init = await rpc(() => conn.initialize({protocolVersion: PROTOCOL_VERSION,
@@ -98,12 +119,17 @@ export async function connect({ binary, args = ['acp', '--sandbox'], cwd, home, 
         let output=''
         active=t=>{output+=t;emit(t)}
         try {
-          const r = await rpc(()=>conn.prompt({sessionId,prompt:Array.isArray(text)?text:[{type:'text',text}]}),deadline*4)
+          const r = await rpc(()=>conn.prompt({sessionId,prompt:Array.isArray(text)?text:[{type:'text',text}]}),maxTurnMs,true)
           if (r.stopReason!=='end_turn') throw fail(r.stopReason==='cancelled'?'cancelled':'incomplete_turn')
           return output
-        } finally { active=null }
+        } finally { active=null;clearTimeout(cancelTimer) }
       },
-      async cancel() { if (!active) return false; approvalEpoch++; await rpc(()=>conn.cancel({sessionId})); return true },
+      async cancel() {
+        if(!active)return false
+        const turn=active;approvalEpoch++;clearTimeout(cancelTimer)
+        cancelTimer=setTimeout(()=>{if(active===turn)terminate()},cancelGraceMs)
+        await rpc(()=>conn.cancel({sessionId}));return true
+      },
       async close() { terminate(); await exited },
     }
   } catch(e) { terminate(); await exited; throw e }
@@ -116,8 +142,19 @@ export async function withMate({stateRoot, mate, cwd}, fn) {
   const st=await lstat(root)
   if(st.uid!==process.getuid() || (st.mode & 0o077)) throw fail('private_state_required')
   const prefix=join(root,mate+'.antigravity'), lock=prefix+'.lock', file=prefix+'.json'
-  try {await mkdir(lock,{mode:0o700})} catch(e) {if (e.code==='EEXIST') throw fail('mate_locked'); throw e}
+  // Never unlink/replace this inode. flock follows the open file description:
+  // the short-lived Python helper locks the *parent's* fd, and SIGKILL releases
+  // it in the kernel. No helper daemon, PID-file race or stale-lock timeout.
+  let handle
+  try {handle=await open(lock,constants.O_NOFOLLOW|constants.O_NONBLOCK|constants.O_CREAT|constants.O_RDWR,0o600)}
+  catch(e){if(e.code==='EISDIR')throw fail('mate_locked');throw e} // old live host: never take over its directory
   try {
+    const ls=await handle.stat()
+    if(!ls.isFile()||ls.nlink!==1||ls.uid!==process.getuid()||(ls.mode&0o077))throw fail('unsafe_mate_lock')
+    const script='import fcntl,sys\ntry: fcntl.flock(3,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError: sys.exit(42)'
+    const r=spawnSync('python3',['-I','-c',script],{stdio:['ignore','ignore','ignore',handle.fd],env:{PATH:'/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'},timeout:4000})
+    if(r.status===42)throw fail('mate_locked')
+    if(r.error||r.status!==0)throw fail('mate_lock_unavailable')
     let saved
     try {saved=JSON.parse(await readFile(file,'utf8'))} catch(e) {if(e.code!=='ENOENT') throw fail('invalid_binding')}
     if(saved!==undefined && (!saved || saved.v!==1 || saved.mate!==mate || saved.cwd!==work || saved.runtime!=='antigravity' || typeof saved.id!=='string' || !saved.id)) throw fail('binding_mismatch')
@@ -128,5 +165,5 @@ export async function withMate({stateRoot, mate, cwd}, fn) {
       const tmp=file+'.'+randomUUID(); await writeFile(tmp,JSON.stringify(obj)+'\n',{mode:0o600,flag:'wx'})
       await rename(tmp,file); saved=obj
     })
-  } finally {await rmdir(lock)}
+  } finally {await handle.close()}
 }

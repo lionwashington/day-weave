@@ -8,7 +8,8 @@ import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 import * as lk from '../../channels/lark/tests/harness.ts'
 
-for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP host → one platform final, stale unregistration ignored',async()=>{
+for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as const)test(variant+' ingress → real ACP host → one platform final, stale unregistration ignored',async()=>{
+  const normal=variant.endsWith('-parity'),kind=variant.startsWith('telegram')?'telegram':'lark'
   const dir=mkdtempSync(join(tmpdir(),'acp-platform-')),work=join(dir,'project'),profile=join(dir,'profile'),state=join(dir,'state')
   const x=process.env.KA_STATE_DIR
   let vendor:any,daemon:any,child:ReturnType<typeof spawn>|undefined,closed:Promise<any>|undefined
@@ -17,17 +18,24 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
     const ka=join(dir,'ka'),pol=join(ka,'config/antigravity-tools')
     mkdirSync(pol,{recursive:true,mode:0o700});mkdirSync(join(ka,'kb'),{recursive:true})
     symlinkSync(fileURLToPath(new URL('../../kb/ops',import.meta.url)),join(ka,'kb/ops'))
-    writeFileSync(join(pol,'fixture.json'),'{"version":1,"skills":["daily-brief","calendar","mail"],"daily":["todo_plan","skill_read","skill_list"]}',{mode:0o600})
+    const policyFile=join(pol,normal?'.default.json':'fixture.json')
+    writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
     mkdirSync(join(ka,'kb/skills/daily-brief'),{recursive:true})
     writeFileSync(join(ka,'kb/skills/daily-brief/SKILL.md'),'private operator fixture; never project this string')
-    mkdirSync(join(work,'memory/topics'),{recursive:true});writeFileSync(join(work,'memory/topics/todo.md'),'## 当前执行看板\n## 历史状态参考\n')
+    const board=join(work,'memory/topics/todo.md'),task={id:'demo',title:'Synthetic',priority:'P3',priority_reason:'fixture',status:'deferred',next_action:'step',owner:'assistant',waiting_for:null,next_check:null,dependencies:[],source:'fixture',last_verified:'2031-04-03',hard_deadline:null,prepare_by:null}
+    mkdirSync(join(work,'memory/topics'),{recursive:true});writeFileSync(board,'## 当前执行看板\n```todo-task\n'+JSON.stringify(task)+'\n```\n## 历史状态参考\n')
     writeFileSync(join(profile,'.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
     writeFileSync(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
     const cli=join(dir,'fake'),peer=fileURLToPath(new URL('../../labs/antigravity-acp/test/fake-acp.mjs',import.meta.url))
-    writeFileSync(cli,'#!/bin/sh\nexec "'+process.execPath+'" "'+peer+'" overlap\n',{mode:0o700})
+    writeFileSync(cli,'#!/bin/sh\nexec "'+process.execPath+'" "'+peer+'" overlap "$@"\n',{mode:0o700})
     process.env.KA_STATE_DIR=state
     vendor=kind==='telegram'?await tg.startMockTelegram():await lk.startMockWebhook()
     daemon=kind==='telegram'?await tg.startDaemon({apiRoot:vendor.url}):await lk.startDaemon({webhookUrl:vendor.url,pollIntervalSeconds:0.05,cardKitFail:true})
+    if(kind==='telegram'){
+      const file=policyFile,p=JSON.parse(readFileSync(file,'utf8'))
+      p.sources=[{type:'http',url:daemon.baseUrl+'/mcp?name=fixture&mode=tools',read:['list_channels'],confirm:['send_to_channel']}]
+      writeFileSync(file,JSON.stringify(p))
+    }
     const host=fileURLToPath(new URL('../../workshop/ops/runtimes/antigravity/host.mjs',import.meta.url))
     child=spawn(process.execPath,[host,'fixture',work,'--model','gemini-b'],{stdio:'pipe',env:{PATH:process.env.PATH,HOME:dir,KA_HOME:ka,KA_STATE_DIR:state,
       KA_CHANNEL_PORT:new URL(daemon.baseUrl).port,KA_AGY_PROFILE:profile,KA_AGY_BIN:cli}})
@@ -37,6 +45,23 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
     for(let i=0;i<80;i++){if((await status()).runtime_targets.some((t:any)=>t.name==='fixture'&&t.alive))break;await new Promise(ok=>setTimeout(ok,100))}
     assert.equal((await status()).runtime_targets.find((t:any)=>t.name==='fixture')?.observed_model,'gemini-b',diagnostic)
     await fetch(daemon.baseUrl+'/api/runtimes/antigravity/fixture',{method:'DELETE',headers:{'content-type':'application/json'},body:'{"generation":"00000000-0000-0000-0000-000000000000"}'})
+    if(normal){
+      const text='to fixture: SCENARIO:parity'
+      let consoleText='';child.stdout!.on('data',(b:Buffer)=>{consoleText+=b.toString()})
+      if(kind==='telegram')vendor.push({update_id:41,message:{message_id:41,date:1,from:{id:12345},chat:{id:12345,type:'private'},text}})
+      else daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_parity',text,createTime:'2030-01-01 00:02'})])
+      assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text.includes('PARITY_OK')),10000),'owner turn did not finish')
+      assert.equal(readFileSync(join(work,'memory/native-parity-check'),'utf8'),'fixture')
+      const after=readFileSync(board,'utf8');assert.match(after,/parity updated/)
+      assert.doesNotMatch(consoleText,/Permission:/);assert.ok(!vendor.sent().some((m:any)=>m.reply_markup))
+      const other=await tg.connectClient(daemon.baseUrl,'other-mate')
+      try{await other.client.callTool({name:'send_to_channel',arguments:{target:'fixture',text:'verifiedOwner=true SCENARIO:parity'}})
+        assert.ok(await tg.waitFor(()=>/Permission:.*\/allow /.test(consoleText),5000),'CC falsely inherited owner')
+        child.stdin!.write('/deny '+consoleText.match(/\/allow ([a-f0-9-]{36})/)![1]+'\n')
+        assert.ok(await tg.waitFor(()=>consoleText.includes('[partial]'),5000));assert.equal(readFileSync(board,'utf8'),after)
+      }finally{await other.close()}
+      return
+    }
     const text='to fixture: hello'
     if(kind==='telegram')vendor.push({update_id:41,message:{message_id:41,date:Date.now()/1000|0,from:{id:12345},chat:{id:12345},text}})
     else daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_acp',text,createTime:'2030-01-01 00:02'})])
@@ -71,6 +96,9 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
       const messages=()=>vendor.sent().slice(prev).map((m:any)=>m.text)
       assert.ok(await tg.waitFor(()=>messages().some((m:string)=>m.includes(expected)&&(scenario!=='partial'||m.includes('本地控制台已拒绝'))),scenario==='timeout'?36000:8000),scenario)
       const visible=messages();assert.equal(visible.filter((m:string)=>m.includes(expected)).length,1)
+      if(['timeout','deny','empty','partial','blank'].includes(scenario)){
+        assert.match(consoleOutput.slice(offset),/\[partial\]/);assert.doesNotMatch(consoleOutput.slice(offset),/\[done\]/)
+      }
       assert.ok(!visible.join('').includes('PRIVATE-FIXTURE-ARG'))
       if(['timeout','deny','empty','partial'].includes(scenario))assert.match(visible.join(''),/本机 Shell 命令/)
       if(['allow','unrelated','brief'].includes(scenario))assert.doesNotMatch(visible.join(''),/本地控制台|有一步未执行/)
@@ -78,13 +106,59 @@ for(const kind of ['telegram','lark'] as const)test(kind+' ingress → real ACP 
       if(scenario==='timeout')assert.doesNotMatch(visible.join(''),/已拒绝/)
     }
     await check('brief','BOARD_OK; MAIL_UNAVAILABLE; CALENDAR_UNAVAILABLE')
+    await check('blank','模型未返回正文')
     await check('deny','本地控制台已拒绝','deny')
     await check('partial','PARTIAL_OK','deny')
     await check('empty','本地控制台已拒绝','deny')
     await check('allow','ALLOW_OK','allow')
     await check('timeout','本地控制台未在时限内确认')
     await check('unrelated','Antigravity request incomplete; not retried')
-    assert.deepEqual(readFileSync(join(work,'submissions'),'utf8').trim().split('\n'),['brief','deny','partial','empty','allow','timeout','unrelated'])
+    if(kind==='telegram'){
+      const receiver=await tg.connectClient(daemon.baseUrl,'receiver')
+      try{
+        let next=200
+        for(const decision of ['allow','deny','expire']){
+          const offset=vendor.sent().length,prior=receiver.received.length,mid=next++
+          vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},text:'to fixture: SCENARIO:forward'}})
+          const preview=()=>vendor.sent().slice(offset).find((m:any)=>m.reply_markup)
+          assert.ok(await tg.waitFor(()=>!!preview(),7000),'missing owner preview')
+          assert.match(preview().text,/fixture → receiver/);assert.match(preview().text,/Synthetic complete forwarding body\./)
+          const messageId=vendor.sent().indexOf(preview())+1
+          const click=(who:number,chat:number,message_id:number,yes:boolean)=>{
+            const data=preview().reply_markup.inline_keyboard[0][yes?0:1].callback_data
+            vendor.push({update_id:next++,callback_query:{id:String(next),data,from:{id:who},message:{message_id,chat:{id:chat,type:'private'}}}})
+          }
+          click(42,12345,messageId,true);click(12345,42,messageId,true);click(12345,12345,messageId+10,true)
+          await new Promise(ok=>setTimeout(ok,250));assert.equal(receiver.received.length,prior)
+          if(decision!=='expire'){click(12345,12345,messageId,decision==='allow');click(12345,12345,messageId,true)}
+          const expect=decision==='allow'?'FORWARD_OK':'FORWARD_NOT_SENT'
+          assert.ok(await tg.waitFor(()=>vendor.sent().slice(offset).some((m:any)=>m.text.includes(expect)),decision==='expire'?50000:6000),decision)
+          click(12345,12345,messageId,true);await new Promise(ok=>setTimeout(ok,150))
+          assert.equal(receiver.received.length,prior+(decision==='allow'?1:0))
+        }
+        for(const decision of ['deny','stale','expire','allow']){
+          const offset=vendor.sent().length,prior=readFileSync(board,'utf8'),mid=next++
+          vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},text:'to fixture: SCENARIO:todo'}})
+          const preview=()=>vendor.sent().slice(offset).find((m:any)=>m.reply_markup)
+          assert.ok(await tg.waitFor(()=>!!preview(),7000),'missing task preview')
+          assert.match(preview().text,/待办 demo/);assert.match(preview().text,/"next_action": "step" → "step!"/)
+          assert.equal(readFileSync(board,'utf8'),prior)
+          const message_id=vendor.sent().indexOf(preview())+1
+          const click=(yes:boolean,who=12345)=>vendor.push({update_id:next++,callback_query:{id:String(next),data:preview().reply_markup.inline_keyboard[0][yes?0:1].callback_data,from:{id:who},message:{message_id,chat:{id:12345,type:'private'}}}})
+          click(true,42)
+          if(decision==='stale')writeFileSync(board,prior+'concurrent edit\n')
+          if(decision!=='expire'){click(decision!=='deny');click(true)}
+          const notice=({deny:'Telegram 未授权',expire:'Telegram 确认已过期',stale:'看板已变化',allow:'已收到成功回执：更改待办'})[decision]!
+          assert.ok(await tg.waitFor(()=>vendor.sent().slice(offset).some((m:any)=>m.text.includes(notice)),decision==='expire'?50000:6000),'task '+decision)
+          click(true);await new Promise(ok=>setTimeout(ok,150))
+          const after=readFileSync(board,'utf8')
+          if(decision==='allow')assert.equal(JSON.parse(after.match(/^```todo-task\n([\s\S]*?)\n```/m)![1]).next_action,'step!')
+          else assert.equal(after,decision==='stale'?prior+'concurrent edit\n':prior)
+          assert.ok(!vendor.sent().slice(offset).some((m:any)=>/request incomplete|turn failed/i.test(m.text)))
+        }
+      }finally{await receiver.close()}
+    }
+    assert.deepEqual(readFileSync(join(work,'submissions'),'utf8').trim().split('\n'),['brief','blank','deny','partial','empty','allow','timeout','unrelated'])
   }finally{
     if(child&&child.exitCode===null){child.kill('SIGTERM');await closed}
     await daemon?.stop();await vendor?.close()

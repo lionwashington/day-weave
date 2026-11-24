@@ -7,6 +7,7 @@ nodebin=$(realpath "$(command -v node)")
 codexbin=$(realpath "$(command -v codex)")
 mounts=()
 prefix=()
+if [[ -n ${LAB_TELEGRAM_BUNDLE:-} ]];then mounts+=(--ro-bind "$LAB_TELEGRAM_BUNDLE" /tools/telegram.mjs --setenv KA_TEST_TELEGRAM_BUNDLE /tools/telegram.mjs);fi
 if [ -n "${LAB_AGY:-}" ];then mounts+=(--ro-bind "$LAB_AGY" /tools/agy --setenv LAB_AGY /tools/agy --setenv DAY_WEAVE_ACP_LAB offline);fi
 if [ -n "${LAB_NPM_CACHE:-}" ];then mounts+=(--ro-bind "$LAB_NPM_CACHE" /sdk-cache);fi
 if [ -n "${LAB_PEER_GATE:-}" ];then

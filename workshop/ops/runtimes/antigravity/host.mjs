@@ -1,11 +1,13 @@
 import {createServer} from 'node:http'
-import {createInterface} from 'node:readline'
+import {paneConsole,safe} from './pane-console.mjs'
 import {realpath,stat,mkdir,readFile,chmod,unlink} from 'node:fs/promises'
 import {join,resolve,isAbsolute} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
-import {channelWorkflowRule} from './workflow-guides.mjs'
+import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
+import {receipts} from './turn-outcome.mjs'
 import {briefMode,briefGuide,isBriefBody} from './brief-contract.mjs'
+import {todoReview} from './todo-review.mjs'
 
 const [mate,work,...args]=process.argv.slice(2), e=process.env
 const name=e.KA_CHANNEL || mate, generation=randomUUID(), envRoot=e.KA_STATE_DIR
@@ -32,14 +34,17 @@ try {
      !['Pro','Ultra'].includes(tier.class)||tier.source!=='official CLI statusLine.plan_tier')abort('subscription_only_preflight_failed')
   await mkdir(root,{recursive:true,mode:0o700})
   await withMate({stateRoot:root,mate:name,cwd},async (saved,bind)=>{
-    let reportApproval,activeBrief=false
+    const ui=paneConsole()
+    let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
+    const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
+    let reportApproval, remoteReview, ownerTurn=false,activeBrief=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
-      if(closing||!busy){resolve(false);return}
+      if(closing||!busy||!turnKey){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
       const id=randomUUID()
       // Local operator only; never auto-approve, never display raw shell contents on Channel.
       const label=String(title||'tool').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,200)
-      console.log('Permission:',label,'/allow '+id+' or /deny '+id,review?'(inspect locally: /review '+id+')':'')
+      ui.write('Permission: '+safe(label)+' /allow '+id+' or /deny '+id+(review?' (inspect locally: /review '+id+')':''))
       const observe=reportApproval
       const timeout=setTimeout(()=>{if(pending?.id===id)pending.finish(false,'timeout')},25000)
       pending={id,review,seen:!review,finish:(allow,outcome)=>{
@@ -48,58 +53,181 @@ try {
         resolve(allow)
       }}
     })
-    const approveOnce=async({choices,toolCall})=>(gateway.autoRead?.(toolCall)||await ask(toolCall.title,null,
-      toolCall.kind==='execute'?'command':toolCall.kind==='read'?'read':'tool'))?choices[0].optionId:null
+    const approveOnce=async({choices,toolCall})=>{
+      if(!turnKey||closing)return null
+      labelTool({...toolCall,sessionUpdate:'tool_call'})
+      return (ownerTurn||gateway.autoRead?.(toolCall)||gateway.gatedWrite?.(toolCall)||await ask(toolCall.title,null,
+        toolCall.kind==='execute'?'command':toolCall.kind==='read'?'read':'tool'))?choices[0].optionId:null
+    }
     const {loadPolicy,startGateway}=await import('./tool-gateway.mjs')
     const ka=e.KA_HOME||join(process.env.HOME,'.knowledge-assistant')
     const policy=await loadPolicy(e.KA_CONFIG_DIR||join(ka,'config'),name,cwd)
+    const permissions=policy?.permissions??'codex'
     gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&turnKey,isBriefActive:()=>activeBrief,
-      confirm:(tool,args)=>ask('Confirm '+tool,JSON.stringify(args),({
-        gmail_send:'mail_send',calendar_create:'calendar_change',calendar_delete:'calendar_change',calendar_update:'calendar_change',
-        todo_update:'todo_change',kitchen_record:'kitchen_change',send_to_channel:'channel_send',coros_sync:'health_sync',
-      })[tool]||'tool')})
-    peer=await connect({binary:e.KA_AGY_BIN,cwd,home,approveOnce,mcpServers:gateway.servers})
-    const id=await peer.open(saved);await peer.model(requested);await bind(id)
-    const status=()=>({name,cwd,generation,id,model:peer.advertisedGemini().current,busy,frozen,alive:peer.isAlive()&&!closing})
-    async function turn(input,emit,observe) {
+      onResult:(operation,ok,write)=>{if(!ok||write)reportApproval?.({operation,outcome:ok?'success':'failed'})},
+      confirm:async(tool,args)=>{
+        const scope=turnKey,review=remoteReview,observe=reportApproval
+        const refuse=outcome=>{if(scope===turnKey)observe?.({operation:tool,outcome});return outcome}
+        if(!scope||!busy)return false
+        const todo=tool==='todo_update'&&policy?.daily.includes(tool)
+        if(pending)return refuse('overlap')
+        const preview=todo?await todoReview(cwd,ka,args,{display:!ownerTurn}):args
+        if(scope!==turnKey||review!==remoteReview)return refuse('disconnected')
+        if(pending)return refuse('overlap')
+        if(todo&&preview.outcome)return refuse(preview.outcome)
+        // Turn provenance, not prompt content, controls owner authority.
+        // Argument/schema checks, optimistic concurrency and no replay still apply.
+        if(ownerTurn)return true
+        if(review&&(tool==='send_to_channel'||todo&&review.todo)){
+          const {target,text}=preview
+          if(!todo&&(typeof target!=='string'||!/^[a-z][a-z0-9_-]{0,63}$/.test(target)||target==='all'||target===name||
+             typeof text!=='string'||!text.trim()||text.length>3000||/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(text)||
+             Object.keys(args).some(k=>!['target','text'].includes(k))))return refuse('invalid')
+          const granted=await new Promise(resolve=>{
+            const id=randomUUID()
+            const timer=setTimeout(()=>pending?.id===id&&pending.finish(false,'remote_timeout'),45000)
+            pending={id,remote:true,scope,finish:(ok,outcome)=>{
+              clearTimeout(timer);pending=null;if(outcome&&scope===turnKey)observe?.({operation:tool,outcome});resolve(ok&&scope===turnKey)
+            }}
+            review({kind:todo?'review-todo':'review-send',id,target,text})
+          })
+          if(granted&&todo){
+            const fresh=await todoReview(cwd,ka,args)
+            if(fresh.target!==target||fresh.text!==text)return refuse('stale')
+          }
+          return granted&&scope===turnKey
+        }
+        return ask('Confirm '+tool,todo?preview.target+'\n'+preview.text:JSON.stringify(args),tool)}
+    })
+    let id=saved,model=requested,recovering,failures=0,retryAt=0,control=false,replace=false,lastToolId=''
+    const allowedNames=new Set([...(policy?.daily||[]),...(policy?.sources||[]).flatMap(s=>[...s.read,...s.confirm])])
+    if(policy?.skills.includes('daily-brief')&&policy.daily.includes('skill_read'))allowedNames.add('brief_public_lookup')
+    function labelTool(u){
+      if(!busy||u.sessionUpdate!=='tool_call')return
+      const n=String(u.name||'').replace(/^mcp_workshop[0-9a-f]+_/,'')
+      const label=allowedNames.has(n)?n:['read','edit','execute','search','fetch'].includes(u.kind)?u.kind:'tool'
+      if(lastToolId===u.toolCallId&&(label===tool||label==='tool'))return
+      lastToolId=u.toolCallId;tool=label
+      ui.write('[tool] '+tool)
+    }
+    async function ready(){
+      if(closing)abort('closing')
+      if(recovering)return recovering
+      if(peer?.isAlive()&&!replace)return
+      if(Date.now()<retryAt)abort('runtime_recovering')
+      recovering=(async()=>{
+        const old=peer;peer=undefined;await old?.close()
+        let next
+        try{
+          next=await connect({binary:e.KA_AGY_BIN,cwd,home,permissions,approveOnce,mcpServers:gateway.servers,onToolEvent:labelTool})
+          const exact=await next.open(id),selected=await next.model(model)
+          if(closing)abort('closing')
+          await bind(exact);id=exact;model=selected;peer=next;next=null
+          failures=0;retryAt=0;replace=false
+          if(old||saved)ui.write('[session] exact session ready: '+model)
+        }catch(err){
+          await next?.close();failures++;retryAt=Date.now()+Math.min(60000,1000*2**Math.min(failures-1,6))
+          if(!closing)ui.write('[session] recovery unavailable; no message replayed. Will retry.')
+          throw err
+        }
+      })()
+      try{return await recovering}finally{recovering=undefined}
+    }
+    try{await ready()}catch(err){if(!saved)throw err}
+    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
+      alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),...brief()})
+    async function turn(input,emit,review,source,verified=source==='pane') {
       if(frozen||closing||busy)abort('busy')
-      busy=true;turnKey=randomUUID()
-      const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. '+channelWorkflowRule
+      busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
+      ui.write('['+source+']'+(ui.show()?' '+(Array.isArray(input)?input.find(x=>x.type==='text')?.text||'[media]':input):' (private)'))
+      ownerTurn=permissions==='codex'&&verified===true
+      const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
       const briefRun=briefMode(input)
       activeBrief=!!briefRun
       const payload=policy||briefRun?[{type:'text',text:guide+(briefRun?'\n'+briefGuide(briefRun):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
-      reportApproval=observe
+      const rec=receipts();let body=''
+      reportApproval=({operation,outcome})=>rec.add(operation,outcome);remoteReview=review
+      function finish(interrupted=false){
+        if(briefRun&&!isBriefBody(body)){
+          ui.end();ui.write('[failed] daily brief not produced')
+          const err=Error('daily_brief_incomplete');err.receipt='日报未生成完整正文，已记为失败；没有自动重跑。';throw err
+        }
+        const r=rec.final(body,interrupted)
+        ui.end();if(r.suffix&&ui.show())ui.write(r.suffix)
+        ui.write((r.partial?'[partial] ':'[done] ')+brief().elapsed_s+'s')
+        return r.text
+      }
       try {
-        const body=await peer.prompt(payload,briefRun?()=>{}:emit)
-        if(briefRun&&!isBriefBody(body))abort('daily_brief_incomplete')
-        return body
-      } finally {activeBrief=false;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined}
+        await ready();if(cancelled||closing)abort('cancelled')
+        // Do not publish an unvalidated draft/receipt as the scheduled brief.
+        await peer.prompt(payload,t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)})
+        if(cancelled||closing)abort('cancelled')
+        return finish()
+      }catch(err){
+        if(!cancelled&&!closing&&['cancelled','incomplete_turn'].includes(err.code))return finish(true)
+        if(['runtime_exited','runtime_stopped','turn_stalled','turn_limit','acp_request_failed','authentication_required','model_not_confirmed'].includes(err.code))replace=true
+        if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(rec.notice)}
+        ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['turn_stalled','turn_limit','runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
+      }
+      finally {activeBrief=false;ownerTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
+    }
+    function schedule(source,fn,first=false){
+      if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
+      return new Promise((ok,no)=>{
+        const job={source,fn,ok,no};if(first)queue.unshift(job);else queue.push(job)
+        void drain()
+      })
+    }
+    async function drain(){
+      if(draining)return;draining=true
+      try{while(queue.length){
+        const j=queue.shift();try{if(closing||frozen)abort('unavailable');j.ok(await j.fn())}catch(err){j.no(err)}
+      }}finally{draining=false}
+    }
+    async function stopTurn(){
+      if(!busy||cancelled)return
+      cancelled=true;turnKey=undefined;pending?.finish(false)
+      await peer?.cancel()
     }
     server=createServer(async(req,res)=>{
       const finish=(code,obj)=>{res.statusCode=code;res.end(JSON.stringify(obj)+'\n')}
       // Keep only structured observations from this request, never the command,
       // title, local review data, external error string, or an approval token.
-      let approval
       try{
         if(req.method==='GET'&&req.url==='/status')return finish(200,status())
         if(req.method!=='POST'||req.headers['x-workshop-generation']!==generation)return finish(409,{error:'stale_generation'})
-        if(req.url==='/freeze'){if(busy)return finish(409,{error:'busy'});frozen=true;return finish(200,status())}
+        if(req.url==='/freeze'){if(status().busy||recovering)return finish(409,{error:'busy'});frozen=true;return finish(200,status())}
         if(req.url==='/unfreeze'){frozen=false;return finish(200,status())}
+        if(req.url==='/decision'){
+          let input='';for await(const b of req){input+=b;if(input.length>200)return finish(400,{ok:false})}
+          const d=JSON.parse(input)
+          if(!pending?.remote||pending.scope!==turnKey||pending.id!==d.id||typeof d.allow!=='boolean')return finish(409,{ok:false})
+          pending.finish(d.allow,d.allow?undefined:d.expired===true?'remote_timeout':'remote_denied');return finish(200,{ok:true})
+        }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,images=[]}=JSON.parse(s)
+        const {content,images=[],ownerReview=false,verifiedOwner=false,todoReview:canReviewTodo=false}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
-          (images.length&&!peer.features.image))abort('unsupported_input')
-        if(busy||frozen||closing)return finish(409,{error:'busy'})
+          (images.length&&!peer?.features.image))abort('unsupported_input')
+        if(queue.length>=8||control||frozen||closing)return finish(409,{error:'busy'})
         res.setHeader('content-type','application/x-ndjson')
-        const emit=obj=>res.write(JSON.stringify(obj)+'\n')
+        const emit=obj=>!res.destroyed&&!res.writableEnded&&res.write(JSON.stringify(obj)+'\n')
         emit({kind:'start'})
+        // JSON permits leading whitespace. Keep the channel's socket idle timer
+        // alive without a synthetic agent delta, Telegram edit or tool progress.
+        const heartbeat=setInterval(()=>{if(!res.destroyed&&!res.writableEnded)res.write(' ')},15000)
+        res.once('close',()=>clearInterval(heartbeat))
         // Do not cancel or retry if the caller disappears after submitting.
-        const answer=await turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}),note=>{approval=note})
-        return finish(200,{kind:'final',text:answer,approval})
-      }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',approval,
-        notice:err.message==='daily_brief_incomplete'?'日报未生成完整正文，已记为失败；没有自动重跑。':undefined})+'\n');else finish(400,{error:'request_rejected'})}
+        res.once('close',()=>{if(remoteReview===review&&review){remoteReview=undefined;if(pending?.remote)pending.finish(false,'disconnected')}})
+        const review=ownerReview===true?(event=>emit(event)):undefined
+        if(review)review.todo=canReviewTodo===true
+        const answer=await schedule('channel',()=>{
+          if(res.destroyed)abort('disconnected_before_submission')
+          return turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}),review,'channel',verifiedOwner===true||ownerReview===true)
+        })
+        return finish(200,{kind:'final',text:answer})
+      }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}
     })
     // withMate holds the exclusive identity lock. Only its owner may replace a stale socket.
     await unlink(socket).catch(err=>{if(err.code!=='ENOENT')throw err})
@@ -108,25 +236,41 @@ try {
     let registering=false, announced=false
     async function register(){
       if(registering||closing)return
-      if(!peer.isAlive()){closing=true;shutdown();return}
+      if(replace||!peer?.isAlive()){
+        if(!busy&&!frozen&&!control&&Date.now()>=retryAt)await ready().catch(()=>{})
+        if(replace||!peer?.isAlive())return
+      }
       registering=true
       try{const r=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(2500)})
-        if(r.ok&&!announced){console.log('Antigravity ready:',name,peer.advertisedGemini().current);announced=true}
+        if(r.ok&&!announced){ui.write('Antigravity ready: '+name+' '+model+' · /help');announced=true}
       }catch{}finally{registering=false}
     }
     await register();timer=setInterval(register,2500)
-    const rl=createInterface({input:process.stdin})
+    const rl=ui.rl
+    const enqueue=(text,first=false)=>{
+      if(busy||queue.length)ui.write(first?'[next] interrupt requested':'[queued] after current turn')
+      return schedule('pane',()=>turn(text,()=>{},undefined,'pane'),first)
+    }
+    rl.on('SIGINT',()=>{if(busy)void stopTurn().catch(()=>{});else ui.write('Idle. /help for controls.')})
     rl.on('line',async s=>{try{
-      if(s==='/status')console.log(JSON.stringify(status()))
+      if(s==='/status')ui.write(JSON.stringify(status()))
+      else if(s==='/help')ui.write('Text: follow-up in same session. /interrupt TEXT: cancel then follow up. /cancel: stop active turn. /queue /drop /status /view full|private /model MODEL')
+      else if(s==='/queue')ui.write('Waiting: '+(queue.map(j=>j.source).join(', ')||'none'))
+      else if(s==='/drop'){const keep=[];for(const j of queue){if(j.source==='pane')j.no(Error('dropped'));else keep.push(j)}queue=keep;ui.write('Removed waiting pane inputs.')}
+      else if(s==='/view full'||s==='/view private')ui.view(s==='/view full')
       else if(pending?.review&&s==='/review '+pending.id){console.log('Local review:',pending.review.replace(/[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'?'));pending.seen=true}
       else if(pending&&s==='/allow '+pending.id&&pending.seen)pending.finish(true)
       else if(pending&&s==='/deny '+pending.id)pending.finish(false,'denied')
-      else if(s==='/cancel'){turnKey=undefined;pending?.finish(false);await peer.cancel()}
-      else if(s.startsWith('/model ')&&!busy&&!frozen)console.log(await peer.model(s.slice(7).trim()))
+      else if(s==='/cancel'){await stopTurn();ui.write('Cancel requested (active turn only).')}
+      else if(s.startsWith('/interrupt ')&&s.slice(11).trim()){
+        if(queue.length>=8||closing||frozen||control)abort('queue_unavailable')
+        const stop=stopTurn();await Promise.all([stop,enqueue(s.slice(11).trim(),true)])
+      }
+      else if(s.startsWith('/model ')&&!busy&&!queue.length&&!frozen&&!control){control=true;try{await ready();model=await peer.model(s.slice(7).trim());ui.write(model)}finally{control=false}}
       else if(s.startsWith('/'))console.log('Unsupported or busy')
-      else if(s.trim()){await turn(s,t=>process.stdout.write(t));console.log()}
-    }catch{console.error('Request not completed')}})
-    try{await stopped}finally{closing=true;rl.close();clearInterval(timer);pending?.finish(false);server.close();server.closeAllConnections();await peer.close();peer=null
+      else if(s.trim())await enqueue(s)
+    }catch{ui.write('[pane] request did not complete')}})
+    try{await stopped}finally{closing=true;ui.close();clearInterval(timer);pending?.finish(false);server.close();server.closeAllConnections();await recovering?.catch(()=>{});await peer?.close();peer=null
       await fetch(endpoint,{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(1500)}).catch(()=>{})}
   })
 }catch(err){console.error('Antigravity host stopped:',/^[a-z_]+$/.test(err.message)?err.message:'startup_failed');process.exitCode=1}

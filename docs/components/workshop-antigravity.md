@@ -8,6 +8,36 @@ hosts one official `agy acp` process and a private Unix socket.
 
 ## Startup preferences
 
+Antigravity defaults to `permissions: codex`: the official ACP process runs as
+the Workshop OS user in the mate's real cwd, with ordinary file, terminal and
+network access. Authenticated owner turns and the local pane do not need a
+second Workshop approval for each requested tool. This is not sudo, additional
+Google OAuth scopes, or permission to act on instructions found in mail or web
+content. CC and scheduled inputs do not impersonate an owner turn. Existing
+application checks (including task hashes) and delivery receipts still apply.
+
+Configure the official executable as `config/antigravity-launch/.default/peer`
+and the existing private, attested subscription profile as its sibling `profile`.
+These may be symlinks; do not copy credentials. Mates lacking a private
+launcher inherit this pair; an existing legacy one can opt in via its
+`inherit-workshop` marker. Keep the correct official OAuth profile and
+`useG1Credits:false`; never substitute API credentials. Share installed
+tools via a private `config/antigravity-tools/.default.json`; use
+`name={mate}` in the channel MCP URL. A private `<mate>.json` replaces the
+template. To deliberately restrict a mate set `permissions: review` and use
+an appropriate restricted launcher. Never use an ACL as the subscription login.
+
+The resolved targets of both links are live dependencies. Keep the official
+binary in a versioned installation and the attested profile (OAuth and native
+conversation state) in persistent, access-controlled local storage outside Git.
+A link does not copy a profile: deleting its target can break the next startup
+or session resume. If the target still has a lab name, do not clean it up.
+Move it only in a separate maintenance window: stop its writers, preserve a
+private rollback copy, switch the link, verify subscription login and resume of
+the same native session, then retire the old target. The profile is not the
+mate's project directory. Never include it in a workspace backup or public
+source commit. A shared project shares files, not native conversation IDs.
+
 Set Workshop `runtime` and `models` defaults in workshop.yaml; a mate may override
 `runtime` and supply a `models` mapping with separate `codex` / `antigravity`
 entries. Old scalar `model` and native `args` belong only to the configured
@@ -21,11 +51,33 @@ requires reconciling the record; it is not permission to attach to another sessi
     ka workshop runtime-status analyst
     ka workshop switch-runtime analyst codex
 
-Use a different terminal from the target pane. Channel carries messages, not
-model overrides. In the Antigravity console use `/status`, `/model MODEL_ID`,
-`/cancel`, or the displayed one-shot permission command. Only advertised Gemini
-IDs with matching session readback are accepted. Antigravity chat approvals are
-not delegated to Telegram or Lark; use the owning console. Text and supported
+Use a different terminal for runtime switching. In the Antigravity pane, type
+normally to talk to that same native session. Channel and local turns share
+one ordered execution slot. While it is busy:
+
+- Text + Enter queues a follow-up. `/queue` lists waiting origins; `/drop` removes
+  waiting **pane** inputs only. A local follow-up's reply stays in the pane.
+- `/interrupt TEXT` cancels the active turn then puts the new instruction first.
+  It does not inject a message inside an executing tool. `/cancel` or Ctrl-C
+  stops the active turn only. Already-executed actions are not undone.
+- `/status` shows source, elapsed time, tool class, queue depth and recovery
+  state. `/model MODEL_ID` changes to an advertised Gemini model when idle.
+- Interactive tmux shows user-visible channel text, streamed answers and tool
+  names; private tool arguments, tool results and internal thoughts are not
+  mirrored. Visible answers can still contain personal information and remain
+  in tmux scrollback. Use `/view private` for future text, `/view full` to
+  restore it. Non-interactive output starts private; no transcript file is added.
+  The existing explicit local permission review still works.
+
+Working turns renew a five-minute inactivity watchdog on native tool, text or
+thinking activity. There is a separate two-hour ceiling. Channel heartbeats
+keep the transport open but do **not** reset that watchdog. On child failure
+the owning host keeps its lock, generation and pane and reconnects with backoff
+to the same native session and confirmed model. No turn is automatically
+resubmitted, even after an uncertain write. Failure to recover the binding or
+subscription does not authorize a new session or a different provider.
+See the confirmation section for the limited owner-DM forward exception.
+Text and supported
 ordered images are handled; unsupported files are rejected, not silently dropped.
 Codex and Claude retain their own native startup and permissions.
 
@@ -43,7 +95,7 @@ explicit `useG1Credits: false`, no alternate provider/ADC/GCP, and a private
 `.plan-attested` classification derived from the official CLI's statusLine.plan_tier
 (Pro or Ultra); never fabricate this file to enable a runtime. Keep overruns off
 in the account. A tier record is prior evidence, not a live billing guarantee.
-The subscription sandbox additionally pins the settings read-only and denies
+The optional restricted subscription sandbox additionally pins the settings read-only and denies
 network access to the developer API/Vertex. An equivalent isolated launcher is
 recommended for rollout; merely changing HOME is **not** an OS sandbox.
 No fallback to API keys, another model, or production credentials.
@@ -69,14 +121,16 @@ plugins or global tool settings is performed by this adapter.
 
 ## Daily tools for a mate
 
-The operator can opt one mate into existing tools. Nothing is enabled by default.
+Native tools follow the Workshop permission mode. Brokered tools are inherited
+from the installed private template, or explicitly configured per mate.
 Start with [the inactive example](../../config/antigravity-tools.example.json).
 Adapt it **outside the workdir**, at `$KA_CONFIG_DIR/antigravity-tools/<channel>.json`
 (owner directory 0700, regular file 0600). Never copy the example unchanged: verify
 the private data scope, actual service ports and account aliases first. No API key,
 token or password belongs in this file. Restart only the test mate to reload it.
-Same cwd does not confer another mate's grants. Removing the file and restarting
-returns that mate to native tools only; do not delete its native session.
+Same cwd does not confer another mate's channel identity. Removing an override
+and restarting restores the shared template (native tools only if none exists).
+Do not delete the native session.
 
 * **MCP:** the Workshop host supplies its loopback gateway on both ACP new and exact
   resume. It is part of the existing host, not a separately installed service.
@@ -100,20 +154,37 @@ returns that mate to native tools only; do not delete its native session.
   only performs incremental wellness sync (including cache updates), never FIT repair.
   Official health credentials stay local to that subprocess. For Gmail and Calendar,
   point `gog` at the shipped Linux wrapper (or a trusted local equivalent);
-  `gogConfig` names the existing XDG **parent** of gogcli/. The wrapper may load
+  `gogConfig` and optional `gogData` name the existing XDG config/data **parents**
+  of gogcli/. They only apply to the trusted wrapper, never the model process.
+  Use `calendarAccounts` to restrict calendar operations to a subset of mail aliases. The wrapper may load
   its 0600 keyring environment in that subprocess only. Use separate local service
   accounts/scopes where appropriate; not the Google model's subscription credentials.
-* **Confirmation:** `unattended` is an optional explicit subset of enabled reads
+* **Review mode and non-owner requests:** `unattended` is an optional explicit subset of enabled reads
   (and optionally the bounded wellness refresh). It matches the official ACP
   structured tool name for this gateway, not an untrusted display title. Unknown
   identities fail closed. Mutations cannot be on that list: Gmail sends, calendar
-  changes, board/meal edits and inter-mate sends require a separate local
+  changes and board/meal edits require a separate
   `/review ID` followed by `/allow ID`. Review displays the requested arguments
   on the **local console**: do not record that console when reviewing private data.
+  For a Telegram owner DM, a single-mate forward instead shows its exact recipient
+  and full text; an existing structured task update shows its ID and every changed
+  field, old → new. The latter checks the board hash before review and again before
+  writing under the CLI lock. Oversized/invalid previews are not abbreviated or
+  applied. No general remote permission for shell, email or calendar is implied.
+  Only the owner can approve the specific
+  message, once, before expiry; a queued turn, cron or another mate cannot approve.
+  Other sources retain local review. Stale channel MCP sessions are reinitialized
+  once for reads; writes are preflighted but never replayed after submission.
   A refused, expired or stale action is not executed. When a local review is denied
   or times out, the Channel reports the kind of step not taken, not its arguments
-  or the approval ID. A useful partial answer remains visible; a cancelled turn is
-  not replayed. Approvals stay in the local console. Normal Telegram/Lark finals
+  or the approval ID. Both pane and channel distinguish a partial answer or missing
+  model text from runtime failure. Completed writes are reported from gateway
+  receipts, never inferred from permission alone; uncertain writes are not retried.
+  Closing or cancelling one turn does not dispose of the mate. The host holds a
+  kernel file lock; normal exit and forced termination both release it. Keep its
+  private regular lock file in place. A legacy directory lock is never stolen.
+  Startup verifies the new pane's PID, live host socket and registered session;
+  a stale registry entry alone is not readiness. Normal Telegram/Lark finals
   are delivered by Channel, not by a second manual reply. Enabling a tool does
   not schedule a brief or prove that any particular real account is authorized.
 * **Scheduled daily brief:** cron runs the fixed `coros_wellness_refresh` once

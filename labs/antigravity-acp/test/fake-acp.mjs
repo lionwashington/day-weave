@@ -2,15 +2,16 @@
 import {createInterface} from 'node:readline'
 import {appendFile,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
 const mode=process.argv[2], work=process.cwd(),profile=process.env.HOME
-let id,model='gemini-a',pending,permit,server,approvalCase
+let id,model='gemini-a',pending,permit,server,approvalCase,forward
 const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\n')
 const result=(id,result)=>send({id,result})
 const delta=(sid,text)=>send({method:'session/update',params:{sessionId:sid,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}})
 const opts=()=>[{id:'gemini-model',name:'Model',type:'select',category:'model',currentValue:model,
   options:[{group:'available',name:'Available',options:[{value:'gemini-a',name:'A'},{value:'gemini-b',name:'B'},{value:'unrelated',name:'Other'}]}]}]
 async function handle(msg){
+  if(!msg.method&&msg.id===779){await forward(msg.result.outcome.outcome==='selected');return}
   const p=msg.params??{}
   if(!msg.method && msg.id===778){
     const selected=msg.result.outcome.outcome==='selected'
@@ -48,15 +49,71 @@ async function handle(msg){
     if((await readFile(join(work,'scenario'),'utf8'))==='valid')delta(id,['行动','日程','邮件','天气','行情','新闻','健康'].map((x,i)=>x+'：'+(i?'测试数据未齐':'今日核实无待办')).join('\n'))
     result(msg.id,{stopReason:'end_turn'});return
   }
+  if(mode==='workbench'){
+    await appendFile(join(work,'submitted.jsonl'),JSON.stringify({id,text})+'\n')
+    if(text==='long-active'||text==='pulse'){
+      const duration=text==='long-active'?185000:1200, until=Date.now()+duration
+      do{
+        send({method:'session/update',params:{sessionId:id,update:{sessionUpdate:'tool_call',toolCallId:'call_fixture',kind:'read',status:'in_progress',title:'PRIVATE_TOOL_ARGS'}}})
+        await new Promise(r=>setTimeout(r,text==='long-active'?5000:70))
+      }while(Date.now()<until)
+      delta(id,'long turn finished');result(msg.id,{stopReason:'end_turn'});return
+    }
+    if(text==='silent'||text==='ignore-cancel'){delta(id,'acknowledged');return}
+    if(text==='crash-once'){delta(id,'started once');process.exit(23)}
+    if(text==='protocol-glitch'){send({id:msg.id,error:{code:-32603,message:'PRIVATE_PROVIDER_ERROR'}});return}
+    if(text!=='wait'){delta(id,'Response: '+text);result(msg.id,{stopReason:'end_turn'});return}
+  }
   if(mode==='overlap'){
     const rpc=async(method,params,id)=>{const r=await fetch(server.url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',id,method,params})});if(!r.ok)throw Error('gateway unavailable');return r.json()}
     await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'fixture',version:'1'}},1)
     const list=await rpc('tools/list',{},2);if(!list.result.tools.some(t=>t.name==='todo_plan'))throw Error('missing daily tool')
     const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
     const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
-    const scenario=/SCENARIO:(deny|timeout|partial|allow|empty|unrelated|brief)$/.exec(p.prompt.at(-1).text)?.[1]
+    if(p.prompt.at(-1).text.includes('SCENARIO:parity')){
+      const argv=process.argv.slice(3)
+      if(argv.includes('--sandbox')||!argv.includes('--gemini-dir')||!argv.includes('--disable-telemetry'))throw Error('wrong launch profile')
+      forward=async entered=>{
+        if(!entered){delta(id,'NO_GRANT');result(msg.id,{stopReason:'end_turn'});return}
+        // Isolated fixture: exercise the real session permission callback and
+        // real board CLI against the same filesystem; never contacts a vendor.
+        const path=join(work,'memory/topics/todo.md'),board=await readFile(path,'utf8')
+        const task=JSON.parse(board.match(/^```todo-task\n([\s\S]*?)\n```/m)[1]);task.next_action='parity updated'
+        const res=await rpc('tools/call',{name:'todo_update',arguments:{task,expected_hash:createHash('sha256').update(board).digest('hex')}},19)
+        if(res.result.isError)throw Error('write rejected')
+        await writeFile(join(work,'memory','native-parity-check'),'fixture',{flag:'wx'})
+        delta(id,'PARITY_OK');result(msg.id,{stopReason:'end_turn'})
+      }
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'execute',toolCallId:'call_fixture',name:'terminal',title:'Synthetic local work'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+      return
+    }
+    if(p.prompt.at(-1).text.includes('SCENARIO:todo')){
+      const n='todo_update',board=await readFile(join(work,'memory/topics/todo.md'),'utf8')
+      const task=JSON.parse(board.match(/^```todo-task\n([\s\S]*?)\n```/m)[1])
+      task.next_action+='!'
+      forward=async entered=>{
+        if(!entered)throw Error('gateway not entered')
+        const r=await rpc('tools/call',{name:n,arguments:{task,expected_hash:createHash('sha256').update(board).digest('hex')}},9)
+        // Reproduce Neon ending silently after a tool / cancelling on denial.
+        result(msg.id,{stopReason:r.result.isError?'cancelled':'end_turn'})
+      }
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'other',toolCallId:'call_fixture',name:'mcp_'+server.name+'_'+n,title:'Run todo_update'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+      return
+    }
+    if(p.prompt.at(-1).text.includes('SCENARIO:forward')){
+      const n='send_to_channel',target='receiver',text='Synthetic complete forwarding body.'
+      if(!list.result.tools.some(t=>t.name===n))throw Error('no send tool')
+      forward=async entered=>{
+        const res=entered&&await rpc('tools/call',{name:n,arguments:{target,text}},9)
+        delta(id,res&&!res.result.isError?'FORWARD_OK':'FORWARD_NOT_SENT');result(msg.id,{stopReason:'end_turn'})
+      }
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'other',toolCallId:'call_fixture',name:'mcp_'+server.name+'_'+n,title:'Run send_to_channel'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+      return
+    }
+    const scenario=/SCENARIO:(deny|timeout|partial|allow|empty|unrelated|brief|blank)$/.exec(p.prompt.at(-1).text)?.[1]
     if(scenario){
       await appendFile(join(work,'submissions'),scenario+'\n')
+      if(scenario==='blank'){result(msg.id,{stopReason:'end_turn'});return}
       if(scenario==='unrelated'){send({id:msg.id,error:{code:-32603,message:'PRIVATE-FIXTURE-ARG'}});return}
       if(scenario==='brief'){
         const guide=await rpc('tools/call',{name:'skill_read',arguments:{skill:'daily-brief'}},4)

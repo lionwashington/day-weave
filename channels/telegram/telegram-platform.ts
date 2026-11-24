@@ -16,6 +16,7 @@
  * this platform into runChannelDaemon().
  */
 import { Bot } from 'grammy'
+import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
 import { join, dirname } from 'path'
@@ -331,6 +332,7 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
     : `\n (${failed} attachment download(s) failed; remaining files only)`
   const first = messages[0]
   await inboundDispatch(rawTargets, content, {
+    telegram_owner_dm: first.chat?.type==='private'&&String(first.chat.id)===cfg.owner_chat_id&&telegramPlatform.isSelf(first),
     chat_id: first.chat?.id ?? cfg.owner_chat_id,
     sender_name: first.from?.first_name ?? first.from?.username ?? 'owner',
     sender_id: first.from?.id,
@@ -392,6 +394,15 @@ function scheduleMediaGroup(groupKey: string): void {
 }
 
 async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
+  if(u.callback_query){
+    state.offset=u.update_id+1;saveState(state)
+    const q=u.callback_query,match=/^wf:([yn]):([0-9a-f-]{36})$/.exec(q.data??'')
+    const item=match&&forwardReviews.get(match[2])
+    const valid=item&&q.from?.id===OWNER_ID&&q.message?.chat?.type==='private'&&String(q.message.chat.id)===cfg.owner_chat_id&&q.message.message_id===item.mid
+    if(valid)item.finish(match![1]==='y'?'allow':'deny')
+    void bot.api.answerCallbackQuery(q.id,{text:valid?'已记录':'无效或已过期'}).catch(()=>{})
+    return 'ok'
+  }
   const msg = u?.message
   const text: string = msg?.text ?? ''
   const caption: string = msg?.caption ?? ''
@@ -463,7 +474,7 @@ async function pollLoop(): Promise<void> {
       updates = await bot.api.getUpdates({
         offset: state.offset,
         timeout: cfg.poll_timeout,
-        allowed_updates: ['message'],
+        allowed_updates: ['message','callback_query'],
       })
     } catch (e: any) {
       pollErrors++
@@ -488,7 +499,7 @@ async function pollLoop(): Promise<void> {
 async function anchorOffsetIfFresh(): Promise<void> {
   if (existsSync(STATE_PATH)) return  // not a fresh boot — keep persisted offset
   try {
-    const latest = await bot.api.getUpdates({ offset: -1, timeout: 0, allowed_updates: ['message'] })
+    const latest = await bot.api.getUpdates({ offset: -1, timeout: 0, allowed_updates: ['message','callback_query'] })
     if (latest.length > 0) {
       state.offset = latest[latest.length - 1].update_id + 1
       saveState(state)
@@ -504,7 +515,28 @@ async function anchorOffsetIfFresh(): Promise<void> {
 
 // ─────────────────────────── the Platform impl ──────────────────────────────────
 
+type Decision='allow'|'deny'|'expired'
+const forwardReviews=new Map<string,{mid:number,finish:(choice:Decision)=>void}>()
 export const telegramPlatform: Platform = {
+  async reviewForward(mate,target,text,action='forward'){
+    const token=randomUUID()
+    const todo=action==='todo'
+    const prompt=(todo?'['+mate+' · 待办 '+target+'] 是否应用以下字段变更？旧值 → 新值，仅本次有效。':'['+mate+' → '+target+'] 是否转发以下完整原文？仅本次有效。')+'\n\n'+text
+    try{
+      const msg=await bot.api.sendMessage(cfg.owner_chat_id,prompt,{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[
+        {text:todo?'确认更改待办':'确认转发',callback_data:'wf:y:'+token},{text:todo?'不修改':'不转发',callback_data:'wf:n:'+token}
+      ]]}})
+      return await new Promise<Decision>(resolve=>{
+        const finish=(choice:Decision)=>{
+          if(!forwardReviews.delete(token))return
+          clearTimeout(timer);resolve(choice)
+          void bot.api.editMessageReplyMarkup(cfg.owner_chat_id,msg.message_id,{reply_markup:{inline_keyboard:[]}}).catch(()=>{})
+        }
+        const timer=setTimeout(()=>finish('expired'),43000)
+        forwardReviews.set(token,{mid:msg.message_id,finish})
+      })
+    }catch{return 'deny'}
+  },
   name: 'telegram',
   send: (target, text) => sendToTelegram(target, text),
   async startStream(target: string, initialText: string): Promise<unknown> {

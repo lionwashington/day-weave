@@ -165,6 +165,14 @@ run_tmux() {
 }
 
 # Build the shell command for one pane: KA_CHANNEL env + start-pane.sh + args.
+agy_launch_dir() {
+    local base="$KA_CONFIG_DIR/antigravity-launch" own="$KA_CONFIG_DIR/antigravity-launch/$1"
+    if [ -d "$base/.default" ] && { [ ! -e "$own" ] || [ -f "$own/inherit-workshop" ]; }; then
+        printf '%s' "$base/.default"
+    else
+        printf '%s' "$own"
+    fi
+}
 build_channel_cmd() {
     local runtime="$1" pane_name="$2" cwd="$3" channel="$4" raw_args="$5"
     local cmd
@@ -173,7 +181,7 @@ build_channel_cmd() {
     # tmux may predate opt-in. Forward only non-secret launcher/profile paths,
     # never auth environment or provider keys from the controlling terminal.
     if [ "$runtime" = antigravity ];then
-        local launch_cfg="$KA_CONFIG_DIR/antigravity-launch/$channel"
+        local launch_cfg; launch_cfg="$(agy_launch_dir "$channel")"
         printf -v cmd 'KA_AGY_BIN=%q KA_AGY_PROFILE=%q %s' "${KA_AGY_BIN:-$launch_cfg/peer}" "${KA_AGY_PROFILE:-$launch_cfg/profile}" "$cmd"
     fi
     if [ -n "$raw_args" ]; then
@@ -798,7 +806,7 @@ cmd_runtime_control() {
     if [ "$VERB" = switch-runtime ] && [ -n "${TMUX_PANE:-}" ] && [ "$KA_SWITCH_PANE" = "$TMUX_PANE" ]; then
         log_err 'switch from another terminal'; return 2
     fi
-    local launch_cfg="$KA_CONFIG_DIR/antigravity-launch/${ENTRY_CHANNELS[0]}"
+    local launch_cfg; launch_cfg="$(agy_launch_dir "${ENTRY_CHANNELS[0]}")"
     KA_AGY_BIN="${KA_AGY_BIN:-$launch_cfg/peer}" KA_AGY_PROFILE="${KA_AGY_PROFILE:-$launch_cfg/profile}" \
         node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$0" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
 }

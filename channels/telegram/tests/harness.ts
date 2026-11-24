@@ -24,7 +24,7 @@ export interface MockTelegram {
   /** Queue an update to be returned by the next getUpdates poll. */
   push(u: TgUpdate): void
   /** All sendMessage calls the daemon made: {chat_id, text}. */
-  sent(): Array<{ chat_id: string; text: string }>
+  sent(): Array<{ chat_id: string; text: string; reply_markup?:any }>
   /** All sendChatAction calls (typing ACKs). */
   chatActions(): Array<{ chat_id: string; action: string }>
   /** Make getUpdates hang forever (never respond) — mimics a half-dead TCP socket. */
@@ -42,7 +42,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   const app = express()
   app.use(express.json())
   const pending: TgUpdate[] = []
-  const sentMsgs: Array<{ chat_id: string; text: string }> = []
+  const sentMsgs: Array<{ chat_id: string; text: string; reply_markup?:any }> = []
   const actions: Array<{ chat_id: string; action: string }> = []
   let hang = false
   let sendFailures = 0, sendAttempts = 0
@@ -75,7 +75,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
       res.destroy()
       return
     }
-    sentMsgs.push({ chat_id: String(req.body?.chat_id ?? ''), text: String(req.body?.text ?? '') })
+    sentMsgs.push({ chat_id: String(req.body?.chat_id ?? ''), text: String(req.body?.text ?? ''),...(req.body?.reply_markup?{reply_markup:req.body.reply_markup}:{}) })
     res.json({ ok: true, result: { message_id: sentMsgs.length, date: Math.floor(Date.now() / 1000), chat: { id: req.body?.chat_id }, text: req.body?.text } })
   })
   app.post('/bot:token/editMessageText', (req, res) => {
@@ -87,6 +87,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
     actions.push({ chat_id: String(req.body?.chat_id ?? ''), action: String(req.body?.action ?? '') })
     res.json({ ok: true, result: true })
   })
+  app.post(['/bot:token/answerCallbackQuery','/bot:token/editMessageReplyMarkup'],(_req,res)=>res.json({ok:true,result:true}))
   app.post('/bot:token/getFile', (req, res) => {
     res.json({ ok: true, result: { file_id: req.body?.file_id, file_path: 'mock/file.bin' } })
   })
@@ -173,7 +174,7 @@ export async function startDaemon(opts: {
   //    platform plugin via KA_PLATFORM_MODULE (matches start.sh in source tree).
   //  - bundle (KA_TEST_DAEMON_BUNDLE set): node <bundle>.mjs — the deployed
   //    esbuild artifact (platform baked in). Proves the bundle is behavior-equal.
-  const bundle = process.env.KA_TEST_DAEMON_BUNDLE
+  const bundle = process.env.KA_TEST_TELEGRAM_BUNDLE || process.env.KA_TEST_DAEMON_BUNDLE
   let cmd: string[]
   const env: Record<string, string> = {
     ...process.env as Record<string, string>,

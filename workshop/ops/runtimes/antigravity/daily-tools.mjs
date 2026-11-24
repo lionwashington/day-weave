@@ -10,7 +10,7 @@ import {visibleSkills,workflowGuide} from './workflow-guides.mjs'
 import {publicLookup} from './brief-public.mjs'
 const {z}=dep('zod')
 const run=promisify(execFile), word=z.string().min(1).max(512).regex(/^[^-\x00-\x1f][^\x00]*$/)
-const date=z.iso.date(),stamp=z.iso.datetime({offset:true}), ident=z.string().regex(/^[a-zA-Z0-9._:-]{1,200}$/)
+const date=z.iso.date(),stamp=z.iso.datetime({offset:true}), ident=z.string().regex(/^[a-zA-Z0-9._:][a-zA-Z0-9._:-]{0,199}$/)
 const days=z.number().int().min(1).max(366), actions=new Map()
 function add(name,desc,fields,fn,write=false){actions.set(name,{name,desc,schema:z.strictObject(fields),fn,write})}
 const doc=(script,args=[])=>({bin:process.execPath,args:[script,...args]})
@@ -26,7 +26,7 @@ add('skill_read','Read approved KA Skill instructions or one relative references
  const b=await readFile(f);if(b.length>128*1024)throw Error('too_large');return {text:b.toString()}
 })
 add('todo_plan','Read the actual execution board; calendar checked only when explicitly requested.',{date:date.optional(),calendar:z.boolean().optional()},(a,c)=>doc(join(c.ka,'kb/ops/todo-plan.mjs'),['plan',...(a.date?['--date',a.date]:[]),...(a.calendar?['--calendar',join(c.cwd,'data/planning/calendar-snapshot.json')]:[])]))
-add('todo_update','Modify one structured task using an expected board hash; requires local review.',{expected_hash:z.string().regex(/^[0-9a-f]{64}$/),task:z.record(z.string(),z.unknown())},(a,c)=>({...doc(join(c.ka,'kb/ops/todo-plan.mjs'),['update','--expected-hash',a.expected_hash,'--apply']),task:a.task}),true)
+add('todo_update','Modify one existing task after operator review of the change; use the current board hash. If not applied, tell the user and continue with any remaining questions; never repeat a write automatically.',{expected_hash:z.string().regex(/^[0-9a-f]{64}$/),task:z.record(z.string(),z.unknown())},(a,c)=>({...doc(join(c.ka,'kb/ops/todo-plan.mjs'),['update','--expected-hash',a.expected_hash,'--apply']),task:a.task}),true)
 const coros=(a,c)=>doc(join(c.ka,'kb/skills/coros-health/scripts/coros-health.mjs'),[a.action,'--workspace',c.cwd,...(a.days?['--days',String(a.days)]:[]),...(a.from?['--from',a.from]:[]),...(a.to?['--to',a.to]:[])])
 add('coros_read','Read offline activity, splits, or wellness cache. Do not substitute stale data for today.',{action:z.enum(['analyze-latest','compare','wellness-trend','validate']),days:days.optional()},coros)
 add('coros_sync','Incremental official sync; distinguishes partial/offline. No login or repair.',{action:z.enum(['sync','wellness-sync','sync-fit']),from:date.optional(),to:date.optional()},coros,true)
@@ -37,7 +37,7 @@ const kArgs={query:word.optional(),id:ident.optional(),date:date.optional(),payl
 add('kitchen_read','Use the existing deterministic ingredient, inventory, nutrition, and meal planner.',{action:z.enum(['ingredient search','ingredient list','ingredient show','inventory list','equipment list','profile show','recipe list','recipe calculate','recipe compare','plan evaluate','nutrition calculate','day summary','week summary']),...kArgs},kitchen)
 add('kitchen_record','Record only confirmed actual changes using the original skill and its operation/version checks.',{action:z.enum(['ingredient add','ingredient update','inventory add','inventory adjust','equipment set','recipe add','recipe update','meal log','menu save','cook confirm','operation undo']),payload:z.record(z.string(),z.unknown())},kitchen,true)
 const gog=(c,a,args)=>{
- if(!c.gog||!Object.hasOwn(c.accounts,a.account))throw Error('account_unavailable')
+ if(!c.gog||!Object.hasOwn(c.accounts,a.account)||(args[0]==='calendar'&&c.calendarAccounts&&!c.calendarAccounts.includes(a.account)))throw Error('account_unavailable')
  return {bin:c.gog,args:['--no-input','--json','-a',c.accounts[a.account],...args]}
 }
 add('google_accounts','List operator-configured account aliases, not credentials.',{},(_a,c)=>({data:Object.keys(c.accounts)}))
@@ -65,7 +65,7 @@ export async function invokeDaily(name,args,c){
  // A configured gog wrapper may load its keyring for its own process only.
  const health=name==='coros_sync'||name==='coros_wellness_refresh'
  const capabilityEnv=health?{COROS_MCP_CACHE_ROOT:join(c.ka,'config/coros-mcp'),...(name==='coros_sync'?{COROS_SECRETS_FILE:join(c.ka,'config/secrets.yaml')}:{})}:
-   job.bin===c.gog&&c.gogConfig?{XDG_CONFIG_HOME:c.gogConfig}:{}
+   job.bin===c.gog?{...(c.gogConfig?{XDG_CONFIG_HOME:c.gogConfig}:{}),...(c.gogData?{XDG_DATA_HOME:c.gogData}:{})}:{}
  let temp
  try{
   if(job.task){temp=await mkdtemp(join(tmpdir(),'workshop-task-'));const file=join(temp,'task.json');await writeFile(file,JSON.stringify(job.task),{mode:0o600});job.args.push('--task',file)}

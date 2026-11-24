@@ -1,12 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,mkdir,writeFile,rm,chmod} from 'node:fs/promises'
+import {mkdtemp,mkdir,writeFile,readFile,rm,chmod} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {briefMode,briefGuide,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
 import {refresh} from '../workshop/ops/runtimes/antigravity/brief-refresh.mjs'
 import {publicLookup} from '../workshop/ops/runtimes/antigravity/brief-public.mjs'
 const labels=['行动','日程','邮件','天气','行情','新闻','健康']
+test('published skill example uses the seven report sections in delivery order',async()=>{
+ const doc=await readFile(new URL('../kb/skills/daily-brief.md',import.meta.url),'utf8')
+ const template=doc.split('## Output Format')[1].split('```')[1]
+ assert.deepEqual([...template.matchAll(/^([^：\n]+)：/gm)].map(m=>m[1]),labels)
+ assert.equal(isBriefBody(template),true)
+})
 test('receipts/empty headings are not a report; explicitly degraded sections are valid',()=>{
  assert.equal(isBriefBody('有一步未执行：工具操作'),false)
  assert.equal(isBriefBody(labels.join('\n')),false)

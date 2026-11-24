@@ -12,6 +12,7 @@ function approvalNotice(note:any):string {
     calendar_change:'更改日历',todo_change:'更改待办',kitchen_change:'记录厨房数据',health_sync:'同步运动数据',channel_send:'发送通道消息'}
   if(!note||typeof note.operation!=='string'||!Object.hasOwn(actions,note.operation))return ''
   const why=note.outcome==='timeout'?'本地控制台未在时限内确认':note.outcome==='denied'?'本地控制台已拒绝':
+    note.outcome==='remote_timeout'?'Telegram 确认已过期':note.outcome==='remote_denied'?'Telegram 未授权转发':
     note.outcome==='overlap'?'已有另一项本地审批在等待，此项未获授权':null
   return why?'有一步未执行：'+actions[note.operation]+'（'+why+'）。':''
 }
@@ -41,7 +42,9 @@ export class AntigravityTarget {
   readonly name:string;readonly socket:string;readonly generation:string
   readonly registration:{threadId:string,cwd:string,model:string};readonly attachments:string
   readonly onEvent:(event:CodexChannelEvent,source:RuntimeTargetMessage)=>Promise<void>
-  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent']){
+  readonly reviewForward?:import('./platform.ts').Platform['reviewForward']
+  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent'],reviewForward?:import('./platform.ts').Platform['reviewForward']){
+    this.reviewForward=reviewForward
     this.name=name;this.socket=socket;this.generation=generation;this.registration=registration;this.attachments=attachments;this.onEvent=onEvent
   }
   static async discover(name:string,socket:string,generation:string){const s=await inspect(socket,generation);if(s.name!==name)throw Error('wrong mate');return s}
@@ -74,11 +77,17 @@ export class AntigravityTarget {
       try{
         if(!this.isAlive())throw Error('host offline')
         this.activeSource=source
-        const res=await callHost(this.socket,'/turn',this.generation,{content:source.content,images:await this.inputs(source)})
+        const ownerReview=!!this.reviewForward&&source.meta.telegram_owner_dm==='true'
+        const res=await callHost(this.socket,'/turn',this.generation,{content:source.content,images:await this.inputs(source),ownerReview,todoReview:ownerReview,verifiedOwner:source.meta.telegram_owner_dm==='true'||source.meta.lark_verified_owner==='true'})
         let started=false,done=false
         for await(const line of createInterface({input:res})){
           const v=JSON.parse(line)
           if(v.kind==='start'&&!started){started=true;await this.onEvent({type:'turn-started',threadId,turnId},source)}
+          else if(started&&!done&&ownerReview&&['review-send','review-todo'].includes(v.kind)&&typeof v.id==='string'&&/^[a-f0-9-]{36}$/.test(v.id)&&typeof v.target==='string'&&(v.kind==='review-todo'?/^[a-z0-9][a-z0-9_-]{0,63}$/.test(v.target):/^[a-z][a-z0-9_-]{0,63}$/.test(v.target)&&v.target!=='all')&&typeof v.text==='string'&&v.text.length<=3000){
+            let choice:'allow'|'deny'|'expired'='deny'
+            try{choice=await this.reviewForward!(this.name,v.target,v.text,v.kind==='review-todo'?'todo':'forward')}catch{/* no grant */}
+            try{(await callHost(this.socket,'/decision',this.generation,{id:v.id,allow:choice==='allow',expired:choice==='expired'})).resume()}catch{/* never replay an uncertain decision */}
+          }
           else if(started&&!done&&v.kind==='delta'&&typeof v.text==='string')await this.onEvent({type:'text-delta',turnId,threadId,delta:v.text},source)
           else if(started&&!done&&(v.kind==='final'||v.kind==='error')){
             approval=approvalNotice(v.approval)||(v.kind==='error'&&typeof v.notice==='string'&&v.notice.length<=3000?v.notice:'')

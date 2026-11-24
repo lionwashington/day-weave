@@ -19,10 +19,11 @@ const id=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),abs=z.string().refine(isAbsol
 const rpcUrl=z.string().refine(v=>{try{const u=new URL(v);return u.protocol==='http:'&&['127.0.0.1','[::1]'].includes(u.hostname)&&!u.username&&!u.password&&!u.hash&&!Array.from(u.searchParams.keys()).some(k=>!['name','mode'].includes(k))}catch{return false}})
 const acl={read:names.default([]),confirm:names.default([])}
 const Source=z.discriminatedUnion('type',[z.strictObject({type:z.literal('http'),url:rpcUrl,...acl}),z.strictObject({type:z.literal('stdio'),command:abs,args:z.array(z.string()).max(32),...acl})])
-const Schema=z.strictObject({version:z.literal(1),skills:names.default([]),daily:names.default([]),unattended:names.default([]),sources:z.array(Source).max(32).default([]),gog:abs.optional(),gogConfig:abs.optional(),pdfPython:abs.optional(),documents:names.default([]),accounts:z.record(id,z.string().min(1).max(254)).default({}),serviceHome:abs.optional()})
+const Schema=z.strictObject({version:z.literal(1),permissions:z.enum(['codex','review']).default('codex'),skills:names.default([]),daily:names.default([]),unattended:names.default([]),sources:z.array(Source).max(32).default([]),gog:abs.optional(),gogConfig:abs.optional(),gogData:abs.optional(),calendarAccounts:names.optional(),pdfPython:abs.optional(),documents:names.default([]),accounts:z.record(id,z.string().min(1).max(254)).default({}),serviceHome:abs.optional()})
 const fail=()=>{throw Error('invalid_tool_policy')}
 export function parsePolicy(raw){
  const p=Schema.parse(raw),all=new Set()
+ if(p.calendarAccounts?.some(a=>!Object.hasOwn(p.accounts,a)))fail()
  for(const n of [...p.daily,...p.sources.flatMap(s=>[...s.read,...s.confirm])]){
   if(all.has(n))fail();all.add(n)
  }
@@ -41,9 +42,18 @@ export async function loadPolicy(config,mate,cwd){
  let d;try{d=await lstat(dir)}catch(e){if(e.code==='ENOENT')return null;throw e}
  if(!d.isDirectory()||d.uid!==process.getuid()||(d.mode&0o077)||await realpath(dir)!==resolve(dir))fail()
  const rel=relative(await realpath(cwd),dir);if(rel===''||(!rel.startsWith('..'+ '/')&&rel!=='..'&&!isAbsolute(rel)))fail()
- let h;try{h=await open(f,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)}catch(e){if(e.code==='ENOENT')return null;throw e}
+ let h,inherited=false
+ for(const path of [f,join(dir,'.default.json')]){
+  try{h=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);inherited=path!==f;break}
+  catch(e){if(e.code!=='ENOENT')throw e}
+ }
+ if(!h)return null
  try{const s=await h.stat();if(!s.isFile()||s.uid!==process.getuid()||(s.mode&0o077)||s.size>65536)fail()
-   const p=parsePolicy(JSON.parse(await h.readFile('utf8')))
+   const raw=JSON.parse(await h.readFile('utf8'))
+   if(inherited)for(const source of raw.sources||[])if(source.type==='http'){
+     const u=new URL(source.url);if(u.searchParams.get('name')==='{mate}'){u.searchParams.set('name',mate);source.url=u.href}
+   }
+   const p=parsePolicy(raw)
    for(const source of p.sources)if([...source.read,...source.confirm].some(n=>['reply','list_channels','send_to_channel'].includes(n))){
      if(source.type!=='http')fail();const q=new URL(source.url).searchParams;if(q.get('mode')!=='tools'||q.get('name')!==mate)fail()
    }
@@ -52,6 +62,7 @@ export async function loadPolicy(config,mate,cwd){
 }
 const asText=text=>({content:[{type:'text',text}]})
 const error=code=>({...asText(code),isError:true})
+const deniedCodes=new Map([['invalid','invalid_or_unreviewable_change'],['stale','board_changed'],['overlap','another_review_pending'],['disconnected','confirmation_unavailable']])
 export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,isActive=()=>true,isBriefActive=()=>false,onResult=()=>{}}){
  if(!policy)return {servers:[],close:async()=>{}}
  const p=parsePolicy(policy),privateHome=p.serviceHome?null:await mkdtemp(join(tmpdir(),'workshop-tools-'))
@@ -62,22 +73,38 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
  const ctx={...p,cwd,ka,serviceHome,hasTool:n=>defs.has(n)}
  const briefLookup=p.skills.includes('daily-brief')&&p.daily.includes('skill_read')
  for(const name of new Set([...p.daily,...(briefLookup?['brief_public_lookup']:[])])){
-  if(accountTool(name)&&(!p.gog||!Object.keys(p.accounts).length))continue
+  if(accountTool(name)&&(!p.gog||!Object.keys(p.accounts).length||name.startsWith('calendar_')&&p.calendarAccounts?.length===0))continue
   const d=catalog.get(name);defs.set(name,{description:d.desc,inputSchema:z.toJSONSchema(d.schema,{target:'draft-7'}),write:d.write,run:async a=>asText(await invokeDaily(name,a,ctx))})}
  // Connect lazily, and close only this mate's clients. Do not publish upstream
  // descriptions (KB includes topic names) or unapproved schemas to the model.
  for(const s of p.sources){
   let cached
-  const connect=()=>cached??=(async()=>{
+   const forget=c=>{if(!clients.delete(c))return;cached=null}
+   const stale=e=>s.type==='http'&&e?.code===404&&/Session not found; please reinitialize/i.test(e.message)
+   const connect=()=>cached??=(async()=>{
    const c=new Client({name:'workshop-mate',version:'1'})
    const t=s.type==='http'?new StreamableHTTPClientTransport(new URL(s.url),{requestInit:{redirect:'error'}}):new StdioClientTransport({command:s.command,args:s.args,cwd,env:{HOME:ctx.serviceHome,PATH:'/usr/local/bin:/usr/bin:/bin'},stderr:'ignore'})
    try{await c.connect(t,{timeout:4000});let cursor, pages=0;const m=new Map()
     do{const r=await c.listTools({cursor},{timeout:4000});for(const tool of r.tools)if(s.read.includes(tool.name)||s.confirm.includes(tool.name))m.set(tool.name,tool);cursor=r.nextCursor}while(cursor&&++pages<16)
-    clients.add(c);c.onclose=()=>{clients.delete(c);cached=null;for(const key of m.keys())defs.delete(key)};return {c,m}
+    clients.add(c);c.onclose=()=>forget(c);return {c,m}
    }catch(e){await c.close().catch(()=>{});throw e}
   })().catch(e=>{cached=null;throw e})
   links.push(async()=>{const {c,m}=await connect();for(const [name,tool] of m){
-   defs.set(name,{description:'Approved upstream tool: '+name,inputSchema:tool.inputSchema,write:s.confirm.includes(name),run:a=>c.callTool({name,arguments:a},undefined,{timeout:30000})})
+   const write=s.confirm.includes(name)
+   defs.set(name,{description:'Approved upstream tool: '+name,inputSchema:tool.inputSchema,write,run:async(a,turn)=>{
+     let link=await connect()
+     const reset=async()=>{forget(link.c);await link.c.close().catch(()=>{});link=await connect()}
+     const call=()=>{
+       if(!link.m.has(name)||isActive()!==turn)throw Error('stale_capability')
+       return link.c.callTool({name,arguments:a},undefined,{timeout:30000})
+     }
+     // A restarted daemon may have forgotten just this MCP session. Probe
+     // before side effects; an already-submitted write is NEVER replayed.
+     if(write&&s.type==='http'){
+       try{await link.c.listTools({},{timeout:4000})}catch(e){if(!stale(e))throw e;await reset()}
+     }
+     try{return await call()}catch(e){if(!stale(e))throw e;await reset();if(write)throw e;return call()}
+   }})
   }})
  }
  async function discover(){await Promise.all(links.map((f,i)=>f().then(()=>failed.delete(i),()=>failed.add(i))))}
@@ -94,13 +121,22 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
     const turn=isActive();if(!turn)return error('no_active_turn')
     const n=r.params.name,a=r.params.arguments||{};let d=defs.get(n)
     if(n==='brief_public_lookup'&&(!briefLookup||!isBriefActive()))return error('daily_brief_only')
-    if(!d){await discover();d=defs.get(n)}if(!d)return error('tool_unavailable')
+    if(!d){await discover();d=defs.get(n)}if(!d){if(isActive()===turn)onResult(n,false,false);return error('tool_unavailable')}
     try{
-     if(d.write&&(!await confirm(n,a)||isActive()!==turn))return error('operator_confirmation_required')
+     if(d.write){
+      const decision=await confirm(n,a)
+      if(decision!==true){
+       if(decision==='unchanged')return asText('unchanged: no write necessary; do not retry')
+       return error((deniedCodes.get(decision)||'operator_confirmation_required')+': not executed; do not retry the same write')
+      }
+     }
      if(isActive()!==turn)return error('no_active_turn')
-     const result=await d.run(a);if(JSON.stringify(result).length>1024*1024)return error('result_too_large')
-     onResult(n,!result.isError);return result.isError?error('upstream_reported_failure'):result
-    }catch{onResult(n,false);return error('tool_failed_or_invalid_arguments')}
+     const result=await d.run(a,turn)
+     const oversized=JSON.stringify(result).length>1024*1024
+     if(isActive()===turn)onResult(n,!result.isError&&(d.write||!oversized),d.write)
+     if(oversized)return error('result_too_large')
+     return result.isError?error('upstream_reported_failure'):result
+    }catch{if(isActive()===turn)onResult(n,false,d.write);return error('tool_failed_or_invalid_arguments')}
    })
    transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
    res.once('close',()=>{void server.close().catch(()=>{})})
@@ -110,6 +146,10 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
  await new Promise((ok,no)=>{http.once('error',no);http.listen(0,'127.0.0.1',ok)})
  const prefix='mcp_'+serverName+'_'
  const allowed=name=>typeof name==='string'&&name.startsWith(prefix)&&defs.has(name.slice(prefix.length))&&(name===prefix+'brief_public_lookup'?briefLookup&&isBriefActive():p.unattended.includes(name.slice(prefix.length)))
- return {autoRead:t=>t?.kind==='other'&&typeof t.toolCallId==='string'&&t.toolCallId.startsWith('call_')&&allowed(t.name),
+ const isMcp=t=>t?.kind==='other'&&typeof t.toolCallId==='string'&&t.toolCallId.startsWith('call_')
+ return {autoRead:t=>isMcp(t)&&allowed(t.name),
+   // Approves only entering our own gateway, NOT sending. The gateway
+   // independently gates the actual validated arguments at execution time.
+   gatedWrite:t=>isMcp(t)&&typeof t.name==='string'&&t.name.startsWith(prefix)&&defs.get(t.name.slice(prefix.length))?.write===true,
    servers:[{name:serverName,type:'http',url:'http://127.0.0.1:'+http.address().port+'/mcp',headers:[{name:'Authorization',value:'Bearer '+token}]}],close:async()=>{http.closeAllConnections();await new Promise(ok=>http.close(ok));await Promise.allSettled([...clients].map(c=>c.close()));if(privateHome)await rm(privateHome,{recursive:true,force:true})}}
 }

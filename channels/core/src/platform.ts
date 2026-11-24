@@ -51,6 +51,8 @@ export interface Platform {
   // ── outbound ──────────────────────────────────────────────────────────────--
   /** Deliver `text` to a platform target. null on success, else an error string. */
   send(target: string, text: string): Promise<string | null>
+  /** Trusted DM ingress only. Returns one explicit decision for the complete, immutable preview. */
+  reviewForward?(mate:string,target:string,text:string,action?:'forward'|'todo'):Promise<'allow'|'deny'|'expired'>
   /** Optional editable-message streaming. Platforms without it receive only the final text. */
   startStream?(target: string, initialText: string): Promise<unknown>
   updateStream?(handle: unknown, text: string): Promise<string | null>

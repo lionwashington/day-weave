@@ -4,7 +4,7 @@ Contract every runtime adapter (`workshop/ops/runtimes/<name>/`) must implement 
 that the `ka` CLI can target it without any runtime-specific code in the top-level
 commands.
 
-> **Status**: implemented for **cc** and **codex**. The CC-specific logic lives behind sourced
+> **Status**: implemented for **cc**, **codex**, and **antigravity**. The CC-specific logic lives behind sourced
 > adapter files in `workshop/ops/runtimes/cc/` (`launch.sh`, `ready-signals.sh`,
 > `send-prompt.sh`, `post-launch.sh`) plus `cc/bin/start-pane.sh`;
 > `workshop/ops/runtimes/dispatch.sh` loads them. Codex uses a Workshop-owned App
@@ -12,8 +12,30 @@ commands.
 > mate cwd, and connects both its TUI and Channel to that canonical thread;
 > `args: [resume, <thread-id>]` is the validated override. If no matching session
 > exists, the TUI creates a fresh canonical thread and Workshop adopts it instead
-> of creating a separate Channel-only thread. `gemini` remains reserved. This doc is the contract
-> the cc adapter satisfies and any new runtime must implement.
+> of creating a separate Channel-only thread. [Antigravity](workshop-antigravity.md)
+> runs the official `agy acp` CLI. `gemini` is a reserved **runtime name**, not
+> an alias for Antigravity or a requirement to use a Gemini API key.
+
+## Where ACP fits
+
+Follow a message to a mate: Channel routes it by mate identity; the runtime
+adapter delivers it to that mate's native session. Only the second step is
+runtime-specific. For Antigravity the host speaks the
+[Agent Client Protocol](https://agentclientprotocol.com/get-started/introduction)
+over stdio; for Codex the TUI and Channel share the native App Server thread.
+MCP is a different interface: the running agent uses it for tools such as
+`kb_search` and `send_to_channel`. The latter delegates delivery back to Channel;
+it does not establish an ACP connection between mates. Switching runtimes
+preserves the workdir, not a portable chat transcript or a billing identity.
+
+[AgentConnect](https://github.com/agentconnect-md/agentconnect) is another host
+of ACP agents, not a protocol dependency for Workshop. Its
+[capability probe interface](https://github.com/agentconnect-md/agentconnect/blob/2ab1bcca9a8b17876ee21c3519db9510d376be35/packages/daemon/src/acp/probe-client.ts)
+is a useful reference for future adapters. Distinguish a feature advertised
+at handshake, one verified by a real operation, and one that is unknown.
+For example, its [Antigravity 1.5.14 compatibility note](https://github.com/agentconnect-md/agentconnect/blob/2ab1bcca9a8b17876ee21c3519db9510d376be35/packages/daemon/src/runtime-defs/antigravity-runtime.ts)
+records HTTP MCP support despite a missing declaration. A missing flag alone
+should not mark KB offline; neither should a live ACP process mark KB healthy.
 
 ## Naming convention
 
@@ -29,8 +51,8 @@ workshop/ops/runtimes/
 │   ├── launch.sh · ready-signals.sh · send-prompt.sh · post-launch.sh
 │   ├── bin/start-pane.sh
 │   └── (doc: docs/components/workshop-runtime-cc.md)
-├── codex/                          (interactive TUI adapter)
-└── gemini/  (reserved, not implemented)
+├── codex/                           (TUI and native App Server)
+└── antigravity/                     (pane host and official ACP CLI)
 ```
 
 ## Required functions

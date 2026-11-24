@@ -407,6 +407,12 @@ Three big categories: **the Agent itself** / **KA products (design)** / **per-ma
 | `<your-workspace>/SOUL.md` / `USER.md` / `IDENTITY.md` | PA identity |
 | `<your-workspace>/memory/INDEX.md` / `topics/*.md` / `conversations/*.md` | the KB body |
 
+The **private workspace** can version work products, personal data and reviewed,
+redacted settings; it is not a credential vault. Do not mirror live configuration
+trees, pairing/session stores, device keys or provider login profiles into it.
+Use protected local credential storage, or a separately encrypted recovery
+backup. An ignore rule does not remove credentials already tracked in Git.
+
 ### 7.2 KA products (the knowledge-assistant repo, design side, distributable)
 
 | Path | Content |
@@ -433,6 +439,10 @@ Three big categories: **the Agent itself** / **KA products (design)** / **per-ma
 > Credentials go in `$KA_HOME/config/secrets.yaml` (KA's native capability) — including the channel daemon's own token
 > (`channels.<kind>.token`, which the daemon reads directly; there is no per-daemon `.env` or `config.json` any more).
 > CC processes never touch the token.
+
+Provider-native subscription profiles are separate from KA tool credentials.
+Keep them outside both the design repository and the mate's work directory;
+see [Workshop runtime setup](components/workshop-antigravity.md#startup-preferences).
 
 ---
 

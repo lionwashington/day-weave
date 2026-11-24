@@ -534,6 +534,7 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
         chat_id: chatId,
         sender_name: firstItem.sender,
         sender_id: cfg.self_open_id,
+        lark_verified_owner: true,
         message_id: batch.map(item => item.mid).join(','),
         ts: Math.floor(firstItem.ts / 1000),
         batch_id: `lark:${chatId}:${batch[0].mid}:${batch[batch.length - 1].mid}`,
@@ -577,6 +578,7 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
       chat_id: chatId,            // the Lark group → reply routes back here
       sender_name: q.sender,
       sender_id: cfg.self_open_id,
+      lark_verified_owner: true,
       message_id: q.mid,
       ts: Math.floor(q.ts / 1000),
       ...(attachment_path ? {
