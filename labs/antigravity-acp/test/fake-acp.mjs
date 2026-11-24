@@ -59,6 +59,17 @@ async function handle(msg){
       }while(Date.now()<until)
       delta(id,'long turn finished');result(msg.id,{stopReason:'end_turn'});return
     }
+    if(text==='buffered'){
+      await new Promise(r=>setTimeout(r,420))
+      delta(id,'checkpoint ready');result(msg.id,{stopReason:'end_turn'});return
+    }
+    if(text==='unrelated-pulses'){
+      for(let i=0;i<10;i++){
+        delta('not-the-active-session','unrelated')
+        await new Promise(r=>setTimeout(r,75))
+      }
+      delta(id,'too late');result(msg.id,{stopReason:'end_turn'});return
+    }
     if(text==='silent'||text==='ignore-cancel'){delta(id,'acknowledged');return}
     if(text==='crash-once'){delta(id,'started once');process.exit(23)}
     if(text==='protocol-glitch'){send({id:msg.id,error:{code:-32603,message:'PRIVATE_PROVIDER_ERROR'}});return}

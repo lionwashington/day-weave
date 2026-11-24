@@ -69,8 +69,11 @@ one ordered execution slot. While it is busy:
   restore it. Non-interactive output starts private; no transcript file is added.
   The existing explicit local permission review still works.
 
-Working turns renew a five-minute inactivity watchdog on native tool, text or
-thinking activity. There is a separate two-hour ceiling. Channel heartbeats
+Five minutes without a native progress event is **advisory**: the console warns,
+and host status exposes `quiet` and `native_idle_s`. A live peer may buffer a
+large tool call without reporting intermediate tokens. Only 30 continuous
+minutes of native inactivity terminate the turn; native tool, plan, text or
+thinking updates reset that clock. There is a separate two-hour ceiling. Channel heartbeats
 keep the transport open but do **not** reset that watchdog. On child failure
 the owning host keeps its lock, generation and pane and reconnects with backoff
 to the same native session and confirmed model. No turn is automatically

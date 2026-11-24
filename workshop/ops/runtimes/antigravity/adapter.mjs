@@ -18,7 +18,10 @@ const {ClientSideConnection,ndJsonStream,PROTOCOL_VERSION}=await import(pathToFi
 
 const fail = code => Object.assign(new Error(code), { code })
 const within = (root, path) => { const r = relative(root, path); return !r || (!r.startsWith('../') && r !== '..' && !isAbsolute(r)) }
-export async function connect({ binary, args, permissions='review', cwd, home, deadline = 30000, idleMs=300000, maxTurnMs=7200000, cancelGraceMs=5000, approveOnce, mcpServers = [], onToolEvent }) {
+// ACP can stay completely silent while the provider buffers a large tool call.
+// Report silence early; do not mistake the advisory threshold for a dead peer.
+export const turnTiming=Object.freeze({warnMs:5*60_000,idleMs:30*60_000,maxTurnMs:2*60*60_000})
+export async function connect({ binary, args, permissions='review', cwd, home, deadline = 30000, idleMs=turnTiming.idleMs, warnMs=turnTiming.warnMs, maxTurnMs=turnTiming.maxTurnMs, cancelGraceMs=5000, approveOnce, mcpServers = [], onToolEvent, onQuiet }) {
   if (![binary, cwd, home].every(isAbsolute)) throw fail('absolute_paths_required')
   cwd = await realpath(cwd); home = await realpath(home)
   if (within(cwd, home) || within(home, cwd)) throw fail('workspace_profile_overlap')
@@ -33,7 +36,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       XDG_CONFIG_HOME:join(owner,'.config'),XDG_STATE_HOME:join(owner,'.local/state') } })
   let sessionId, active, options = [], stopped = false, approvalEpoch = 0
   const exited = new Promise(resolve => { proc.once('error', resolve); proc.once('close', resolve) })
-  let progress, cancelTimer
+  let progress, cancelTimer, lastActivity=0, quiet=false
   const terminate = () => {
     if(stopped)return
     stopped=true;proc.stdin.destroy()
@@ -68,7 +71,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
   }), ndJsonStream(Writable.toWeb(proc.stdin), Readable.toWeb(proc.stdout)))
   async function rpc(fn, ms = deadline, turn=false) {
     if (stopped) throw fail('runtime_stopped')
-    let timer, idle, onExit
+    let timer, idle, warning, onExit
     if (proc.exitCode!==null || proc.signalCode!==null) throw fail('runtime_exited')
     try { return await Promise.race([fn(), new Promise((_, reject)=>{
       onExit=()=>reject(fail('runtime_exited')); proc.once('error',onExit); proc.once('close',onExit)
@@ -76,13 +79,20 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       new Promise((_, reject) => {
         const expire=why=>{reject(fail(why));terminate()}
         timer=setTimeout(()=>expire(turn?'turn_limit':'deadline_exceeded'),ms)
-        if(turn){progress=()=>{clearTimeout(idle);idle=setTimeout(()=>expire('turn_stalled'),idleMs)};progress()}
+        if(turn){
+          progress=()=>{
+            lastActivity=Date.now();quiet=false
+            clearTimeout(idle);clearTimeout(warning)
+            if(warnMs>0 && warnMs<idleMs)warning=setTimeout(()=>{quiet=true;onQuiet?.()},warnMs)
+            idle=setTimeout(()=>expire('turn_stalled'),idleMs)
+          };progress()
+        }
       })]) }
     catch (e) {
       if (e?.code === -32000) throw fail('authentication_required')
       if (['deadline_exceeded','runtime_exited','turn_limit','turn_stalled'].includes(e?.code)) throw e
       throw fail('acp_request_failed') // raw provider message can include private data
-    } finally { clearTimeout(timer);clearTimeout(idle);if(turn)progress=undefined; if(onExit){proc.off('close',onExit);proc.off('error',onExit)} }
+    } finally { clearTimeout(timer);clearTimeout(idle);clearTimeout(warning);if(turn){progress=undefined;lastActivity=0;quiet=false} if(onExit){proc.off('close',onExit);proc.off('error',onExit)} }
   }
   try {
     const init = await rpc(() => conn.initialize({protocolVersion: PROTOCOL_VERSION,
@@ -94,6 +104,7 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       image:!!init.agentCapabilities?.promptCapabilities?.image, personalOAuth:true}
     let selectedOption
     return { features, cwd, isAlive:()=>!stopped && proc.exitCode===null && proc.signalCode===null,
+      progressStatus:()=>({quiet,native_idle_s:lastActivity?Math.floor((Date.now()-lastActivity)/1000):null}),
       advertisedGemini() {
         const {choices,current}=geminiSelection(options);return {choices,current}
       },
