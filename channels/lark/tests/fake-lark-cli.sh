@@ -51,7 +51,11 @@ fi
 
 if [ "$sub" = "download" ]; then
   name="${output:-att.bin}"
-  printf 'fake attachment bytes' > "$name" 2>/dev/null || true
+  if [ -f "${LARK_MOCK_DIR}/resource.bin" ]; then
+    cp "${LARK_MOCK_DIR}/resource.bin" "$name" || exit 1
+  else
+    printf 'fake attachment bytes' > "$name" 2>/dev/null || true
+  fi
   printf '{"ok":true,"data":{"saved_path":"%s/%s"}}' "$PWD" "$name"
   exit 0
 fi

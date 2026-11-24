@@ -85,9 +85,18 @@ See the confirmation section for the limited owner-DM forward exception.
 Telegram documents and Lark files with a PDF signature are read locally with
 Poppler's `pdftotext` (Ubuntu: `poppler-utils`, macOS: `poppler`; Linux also uses
 `prlimit` from util-linux). Page-numbered text and the original caption are
-sent together. Mixed PDFs and images retain their order. The channel accepts
+sent together. UTF-8 text (including Markdown, CSV/TSV, JSON, code and logs)
+and BOM-marked UTF-16 text are passed as text, never executed. Python 3
+standard library reads DOCX body text, PPTX slide text in presentation order,
+and XLSX sheet names and addressed cell values. Formula values are cached,
+never recalculated; no cached value is labelled explicitly. ZIP support is
+a directory listing only: members are not unpacked. Links and macros are not
+run. Office formatting, images, charts, audio/video transcription and legacy
+binary Office formats are not interpreted. Treat attachments as untrusted
+source material. Full-view owner consoles may display the supplied excerpts.
+Mixed documents and images retain their order. The channel accepts
 10 files / 10 MiB total, at most 48 PDF pages per document and 60,000 text
-characters per turn; partial coverage is labelled. This is text extraction,
+characters shared by all documents per turn; partial coverage is labelled. This is text extraction,
 not layout analysis or OCR. Image-only, protected, corrupt or unsupported
 files produce a specific error before the model is called. The workspace
 `document_text` tool is separate; no workspace copy or credential is needed.

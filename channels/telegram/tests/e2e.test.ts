@@ -221,6 +221,19 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
     assert.equal(album[0].meta.attachment_path, album[0].meta.attachment_1_path)
   })
 
+  test('uncaptioned document album is one ordered request, not labelled as images', async () => {
+    const group='documents-no-caption'
+    for(const file_name of ['notes.md','table.xlsx']){
+      const id=++updateId
+      mock.push({update_id:id,message:{message_id:id,media_group_id:group,from:{id:Number(OWNER)},chat:{id:Number(OWNER)},date:1,
+        document:{file_id:'doc'+id,file_unique_id:'f'+id,file_name}}})
+    }
+    assert.ok(await waitFor(()=>main.received.some(r=>r.meta.media_group_id===group),6000))
+    const records=main.received.filter(r=>r.meta.media_group_id===group)
+    assert.equal(records.length,1);assert.equal(records[0].content,'[attachments: 2]')
+    assert.match(records[0].meta.attachment_1_path,/notes\.md$/);assert.match(records[0].meta.attachment_2_path,/table\.xlsx$/)
+  })
+
   test('Telegram media group can span two getUpdates polls', async () => {
     main.received.length = 0
     const group = 'album-cross-poll'

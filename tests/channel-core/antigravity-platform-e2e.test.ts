@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 import * as lk from '../../channels/lark/tests/harness.ts'
 import {syntheticPdf} from './pdf-fixture.ts'
+import {word} from './office-fixture.ts'
 
 for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as const)test(variant+' ingress → real ACP host → one platform final, stale unregistration ignored',async()=>{
   const normal=variant.endsWith('-parity'),kind=variant.startsWith('telegram')?'telegram':'lark'
@@ -86,15 +87,23 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     let consoleOutput='';child.stdout!.on('data',(b:Buffer)=>{consoleOutput+=b.toString()})
     let seq=42
     if(kind==='telegram'){
-      const doc=async(bytes:Buffer,expected:string)=>{
+      const doc=async(bytes:Buffer,expected:string,name='paper.pdf')=>{
         const mid=seq++,prev=vendor.sent().length;vendor.setDownloadBytes(bytes)
-        vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},caption:'to fixture: SCENARIO:pdf',document:{file_id:'fixturePDF',file_unique_id:'fixture',file_name:'paper.pdf'}}})
-        assert.ok(await tg.waitFor(()=>vendor.sent().slice(prev).some((m:any)=>m.text.includes(expected)),9000),'PDF ingress: '+expected)
+        vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},caption:'to fixture: Read this',document:{file_id:'fixtureDoc',file_unique_id:'fixture',file_name:name}}})
+        assert.ok(await tg.waitFor(()=>vendor.sent().slice(prev).some((m:any)=>m.text.includes(expected)),9000),'attachment ingress: '+expected)
         assert.equal(vendor.sent().slice(prev).filter((m:any)=>m.text.includes(expected)).length,1)
       }
       await doc(syntheticPdf(['REMOTE_TEXT_MARKER']),'PDF_CONTENT_OK')
       await doc(syntheticPdf(['']),'没有可提取的文字')
       await doc(Buffer.from('not a PDF'),'附件格式不支持')
+      await doc(word(),'ATTACHMENT_OK_docx','report.docx')
+      await doc(Buffer.from('OFFICE_FIXTURE'),'ATTACHMENT_OK_text','notes.md')
+    }else{
+      const prev=vendor.sent().length
+      writeFileSync(join(daemon.mockDir,'resource.bin'),word())
+      daemon.pushMessages('oc_test',[{...lk.ownerMsg({mid:'om_office',text:'[File: file_v3_xyz example.docx]',createTime:'2030-01-01 00:03'}),msg_type:'file'}])
+      const matches=()=>vendor.sent().slice(prev).filter((m:any)=>m.text.includes('ATTACHMENT_OK_docx'))
+      assert.ok(await tg.waitFor(()=>matches().length>0,10000),'Lark file ingress with extensionless saved path');assert.equal(matches().length,1)
     }
     async function check(scenario:string,expected:string,decision?:'allow'|'deny'){
       const mid=seq++,text='to fixture: SCENARIO:'+scenario,prev=vendor.sent().length,offset=consoleOutput.length

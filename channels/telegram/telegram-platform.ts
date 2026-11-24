@@ -326,7 +326,9 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
   }))
   const attachments = downloaded.filter((item): item is NonNullable<typeof item> => item !== null)
   const failed = refs.length - attachments.length
-  if (!content && refs.length) content = refs.length > 1 ? `[images: ${refs.length}]` : attachmentPlaceholder(refs[0].attachment.kind, refs[0].attachment.fileName)
+  if (!content && refs.length) content = refs.length > 1
+    ? `[${refs.every(r=>r.attachment.kind==='photo')?'images':'attachments'}: ${refs.length}]`
+    : attachmentPlaceholder(refs[0].attachment.kind, refs[0].attachment.fileName)
   if (failed) content += refs.length === 1
     ? '\n (attachment download failed; text only)'
     : `\n (${failed} attachment download(s) failed; remaining files only)`

@@ -6,6 +6,7 @@ import {join} from 'node:path'
 import {AntigravityTarget} from '../../channels/core/src/antigravity-target.ts'
 import {pdfExcerpt} from '../../channels/core/src/attachment-pdf.ts'
 import {syntheticPdf} from './pdf-fixture.ts'
+import {book} from './office-fixture.ts'
 test('ordered, bounded image inputs: do not forward image filenames, unsupported media or symlink escapes',async()=>{
   const root=mkdtempSync(join(tmpdir(),'agy-images-')),files=join(root,'allowed');mkdirSync(files)
   try{
@@ -20,6 +21,10 @@ test('ordered, bounded image inputs: do not forward image filenames, unsupported
     await assert.rejects(a.inputs(payload([['link','photo']])));await assert.rejects(a.inputs(payload([['a.png','audio']])))
     await assert.rejects(a.inputs(payload(Array(11).fill(['b.jpg','photo']))))
     writeFileSync(join(files,'opaque'),syntheticPdf(['First marker','Second marker']))
+    writeFileSync(join(files,'opaque-sheet'),book());writeFileSync(join(files,'note.md'),'example')
+    const group=await a.inputs(payload([['opaque-sheet','file'],['a.png','image'],['note.md','document']]))
+    assert.deepEqual(JSON.parse(group.content.split('\n').at(-1)!).map((i:any)=>i.kind),['xlsx','image','text'])
+    assert.ok(!group.content.includes(files));assert.equal(group.images.length,1)
     for(const kind of ['file','document']){
       const mixed=await a.inputs(payload([['b.jpg','photo'],['opaque',kind],['a.png','image']]))
       const manifest=JSON.parse(mixed.content.split('\n').at(-1)!)
