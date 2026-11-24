@@ -99,6 +99,7 @@ the historical `latest` row. `last_remote_status=failed` must also be disclosed.
 - `unknown` means no authoritative phase assignment; explain the reasons and request confirmation if needed. `steady_only` means no detected finishing acceleration, not proof of the runner's intent.
 - `legacy_fixed_segments` preserves the old first-five/sixth-lap calculation only for compatibility. Never use it as the actual training phases or to replace missing phase data.
 - Treat `timer_time_s` as primary and `elapsed_time_s` only as fallback.
+- A short stop inside cruise does not by itself invalidate phases. Inspect `pause_assessment`, phase `pause_time_s`, and warnings: metrics use moving timer time, while pause-adjacent boundaries, long rests and insufficient clean evidence remain uncertain. Do not describe paused and uninterrupted runs as identical endurance tests.
 - EF = `(phase_distance_m / phase_effective_time_s * 60) / time_weighted_hr`. Incomplete HR coverage yields null HR/EF, not a guessed value.
 - Compare the entire cruise phase with historical cruise phases, and the entire acceleration phase with historical acceleration phases. Preserve distance and time alongside pace/HR/EF, per-metric sample counts, and user/inferred cohorts. Different phase lengths are not equivalent tests of fitness.
 - `classification: user` is an explicit correction; `inferred` remains a heuristic. Read confidence, reasons, warnings and resolution. Record-bin boundaries are approximate; lap-only boundaries cannot locate a transition inside a lap.

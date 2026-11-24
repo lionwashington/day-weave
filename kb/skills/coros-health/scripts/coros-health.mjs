@@ -15,7 +15,7 @@ import { syncDetails, readDetails } from './coros-details.mjs';
 import { detectActivityPhases, compareRunningPhases, PHASE_VERSION } from './running-phases.mjs';
 
 export const SCHEMA_VERSION = 2;
-export const ALGORITHM_VERSION = 3;
+export const ALGORITHM_VERSION = 4;
 const DEFAULT_API_URL = 'https://teamcnapi.coros.com';
 const MIN_FIT_BYTES = 64;
 const FULL_KM_MIN_M = 950;
@@ -505,10 +505,13 @@ export function rebuild(paths, { strict = false, wellness = true } = {}) {
     phase_confidence: x.running_phases?.confidence,
     cruise_distance_m: x.running_phases?.cruise?.distance_m,
     cruise_time_s: x.running_phases?.cruise?.effective_time_s,
+    cruise_pause_time_s: x.running_phases?.cruise?.pause_time_s,
     cruise_pace_s_per_km: x.running_phases?.cruise?.pace_s_per_km,
     cruise_avg_hr: x.running_phases?.cruise?.avg_hr, cruise_ef: x.running_phases?.cruise?.ef,
     acceleration_distance_m: x.running_phases?.acceleration?.distance_m,
     acceleration_time_s: x.running_phases?.acceleration?.effective_time_s,
+    acceleration_pause_time_s: x.running_phases?.acceleration?.pause_time_s,
+    phase_pause_decision: x.running_phases?.pause_assessment?.decision,
     acceleration_pace_s_per_km: x.running_phases?.acceleration?.pace_s_per_km,
     acceleration_avg_hr: x.running_phases?.acceleration?.avg_hr,
     remainder_distance_m: x.running_phases?.remainder?.distance_m,

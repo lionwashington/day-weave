@@ -19,13 +19,17 @@ function synthetic(n, m) {
   });
   return { lapMesgs, sessionMesgs: [{ startTime: start, sport: 'running', totalDistance: (n + m) * 1000, totalTimerTime: offset, totalElapsedTime: offset }] };
 }
-function setup() {
+function setup({ cruisePause = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coros-production-'));
   const paths = resolvePaths({ workspace: root, dataRoot: join(root, 'data') });
   mkdirSync(paths.fitDir, { recursive: true });
   const rows = [];
   for (const [index, n, m] of [[1, 5, 1], [2, 6, 2]]) {
     const id = `synthetic-${index}`, messages = synthetic(n, m), encoder = new Encoder();
+    if (cruisePause) {
+      messages.lapMesgs[0].totalElapsedTime += 80;
+      messages.sessionMesgs[0].totalElapsedTime += 80;
+    }
     encoder.onMesg(Profile.MesgNum.FILE_ID, { type: 'activity', manufacturer: 'development', product: 1 });
     for (const lap of messages.lapMesgs) encoder.onMesg(Profile.MesgNum.LAP, lap);
     encoder.onMesg(Profile.MesgNum.SESSION, messages.sessionMesgs[0]);
@@ -34,6 +38,29 @@ function setup() {
   }
   writeFileSync(paths.activities, JSON.stringify(rows)); return { root, paths };
 }
+test('paused cruise is preserved through FIT decode, CLI analysis, compare and CSV', () => {
+  const { root, paths } = setup({ cruisePause: true });
+  try {
+    const source = readFileSync(join(paths.fitDir, 'synthetic-1.fit'));
+    rebuild(paths, { strict: true, wellness: false });
+    const comparison = compareLatest(paths);
+    assert.equal(comparison.target.running_phases.cruise.pause_time_s, 80);
+    assert.equal(comparison.target.running_phases.classification, 'inferred');
+    assert.equal(comparison.comparisons.recent_60d.phases.cruise.count, 1);
+    assert.equal(comparison.comparisons.recent_60d.phases.cruise.metrics.pace_s_per_km.mean, 600);
+    const csv = readFileSync(paths.runningCsv, 'utf8').trim().split('\n').map(x => x.split(','));
+    for (const row of csv.slice(1)) {
+      assert.equal(row[csv[0].indexOf('cruise_pause_time_s')], '80');
+      assert.equal(row[csv[0].indexOf('phase_pause_decision')], 'internal_cruise_pause_supported');
+    }
+    const r = spawnSync(process.execPath, [resolve('kb/skills/coros-health/scripts/coros-health.mjs'), 'analyze-latest', '--data-root', paths.root], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).activity.running_phases.cruise.pause_time_s, 80);
+    assert.equal(rebuild(paths).skipped, true);
+    assert.deepEqual(readFileSync(join(paths.fitDir, 'synthetic-1.fit')), source);
+    assert.deepEqual(JSON.parse(readFileSync(paths.annotations)), {});
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 test('production normalization and CLI compare use variable-length phases', () => {
   const { root, paths } = setup();
   try {

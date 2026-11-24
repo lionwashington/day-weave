@@ -1,7 +1,7 @@
 # Adaptive running phases — production contract
 
-Detector version 1 is used by `sync`, `rebuild`, `analyze-latest`, `compare`, CSV
-and baseline outputs. Activity schema 2 / algorithm 3 require offline migration.
+Detector version 2 is used by `sync`, `rebuild`, `analyze-latest`, `compare`, CSV
+and baseline outputs. Activity schema 2 / algorithm 4 require offline migration.
 
 ## Contract
 
@@ -34,8 +34,8 @@ thresholds or calibrated probabilities):
   improvement >=65% over the one-phase fit.
 - Effort corroboration: HR +5 bpm, cadence +4%, or power +8%.
 - Similar candidate scores (<0.08 improvement difference) remain ambiguous.
-- Known descent >2% or significant elapsed/timer discrepancy blocks automatic
-  acceptance. Missing terrain is exposed as a warning, not treated as flat ground.
+- Known descent >2% blocks automatic acceptance. Missing terrain is exposed as a
+  warning, not treated as flat ground. Pause handling is position-aware (below).
 - Only a clearly short final remainder (<500 m and <half the preceding median
   lap distance) is isolated. Interior short laps are not silently removed.
 
@@ -46,6 +46,36 @@ Alternative manual lap structure or long partial tails need record-level evidenc
 or review, not a forced conversion to full-kilometre laps.
 
 ## Metrics and comparison
+
+### Pause evidence
+
+Phase metrics retain elapsed time and `pause_time_s` (elapsed minus timer, when
+both are available). Pace, weighted HR and EF continue to use effective timer
+time; do not subtract a pause twice. A >10s discrepancy triggers pause assessment.
+This is a timing-gap observation, not a claim that the watch identified a red light.
+
+An internal cruise pause can be accepted when each pause is <=180s, total paused
+time <=20% of cruise timer time, at least 1km of clean cruise remains, and at least
+500m of clean cruise follows the last paused lap before the candidate boundary.
+Acceleration must still be faster and have HR/cadence/power corroboration relative
+to the clean cruise laps. This prevents depressed paused-lap HR or slow elapsed
+pace from manufacturing acceleration evidence. These are conservative engineering
+limits, not medical or universal training thresholds.
+
+A pause in the last cruise lap, or anywhere in acceleration, remains uncertain:
+lap averages cannot establish its exact location relative to the transition.
+Long rests, missing timer time, or insufficient clean evidence also abstain.
+`pause_assessment` exposes lap indices, duration, location, decision and confound
+status on both the result and candidates. Accepted pauses add a warning; they do
+not become user-confirmed. Never bridge paused records to refine such a result:
+record refinement stays disabled on pause-affected candidates. The unchanged
+record-bin validator still rejects session pauses/gaps.
+
+CSV includes `cruise_pause_time_s`, `acceleration_pause_time_s` and
+`phase_pause_decision`. Paused cruise can enter comparable phase cohorts but is
+not evidence of uninterrupted endurance; callers must disclose the pause.
+`comparisons.*.phases` also reports `paused_count` and pause-duration statistics
+so historical pause-affected samples remain visible in aggregate comparisons.
 
 Use actual summed distance, not lap count times 1000. Timer time is primary;
 elapsed fallback is explicitly marked. Pace = time / distance; HR is time-weighted;

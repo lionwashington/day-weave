@@ -90,12 +90,14 @@ FIT running cadence commonly represents one-foot strides per minute. Values belo
 
 A complete kilometre lap has distance from 950 through 1050 metres. Sort laps by start time or message order before selecting segments.
 
-### Actual running phases (schema 2 / algorithm 3)
+### Actual running phases (schema 2 / algorithm 4)
 
 `running_phases` is the authoritative analysis. It contains `version`, `status`,
 `classification`, `confidence`, `resolution`, `reasons`, `warnings`, candidate
 boundaries, and `cruise` / `acceleration` / `remainder` metrics. Segment distances
 and durations are variable. See [running-phase rules](running-phases-design.md).
+Phase detector v2 adds `pause_assessment`, elapsed time and `pause_time_s`, allowing
+supported internal cruise pauses without removing boundary/rest protections.
 Unknown segments are null and excluded from phase statistics. HR/EF require full
 HR coverage; phase pace uses measured distance and timer-first effective time.
 `input_hash` keys incremental activity reuse. State stores `annotations_hash` and

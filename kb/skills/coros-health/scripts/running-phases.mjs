@@ -1,9 +1,35 @@
 // Deterministic, offline running-phase detector. Never equate inference with intent.
-export const PHASE_VERSION = '1';
+export const PHASE_VERSION = '2';
 const valid = x => Number.isFinite(x) && x > 0;
 const sum = xs => xs.reduce((a, b) => a + b, 0);
 const median = xs => { const a = [...xs].sort((a, b) => a - b); return a.length % 2 ? a[a.length >> 1] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2; };
 const time = x => valid(x.timer_time_s) ? x.timer_time_s : x.elapsed_time_s;
+const pauseSeconds = x => valid(x.timer_time_s) && valid(x.elapsed_time_s)
+  ? Math.max(0, x.elapsed_time_s - x.timer_time_s) : null;
+
+function assessPauses(cruiseLaps, accelerationLaps) {
+  const all = [...cruiseLaps, ...accelerationLaps];
+  const paused = all.filter(x => pauseSeconds(x) > 10);
+  const assessment = { decision: 'no_significant_pause', paused_laps: paused.map(x => ({
+    lap_index: x.lap_index, pause_time_s: pauseSeconds(x),
+    location: accelerationLaps.includes(x) ? 'acceleration' : x === cruiseLaps.at(-1) ? 'boundary_adjacent_cruise' : 'cruise_internal',
+  })), confounded: false };
+  if (all.some(x => !valid(x.timer_time_s))) return { ...assessment, decision: 'effective_timer_unavailable', confounded: true };
+  if (!paused.length) return assessment;
+  if (paused.some(x => accelerationLaps.includes(x) || x === cruiseLaps.at(-1))) {
+    return { ...assessment, decision: 'boundary_or_acceleration_pause', confounded: true };
+  }
+  const clean = cruiseLaps.filter(x => pauseSeconds(x) <= 10);
+  const lastPausedIndex = Math.max(...paused.map(x => cruiseLaps.indexOf(x)));
+  const recoveryDistance = sum(cruiseLaps.slice(lastPausedIndex + 1).map(x => x.distance_m));
+  if (paused.some(x => pauseSeconds(x) > 180) || sum(paused.map(pauseSeconds)) > sum(cruiseLaps.map(time)) * 0.2) {
+    return { ...assessment, decision: 'extended_rest', confounded: true };
+  }
+  if (sum(clean.map(x => x.distance_m)) < 1000 || recoveryDistance < 500) {
+    return { ...assessment, decision: 'insufficient_clean_cruise', confounded: true };
+  }
+  return { ...assessment, decision: 'internal_cruise_pause_supported', clean_cruise_laps: clean.map(x => x.lap_index), recovery_distance_m: recoveryDistance };
+}
 
 export function phaseMetrics(laps) {
   if (!laps.length || laps.some(x => !valid(x.distance_m) || !valid(time(x)))) return null;
@@ -12,6 +38,8 @@ export function phaseMetrics(laps) {
   const hr = weighted('avg_hr');
   return {
     lap_indices: laps.map(x => x.lap_index), distance_m: distance, effective_time_s: seconds,
+    elapsed_time_s: laps.every(x => valid(x.elapsed_time_s)) ? sum(laps.map(x => x.elapsed_time_s)) : null,
+    pause_time_s: laps.every(x => pauseSeconds(x) !== null) ? sum(laps.map(pauseSeconds)) : null,
     time_basis: laps.every(x => valid(x.timer_time_s)) ? 'timer' : 'elapsed_fallback',
     pace_s_per_km: seconds * 1000 / distance, avg_hr: hr,
     ef: hr ? distance * 60 / seconds / hr : null,
@@ -26,7 +54,7 @@ export function phaseMetrics(laps) {
 export function detectRunningPhases(laps, annotation = null) {
   const result = { version: PHASE_VERSION, status: 'unknown', classification: null,
     confidence: 'low', resolution: 'lap_boundary', cruise: null, acceleration: null,
-    remainder: null, candidates: [], reasons: [], warnings: [] };
+    remainder: null, candidates: [], reasons: [], warnings: [], pause_assessment: null };
   if (!Array.isArray(laps) || !laps.length || !phaseMetrics(laps)
       || laps.some((x, i) => !Number.isInteger(x.lap_index) || (i > 0 && x.lap_index !== laps[i - 1].lap_index + 1))) {
     result.reasons.push('invalid_or_noncontiguous_laps'); return result;
@@ -58,25 +86,34 @@ export function detectRunningPhases(laps, annotation = null) {
     const boundaryJump = 1 - paces[k] / paces[k - 1];
     const improvement = baseError ? 1 - (error(a) + error(b)) / baseError : 0;
     if (gain < 0.1 || boundaryJump < 0.08 || steadySpread > 0.12 || !sustained || improvement < 0.65) continue;
-    const hr = cruise.avg_hr && acceleration.avg_hr && acceleration.avg_hr >= cruise.avg_hr + 5;
-    const cadence = cruise.avg_cadence_spm && acceleration.avg_cadence_spm && acceleration.avg_cadence_spm >= cruise.avg_cadence_spm * 1.04;
-    const power = cruise.avg_power_w && acceleration.avg_power_w && acceleration.avg_power_w >= cruise.avg_power_w * 1.08;
+    const pauseAssessment = assessPauses(a, b);
+    // A rest can depress lap HR. Corroborate acceleration against clean moving
+    // cruise evidence, never the stopped lap's artificially lowered average.
+    const cleanCruise = phaseMetrics(a.filter(x => pauseSeconds(x) !== null && pauseSeconds(x) <= 10));
+    const evidenceCruise = pauseAssessment.paused_laps.length ? cleanCruise : cruise;
+    const hr = evidenceCruise?.avg_hr && acceleration.avg_hr && acceleration.avg_hr >= evidenceCruise.avg_hr + 5;
+    const cadence = evidenceCruise?.avg_cadence_spm && acceleration.avg_cadence_spm && acceleration.avg_cadence_spm >= evidenceCruise.avg_cadence_spm * 1.04;
+    const power = evidenceCruise?.avg_power_w && acceleration.avg_power_w && acceleration.avg_power_w >= evidenceCruise.avg_power_w * 1.08;
+    const cleanPaceSupport = !pauseAssessment.paused_laps.length || (cleanCruise && b.every(x => time(x) * 1000 / x.distance_m <= cleanCruise.pace_s_per_km * 0.9));
     const terrainKnown = b.every(x => Number.isFinite(x.total_descent_m));
     const downhill = terrainKnown && sum(b.map(x => x.total_descent_m)) / acceleration.distance_m > 0.02;
-    const pause = [...a, ...b].some(x => valid(x.timer_time_s) && valid(x.elapsed_time_s) && x.elapsed_time_s - x.timer_time_s > Math.max(30, x.timer_time_s * 0.1));
+    const pause = pauseAssessment.paused_laps.length > 0;
     result.candidates.push({ cruise_end_lap: a.at(-1).lap_index, cruise, acceleration,
       pace_gain: gain, fit_improvement: improvement, effort_support: Boolean(hr || cadence || power),
-      downhill, pause, terrain_known: terrainKnown });
+      downhill, pause, pause_assessment: pauseAssessment, clean_pace_support: Boolean(cleanPaceSupport), terrain_known: terrainKnown });
   }
   result.candidates.sort((a, b) => b.fit_improvement - a.fit_improvement);
   const best = result.candidates[0];
   if (best) {
+    result.pause_assessment = best.pause_assessment;
     if (!best.effort_support) result.reasons.push('pace_change_without_effort_support');
     if (best.downhill) result.reasons.push('downhill_confounded');
-    if (best.pause) result.reasons.push('pause_confounded');
+    if (best.pause_assessment.confounded) result.reasons.push(best.pause_assessment.decision === 'effective_timer_unavailable' ? 'effective_timer_unavailable' : 'pause_confounded');
+    if (!best.clean_pace_support) result.reasons.push('insufficient_clean_pace_evidence');
     if (result.candidates[1] && best.fit_improvement - result.candidates[1].fit_improvement < 0.08) result.reasons.push('ambiguous_boundary');
     if (result.reasons.length) return result;
     if (!best.terrain_known) result.warnings.push('terrain_unavailable');
+    if (best.pause) result.warnings.push('cruise_pause_excluded_from_effective_time');
     return { ...result, status: 'cruise_acceleration', classification: 'inferred', confidence: 'medium',
       cruise: best.cruise, acceleration: best.acceleration, reasons: ['sustained_pace_change_with_effort_support'] };
   }
@@ -91,8 +128,8 @@ export function compareRunningPhases(target, history) {
   for (const phase of ['cruise', 'acceleration']) {
     const current = target[phase];
     const rows = history.filter(x => x[phase]).map(x => x[phase]);
-    out[phase] = { count: rows.length, target: current, metrics: {} };
-    for (const key of ['distance_m', 'effective_time_s', 'pace_s_per_km', 'avg_hr', 'ef']) {
+    out[phase] = { count: rows.length, paused_count: rows.filter(x => x.pause_time_s > 10).length, target: current, metrics: {} };
+    for (const key of ['distance_m', 'effective_time_s', 'pause_time_s', 'pace_s_per_km', 'avg_hr', 'ef']) {
       const values = rows.map(x => x[key]).filter(Number.isFinite);
       const mean = values.length ? sum(values) / values.length : null;
       out[phase].metrics[key] = { count: values.length, mean, median: values.length ? median(values) : null,
@@ -142,7 +179,8 @@ export function recordPhaseBins(records, session = {}) {
 
 export function detectActivityPhases(laps, records, session, annotation) {
   const result = detectRunningPhases(laps, annotation);
-  if (annotation || result.reasons.some(x => ['pause_confounded', 'downhill_confounded', 'invalid_or_noncontiguous_laps'].includes(x))) return result;
+  if (annotation || result.reasons.some(x => ['pause_confounded', 'effective_timer_unavailable', 'downhill_confounded', 'invalid_or_noncontiguous_laps'].includes(x))) return result;
+  if (result.pause_assessment?.paused_laps.length) return { ...result, warnings: [...result.warnings, 'record_refinement_skipped_for_pause'] };
   const bins = recordPhaseBins(records, session);
   if (!bins) return { ...result, warnings: [...result.warnings, 'record_refinement_unavailable'] };
   const refined = detectRunningPhases(bins);

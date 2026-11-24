@@ -81,3 +81,61 @@ test('100 seeded noisy structures conserve distance and recover the boundary', (
     assert.equal(r.cruise.distance_m + r.acceleration.distance_m, (n + m) * 1000);
   }
 });
+
+for (const [n, m] of [[5, 1], [6, 1], [6, 2]]) {
+  test(`internal cruise traffic-light pause preserves ${n}+${m} timer metrics`, () => {
+    const rows = laps(n, m), baseline = detect(rows);
+    rows[0].elapsed_time_s += 80;
+    const r = detect(rows);
+    assert.equal(r.status, 'cruise_acceleration');
+    assert.equal(r.cruise.distance_m, n * 1000);
+    assert.equal(r.acceleration.distance_m, m * 1000);
+    assert.equal(r.cruise.pace_s_per_km, baseline.cruise.pace_s_per_km);
+    assert.equal(r.cruise.ef, baseline.cruise.ef);
+    assert.equal(r.cruise.pause_time_s, 80);
+    assert.equal(r.pause_assessment.decision, 'internal_cruise_pause_supported');
+    assert.equal(r.classification, 'inferred');
+  });
+}
+
+test('pause near boundary or in acceleration remains uncertain', () => {
+  for (const index of [4, 5, 6]) {
+    const rows = laps(5, 2); rows[index].elapsed_time_s += 25;
+    const r = detect(rows);
+    assert.equal(r.status, 'unknown');
+    assert.ok(r.reasons.includes('pause_confounded'));
+    assert.equal(r.pause_assessment.decision, 'boundary_or_acceleration_pause');
+  }
+});
+
+test('paused HR depression cannot manufacture effort evidence', () => {
+  const rows = laps(5, 1);
+  rows.forEach(x => { x.avg_hr = 140; x.avg_cadence_spm = 160; });
+  rows[0].avg_hr = 100; rows[0].elapsed_time_s += 80;
+  const r = detect(rows);
+  assert.equal(r.status, 'unknown');
+  assert.ok(r.reasons.includes('pace_change_without_effort_support'));
+});
+
+test('long rest, missing timer and elapsed-only apparent speedup are not normal red lights', () => {
+  const long = laps(5, 1); long[0].elapsed_time_s += 600;
+  assert.equal(detect(long).status, 'unknown');
+  const missing = laps(5, 1); missing[0].timer_time_s = null;
+  assert.equal(detect(missing).status, 'unknown');
+  const falseSpeedup = laps(5, 1);
+  falseSpeedup.forEach(x => { x.timer_time_s = 450; });
+  falseSpeedup[0].elapsed_time_s += 60;
+  assert.notEqual(detect(falseSpeedup).status, 'cruise_acceleration');
+});
+
+test('too little uninterrupted cruise evidence abstains; aggregate retains paused sample count', () => {
+  const shortClean = laps(4, 2, 500);
+  shortClean.slice(0, 3).forEach(x => x.elapsed_time_s += 50);
+  const r = detect(shortClean);
+  assert.equal(r.status, 'unknown');
+  assert.equal(r.pause_assessment.decision, 'insufficient_clean_cruise');
+  const normal = laps(5, 1), paused = laps(5, 1); paused[0].elapsed_time_s += 80;
+  const c = compareRunningPhases(detect(normal), [detect(normal), detect(paused)]);
+  assert.equal(c.cruise.paused_count, 1);
+  assert.equal(c.cruise.metrics.pause_time_s.mean, 40);
+});
