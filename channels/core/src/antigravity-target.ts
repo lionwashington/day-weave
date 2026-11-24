@@ -94,7 +94,9 @@ export class AntigravityTarget {
         const ownerReview=!!this.reviewForward&&source.meta.telegram_owner_dm==='true'
         let input
         try{input=await this.inputs(source)}catch(e){if(e instanceof AttachmentError)throw e;throw new AttachmentError('本地附件无法安全读取，未送入模型。')}
-        const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,verifiedOwner:source.meta.telegram_owner_dm==='true'||source.meta.lark_verified_owner==='true'})
+        // Telegram-only maintenance release: preserve the running daemon's
+        // existing owner signalling; this update is confined to attachments.
+        const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview})
         let started=false,done=false
         for await(const line of createInterface({input:res})){
           const v=JSON.parse(line)
