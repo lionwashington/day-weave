@@ -84,7 +84,14 @@ LAYOUT="pane"     # default (P2): all CCs as split-panes in ONE window (one scre
 
 VERB="start"
 case "${1:-}" in
-    start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session) VERB="$1"; shift ;;
+    start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session|startup-plan|restore-defaults|check-defaults) VERB="$1"; shift ;;
+esac
+
+case "$VERB" in
+    startup-plan|restore-defaults|check-defaults)
+        [ "$#" = 0 ] || { log_err "$VERB accepts no mate or flags"; exit 2; }
+        [ -z "${OPS_CONFIG:-}" ] || [ -f "$OPS_CONFIG" ] || { log_err 'explicit Workshop configuration missing'; exit 2; }
+        ;;
 esac
 
 if [ "$VERB" = "status" ]; then
@@ -197,6 +204,7 @@ case "$TMUX_DETACHED_WIDTH:$TMUX_DETACHED_HEIGHT" in
     *[!0-9:]*|:*) log_err "KA_WORKSHOP_TMUX_WIDTH and KA_WORKSHOP_TMUX_HEIGHT must be positive integers"; exit 2 ;;
 esac
 declare -a MATE_NAMES=() MATE_CWDS=() MATE_DEFAULTS=() MATE_MAINS=() MATE_ARGS=() MATE_RUNTIMES=()
+parsed_config="$("$YAML_PARSE" "$CONFIG")" || { log_err 'invalid Workshop configuration; no mate started'; exit 2; }
 while IFS= read -r rec; do
     [ -z "$rec" ] && continue
     # tab is an IFS-whitespace char, so `read` folds consecutive tabs and drops
@@ -218,7 +226,7 @@ while IFS= read -r rec; do
         mate_runtime)
             MATE_RUNTIMES[$(( ${#MATE_RUNTIMES[@]} - 1 ))]="$b" ;;
     esac
-done < <("$YAML_PARSE" "$CONFIG")
+done <<< "$parsed_config"
 
 if [ -z "$SESSION" ] || [ "${#MATE_NAMES[@]}" -eq 0 ]; then
     log_err "config parsed empty (session='$SESSION' agents=${#MATE_NAMES[@]})"
@@ -779,6 +787,25 @@ cmd_remove_mate() {
 
 # ---- dispatch ---------------------------------------------------------------
 case "$VERB" in
+    startup-plan|restore-defaults|check-defaults)
+        [ "$CONFIG" != "$KA_CONFIG_DIR/workshop.example.yaml" ] || { log_err 'refusing recovery from the example config'; exit 2; }
+        # A disabled alias with the same channel could be mistaken for a healthy
+        # default. Reject ambiguous ownership before looking at running panes.
+        seen_channels=" "
+        for i in "${!MATE_NAMES[@]}"; do
+            configured_channel="$(sanitize_channel "${MATE_NAMES[$i]}")"
+            [ "${MATE_MAINS[$i]}" != 1 ] || configured_channel=main
+            case "$seen_channels" in *" $configured_channel "*) log_err 'duplicate configured channel'; exit 2 ;; esac
+            seen_channels+="$configured_channel "
+        done
+        build_entries
+        rows=()
+        for i in "${!ENTRY_NAMES[@]}"; do
+            rows+=("${ENTRY_NAMES[$i]}" "${ENTRY_CHANNELS[$i]}" "${ENTRY_RUNTIMES[$i]}")
+        done
+        # Only identities; never expose private workdirs, model args or thread IDs.
+        exec python3 "$KA_WORKSHOP_DIR/default-recovery.py" "$VERB" "$SESSION" "$PORT" "$TMUX_BIN" "${rows[@]}"
+        ;;
     start)              cmd_start ;;
     stop)               cmd_stop ;;
     restart)            cmd_restart ;;
