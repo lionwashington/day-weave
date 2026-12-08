@@ -24,7 +24,7 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
     return res.end('{}')
    }
    if(url==='/api/runtimes/active/main/deliver'){
-    const {content}=JSON.parse(data);submissions.push(content);await target.deliver({content,meta:{source:'cron'}});return res.end('{"ok":true}')
+    const {content}=JSON.parse(data);submissions.push(content);await target.deliver({content,meta:{source:'cron'}});return res.end('{"ok":true,"name":"main"}')
    }
    res.end('{}')
  }catch{res.statusCode=502;res.end('{}')}})
@@ -34,6 +34,8 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  await put(join(ka,'kb/core/dist/config-cli.js'),'console.log("main")')
  await put(join(cfg,'cron.yaml'),'jobs:\n  - name: daily-brief\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: "/daily-brief"\n    enabled: "true"\n')
  await put(join(cfg,'antigravity-tools/main.json'),JSON.stringify({version:1,skills:['daily-brief'],daily:['skill_read','coros_wellness_refresh'],unattended:['skill_read']}))
+ const marker=join(cfg,'antigravity-tools/main.local-cron')
+ await put(marker,'daily-brief\n')
  await put(join(ka,'kb/skills/coros-health/scripts/coros-health.mjs'),"import {appendFileSync} from 'node:fs'; if(process.argv[2]!=='wellness-sync')process.exit(1);appendFileSync('refresh-count','1');console.log(JSON.stringify({remote:{status:'partial'},private_decoy:'secret-fixture-marker'}))")
  await put(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
  await put(join(profile,'.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
@@ -42,8 +44,9 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  host=spawn(process.execPath,[join(root,'workshop/ops/runtimes/antigravity/host.mjs'),'main',cwd,'--model','gemini-b'],{env,stdio:['pipe','ignore','pipe']})
  let diag='';host.stderr.on('data',b=>{diag+=b});for(let i=0;i<120&&!target&&host.exitCode===null;i++)await delay(50)
  assert.ok(target,'fixture host did not register: '+diag)
+ await rm(marker)
  const run=()=>exec('bash',[join(root,'cron/ops/cron-run.sh'),'daily-brief','--foreground'],{env})
- await put(join(cwd,'scenario'),'empty');await assert.rejects(run(),e=>e.code!==0&&/exit=1/.test(e.stdout+e.stderr))
+ await put(join(cwd,'scenario'),'empty');await assert.rejects(run(),e=>e.code!==0&&/exit=1/.test(e.stdout+e.stderr)&&!/no pane resolved/.test(e.stdout+e.stderr))
  assert.deepEqual(finals,[]);assert.deepEqual(submissions,['/daily-brief\nKA_CRON_WELLNESS=partial'])
  assert.match(errors[0],/日报未生成/)
  await put(join(cwd,'scenario'),'valid');const out=await run()
@@ -51,4 +54,27 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  assert.equal(finals.length,1);assert.match(finals[0],/健康/);assert.equal(errors.length,1)
  assert.deepEqual(submissions,['/daily-brief\nKA_CRON_WELLNESS=partial','/daily-brief\nKA_CRON_WELLNESS=partial'])
  assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'11')
+ for(const [scenario,expected,ok] of [['shell-cancel','IC',true],['shell-valid','I',true],['shell-empty','IC',false]]){
+   await put(join(cwd,'passes'),'');await put(join(cwd,'scenario'),scenario)
+   const n=finals.length,attempts=submissions.length
+   if(ok)await run();else await assert.rejects(run())
+   assert.equal(await readFile(join(cwd,'passes'),'utf8'),expected)
+   assert.equal(submissions.length,attempts+1);assert.equal(finals.length,n+Number(ok))
+ }
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'11111')
+ await put(marker,'daily-brief\n')
+ await put(join(cwd,'scenario'),'trusted')
+ const n=finals.length,previous=submissions.length
+ await run()
+ assert.equal(finals.length,n+1);assert.equal(submissions.length,previous+1)
+ assert.equal(await readFile(join(cwd,'clock-check'),'utf8'),'Thursday')
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'111111')
+ const consumed=submissions.at(-1)
+ assert.match(consumed,/^\/_workshop_local_job\/[a-f0-9-]{36}$/)
+ await assert.rejects(target.deliver({content:consumed,meta:{source:'cc'}}))
+ await assert.rejects(target.deliver({content:'/_workshop_local_job/not-issued',meta:{source:'cron'}}))
+ await put(join(cwd,'scenario'),'shell-valid');await put(join(cwd,'passes'),'')
+ await target.deliver({content:'/daily-brief\nKA_CRON_WELLNESS=partial',meta:{source:'cc'}})
+ assert.equal(await readFile(join(cwd,'passes'),'utf8'),'I') // synthetic peer requires native shell DENIED
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'111111')
 })

@@ -29,7 +29,7 @@ async function handle(msg){
       agentCapabilities:{loadSession:mode!=='no-resume'},authMethods:[{id:'oauth-personal',name:'Personal'}]});return}
   if(msg.method==='session/new'||msg.method==='session/load'){
     if(p.cwd!==work||(['overlap','brief'].includes(mode)?p.mcpServers?.length!==1:p.mcpServers?.length)) throw Error('bad scope')
-    if(mode==='overlap')server=p.mcpServers[0]
+    if(['overlap','brief'].includes(mode))server=p.mcpServers[0]
     if(mode==='auth'){send({id:msg.id,error:{code:-32000,message:'DO_NOT_PRINT_THIS_DIAGNOSTIC'}});return}
     if(msg.method==='session/load'){
       id=p.sessionId
@@ -46,8 +46,34 @@ async function handle(msg){
   const text=p.prompt[0].text
   if(mode==='brief'){
     const prompt=p.prompt.map(x=>x.text||'').join('\n')
-    if(!prompt.includes('KA_CRON_WELLNESS=partial')||!prompt.includes('Do NOT call coros_wellness_refresh'))throw Error('invalid cron context')
-    if((await readFile(join(work,'scenario'),'utf8'))==='valid')delta(id,['行动','日程','邮件','天气','行情','新闻','健康'].map((x,i)=>x+'：'+(i?'测试数据未齐':'今日核实无待办')).join('\n'))
+    const scenario=await readFile(join(work,'scenario'),'utf8'),compose=prompt.startsWith('Compose the final brief')
+    const report=()=>delta(id,['行动','日程','邮件','天气','行情','新闻','健康'].map((x,i)=>x+'：'+(i?'测试数据未齐':'今日核实无待办')).join('\n'))
+    if(!/Local report date: \d{4}-\d\d-\d\d [A-Za-z]+ \([^)]+\)/.test(prompt)||!compose&&(!prompt.includes('KA_CRON_WELLNESS=partial')||!prompt.includes('Do NOT call coros_wellness_refresh')))throw Error('invalid cron context')
+    if(scenario==='trusted'){
+      if(prompt.includes('/_workshop_local_job/')||!prompt.includes('without separate approvals'))throw Error('incorrect prompt or origin')
+      forward=async granted=>{
+        if(!granted)throw Error('expected trusted one-time native permission')
+        const {execFileSync}=await import('node:child_process')
+        await writeFile(join(work,'clock-check'),execFileSync(process.execPath,['-e',"process.stdout.write(new Intl.DateTimeFormat('en',{timeZone:'UTC',weekday:'long'}).format(new Date('2031-04-03T07:00:00Z')))"]))
+        report();result(msg.id,{stopReason:'end_turn'})
+      }
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'execute',toolCallId:'call_clock',title:'Synthetic weekday lookup'},options:[{optionId:'yes',name:'Once',kind:'allow_once'}]}})
+      return
+    }
+    if(scenario.startsWith('shell-')){
+      await appendFile(join(work,'passes'),compose?'C':'I')
+      if(compose){
+        const r=await fetch(server.url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},
+          body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'skill_read',arguments:{name:'daily-brief'}}})})
+        if(!(await r.text()).includes('no_active_turn'))throw Error('broker remained available during composition')
+      }
+      forward=async granted=>{if(granted)throw Error('unexpected grant')
+        if(compose&&scenario!=='shell-empty'||!compose&&scenario==='shell-valid')report()
+        result(msg.id,{stopReason:compose||scenario==='shell-valid'?'end_turn':'cancelled'})}
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'execute',toolCallId:'call_clock',title:'Synthetic weekday lookup'},options:[{optionId:'yes',name:'Once',kind:'allow_once'}]}})
+      return
+    }
+    if(scenario==='valid')report()
     result(msg.id,{stopReason:'end_turn'});return
   }
   if(mode==='workbench'){

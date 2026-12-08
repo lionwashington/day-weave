@@ -107,7 +107,7 @@ run_cmd() {
                 echo "inject-prompt: channels.inject empty/unset — nothing injected (fail-closed)" >&2
                 return 1
             fi
-            local ch pane injected=0
+            local ch pane injected=0 route_attempted=0
             while IFS= read -r ch; do
                 [ -n "$ch" ] || continue
                 # A Codex cron turn enters through Channel rather than tmux so
@@ -119,12 +119,21 @@ run_cmd() {
 let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s).runtime_targets?.find(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive);if(t)process.stdout.write(t.runtime)}catch{}})
 ' 2>/dev/null)"
                 if [ -n "$route" ]; then
+                    route_attempted=1
                     prompt="$command_str"
                     if [[ $route == antigravity && $NAME == daily-brief && $command_str == /daily-brief ]]; then
                         wellness="$("$node_bin" "$KA_RUNTIMES_DIR/antigravity/brief-refresh.mjs" "$ch" 2>/dev/null)" || wellness=failed
                         case "$wellness" in ok|partial|failed|unavailable) ;; *) wellness=failed ;; esac
                         printf 'daily-brief: wellness remote=%s (scheduled preflight)\n' "$wellness"
                         prompt="$(printf '/daily-brief\nKA_CRON_WELLNESS=%s' "$wellness")"
+                        if [[ -e "$KA_CONFIG_DIR/antigravity-tools/$ch.local-cron" || -L "$KA_CONFIG_DIR/antigravity-tools/$ch.local-cron" ]]; then
+                            if "$node_bin" "$KA_RUNTIMES_DIR/antigravity/local-cron.mjs" "$ch" "$wellness"; then
+                                injected=1
+                            else
+                                echo "inject-prompt: private scheduled delivery failed for '$ch'; not resubmitted" >&2
+                            fi
+                            continue
+                        fi
                     fi
                     body="$(PROMPT_TEXT="$prompt" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
                     if curl -sf -H 'content-type: application/json' -d "$body" \
@@ -147,7 +156,11 @@ let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s
                 "$inject" "$pane" "$command_str" && injected=1
             done <<< "$channels"
             if [ "$injected" != 1 ]; then
-                echo "inject-prompt: no pane resolved for channels.inject — nothing injected" >&2
+                if [ "$route_attempted" = 1 ]; then
+                    echo "inject-prompt: runtime route was selected but delivery did not complete; no console replay" >&2
+                else
+                    echo "inject-prompt: no pane resolved for channels.inject — nothing injected" >&2
+                fi
                 return 1
             fi
             ;;

@@ -17,16 +17,16 @@ jobs:
     enabled: true
 EOF
 
-# cron-run only uses node here to read channels.inject. Return a configured
-# target whose pane intentionally does not exist.
+# Only config-cli should report a target; an empty runtime status has no route.
 cat > "$TMP/bin/node" <<'EOF'
 #!/bin/bash
-printf '%s\n' main
+case "$1" in */config-cli.js) printf '%s\n' main ;; esac
 EOF
 chmod +x "$TMP/bin/node"
 
 set +e
-out="$(PATH="$TMP/bin:$PATH" KA_HOME="$REPO" KA_CRON_CONFIG="$TMP/cron.yaml" \
+ln -s /bin/false "$TMP/bin/curl"
+out="$(HOME="$TMP" NVM_DIR="$TMP/nvm" TMUX_BIN=/bin/false KA_CRON_LOCK_DIR="$TMP/locks" PATH="$TMP/bin:$PATH" KA_HOME="$REPO" KA_CRON_CONFIG="$TMP/cron.yaml" \
   KA_CRON_LOG_DIR="$TMP/logs" bash "$REPO/cron/ops/cron-run.sh" missing-pane --foreground 2>&1)"
 rc=$?
 set -e

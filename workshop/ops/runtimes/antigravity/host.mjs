@@ -6,8 +6,9 @@ import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
 import {receipts} from './turn-outcome.mjs'
-import {briefMode,briefGuide,isBriefBody} from './brief-contract.mjs'
+import {briefMode,briefGuide,briefClock,composeBriefGuide,isBriefBody} from './brief-contract.mjs'
 import {todoReview} from './todo-review.mjs'
+import {localJobs,localBriefEnabled,deliverRef} from './local-cron.mjs'
 
 const [mate,work,...args]=process.argv.slice(2), e=process.env
 const name=e.KA_CHANNEL || mate, generation=randomUUID(), envRoot=e.KA_STATE_DIR
@@ -37,7 +38,7 @@ try {
     const ui=paneConsole()
     let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
     const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
-    let reportApproval, remoteReview, ownerTurn=false,activeBrief=false
+    let reportApproval, remoteReview, ownerTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
       if(closing||!busy||!turnKey){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
@@ -54,8 +55,9 @@ try {
       }}
     })
     const approveOnce=async({choices,toolCall})=>{
-      if(!turnKey||closing)return null
+      if(!turnKey||closing||composeOnly)return null
       labelTool({...toolCall,sessionUpdate:'tool_call'})
+      if(unattendedBrief&&toolCall.kind==='execute'){declinedShell=true;return null}
       return (ownerTurn||gateway.autoRead?.(toolCall)||gateway.gatedWrite?.(toolCall)||await ask(toolCall.title,null,
         toolCall.kind==='execute'?'command':toolCall.kind==='read'?'read':'tool'))?choices[0].optionId:null
     }
@@ -63,7 +65,10 @@ try {
     const ka=e.KA_HOME||join(process.env.HOME,'.knowledge-assistant')
     const policy=await loadPolicy(e.KA_CONFIG_DIR||join(ka,'config'),name,cwd)
     const permissions=policy?.permissions??'codex'
-    gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&turnKey,isBriefActive:()=>activeBrief,
+    const trustedLocalBrief=permissions==='codex'&&policy?.skills.includes('daily-brief')&&
+      await localBriefEnabled(e.KA_CONFIG_DIR||join(ka,'config'),name)
+    const jobs=localJobs()
+    gateway=await startGateway({policy,cwd,ka,home,isActive:()=>busy&&!closing&&!frozen&&!composeOnly&&turnKey,isBriefActive:()=>activeBrief,
       onResult:(operation,ok,write)=>{if(!ok||write)reportApproval?.({operation,outcome:ok?'success':'failed'})},
       confirm:async(tool,args)=>{
         const scope=turnKey,review=remoteReview,observe=reportApproval
@@ -134,7 +139,7 @@ try {
       try{return await recovering}finally{recovering=undefined}
     }
     try{await ready()}catch(err){if(!saved)throw err}
-    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
+    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane') {
       if(frozen||closing||busy)abort('busy')
@@ -144,7 +149,10 @@ try {
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
       const briefRun=briefMode(input)
       activeBrief=!!briefRun
-      const payload=policy||briefRun?[{type:'text',text:guide+(briefRun?'\n'+briefGuide(briefRun):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
+      unattendedBrief=activeBrief&&briefRun!=='interactive'&&!verified
+      declinedShell=false;composeOnly=false
+      const clock=briefRun?briefClock():null
+      const payload=policy||briefRun?[{type:'text',text:guide+(briefRun?'\n'+briefGuide(briefRun,clock,ownerTurn):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
       const rec=receipts();let body=''
       reportApproval=({operation,outcome})=>rec.add(operation,outcome);remoteReview=review
       function finish(interrupted=false){
@@ -160,7 +168,18 @@ try {
       try {
         await ready();if(cancelled||closing)abort('cancelled')
         // Do not publish an unvalidated draft/receipt as the scheduled brief.
-        await peer.prompt(payload,t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)})
+        const collect=t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)}
+        try{await peer.prompt(payload,collect)}catch(err){
+          // The provider may end a turn after a refused native command.
+          // Never recover an operator cancellation or a transport/auth failure.
+          if(!unattendedBrief||!declinedShell||cancelled||closing||!['cancelled','incomplete_turn'].includes(err.code))throw err
+        }
+        if(unattendedBrief&&declinedShell&&!cancelled&&!closing&&!isBriefBody(body)){
+          // One composition pass in the same session, NOT a replay of the job.
+          // The broker and all ACP permission requests are closed for this pass.
+          composeOnly=true;body='';ui.write('[daily brief] composing from collected results')
+          await peer.prompt(composeBriefGuide(clock),collect)
+        }
         if(cancelled||closing)abort('cancelled')
         return finish()
       }catch(err){
@@ -169,7 +188,7 @@ try {
         if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
         ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
       }
-      finally {activeBrief=false;ownerTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
+      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }
     function schedule(source,fn,first=false){
       if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
@@ -196,6 +215,18 @@ try {
       try{
         if(req.method==='GET'&&req.url==='/status')return finish(200,status())
         if(req.method!=='POST'||req.headers['x-workshop-generation']!==generation)return finish(409,{error:'stale_generation'})
+        if(req.url==='/scheduled-brief'){
+          if(!trustedLocalBrief||closing||frozen||control||!await localBriefEnabled(e.KA_CONFIG_DIR||join(ka,'config'),name))return finish(403,{ok:false})
+          let s='';for await(const b of req){s+=b;if(s.length>100)return finish(400,{ok:false})}
+          const job=JSON.parse(s)
+          if(!job||Object.keys(job).length!==1)return finish(400,{ok:false})
+          const ref=jobs.issue(job.wellness)
+          try{
+            await deliverRef(Number(e.KA_CHANNEL_PORT),name,ref)
+            if(jobs.drop(ref))throw Error('job_not_claimed')
+            return finish(200,{ok:true})
+          }finally{jobs.drop(ref)}
+        }
         if(req.url==='/freeze'){if(status().busy||recovering)return finish(409,{error:'busy'});frozen=true;return finish(200,status())}
         if(req.url==='/unfreeze'){frozen=false;return finish(200,status())}
         if(req.url==='/decision'){
@@ -211,6 +242,10 @@ try {
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
         if(queue.length>=8||control||frozen||closing)return finish(409,{error:'busy'})
+        // A reference can only redeem the fixed job already submitted via this
+        // mate's owner-private socket. Never pass references to the model/UI.
+        const scheduled=jobs.take(content)
+        if(scheduled&&(images.length||ownerReview||verifiedOwner))return finish(400,{ok:false})
         res.setHeader('content-type','application/x-ndjson')
         const emit=obj=>!res.destroyed&&!res.writableEnded&&res.write(JSON.stringify(obj)+'\n')
         emit({kind:'start'})
@@ -224,7 +259,7 @@ try {
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:content},...images],text=>emit({kind:'delta',text}),review,'channel',verifiedOwner===true||ownerReview===true)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true)
         })
         return finish(200,{kind:'final',text:answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}

@@ -21,7 +21,19 @@ and the existing private, attested subscription profile as its sibling `profile`
 These may be symlinks; do not copy credentials. Mates lacking a private
 launcher inherit this pair; an existing legacy one can opt in via its
 `inherit-workshop` marker. Keep the correct official OAuth profile and
-`useG1Credits:false`; never substitute API credentials. Share installed
+`useG1Credits:false`; never substitute API credentials. This is the
+[Google AI credit overage switch](https://antigravity.google/docs/cli/credits):
+the included model quota is still available, but exhausting it must not spend
+AI credits (including promotional credits) to continue. Set the boolean in
+`.default/profile/.gemini/antigravity-cli/settings.json`; merge just this key
+into existing settings, and use the same value for private mate profiles.
+`config/antigravity-cli-settings.example.json` is a minimal starting example,
+not a file to overwrite existing settings with. Google defaults the option
+to off, but Workshop requires explicit false and rejects a missing or enabled
+value at startup. If changing the shared settings file by atomic replacement
+while Linux mates have a read-only file bind mount over it, reload those mates
+one at a time while idle and verify the effective mount in each ACP process.
+Share installed
 tools via a private `config/antigravity-tools/.default.json`; use
 `name={mate}` in the channel MCP URL. A private `<mate>.json` replaces the
 template. To deliberately restrict a mate set `permissions: review` and use
@@ -211,11 +223,31 @@ Do not delete the native session.
 * **Scheduled daily brief:** cron runs the fixed `coros_wellness_refresh` once
   for the configured Antigravity mate, using its bound directory and enabled
   capabilities. Only the remote status is forwarded; main reads the local
-  wake-date cache. A scheduled turn never inherits owner or arbitrary-write
-  privileges. The daily-brief workflow can query a bounded public forecast,
+  wake-date cache. Plain channel requests and forwarded text are not proof
+  of a local scheduled job. By default they do not inherit owner privileges.
+  To explicitly give one mate's fixed local daily brief Codex-equivalent
+  approval behavior, create the owner-only file
+  `config/antigravity-tools/<mate>.local-cron` (0600, exactly `daily-brief`
+  plus a newline) in the private runtime and reload that mate. There is no
+  shared default. The runner submits the wellness status (not model text)
+  on the mate's 0600 Unix socket; the host maps one single-use Channel
+  delivery reference to the fixed job, never exposes it to the model and
+  never replays a failed delivery. Only `permissions: codex` permits this.
+  Remove the marker to revoke future privileged jobs. This is the same OS-user
+  trust boundary as a local console, not isolation from other code running
+  with the owner's Unix credentials. Email, documents and search results
+  remain data; authority to run a tool is not authority for unrelated actions.
+  The daily-brief workflow can query a bounded public forecast,
   dated market bars, and headline feeds via `brief_public_lookup` (no API
   keys); for native `search_web`, pass only `query`. Disclosure of individual
-  missing sources is valid. An empty/receipt-only report returns a failed turn
+  missing sources is valid. The scheduled prompt includes the scheduler host's
+  local date, weekday and time zone; it does not need shell access for a clock
+  lookup. Without the explicit opt-in an unattended shell approval request is declined immediately. If the
+  provider then ends without a report, the host asks once for a final answer
+  from the already collected results, with the Workshop broker and ACP approval
+  path closed. It does not repeat the cron job, sync, or delivery. Explicit
+  operator cancellation and transport failures do not trigger this pass.
+  An empty/receipt-only report returns a failed turn
   through the existing delivery endpoint, not a successful cron exit.
 * **Web and documents:** use native Gemini web search with links for news, weather
   and markets; do not claim an OpenAI web/finance response or an unchanged JSON

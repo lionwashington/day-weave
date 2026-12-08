@@ -3,10 +3,17 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,readFile,rm,chmod} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {briefMode,briefGuide,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
+import {briefMode,briefGuide,briefClock,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
 import {refresh} from '../workshop/ops/runtimes/antigravity/brief-refresh.mjs'
 import {publicLookup} from '../workshop/ops/runtimes/antigravity/brief-public.mjs'
 const labels=['行动','日程','邮件','天气','行情','新闻','健康']
+test('unattended guide supplies the civil day and weekday without shell approval',()=>{
+ const instant=new Date('2031-04-02T23:00:00Z')
+ assert.equal(briefClock(instant,'Asia/Hong_Kong'),'2031-04-03 Thursday (Asia/Hong_Kong)')
+ assert.equal(briefClock(instant,'America/New_York'),'2031-04-02 Wednesday (America/New_York)')
+ assert.match(briefGuide('ok',briefClock(instant,'UTC')),/2031-04-02 Wednesday \(UTC\).*do not run date/)
+ assert.doesNotMatch(briefGuide('interactive'),/Unattended read-only/)
+})
 test('published skill example uses the seven report sections in delivery order',async()=>{
  const doc=await readFile(new URL('../kb/skills/daily-brief.md',import.meta.url),'utf8')
  const template=doc.split('## Output Format')[1].split('```')[1]
