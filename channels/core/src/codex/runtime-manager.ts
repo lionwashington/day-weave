@@ -72,7 +72,7 @@ export class CodexRuntimeManager {
       if(old){if(old.isAlive()||old.isBusy())throw Error('old host still active');unregisterRuntimeTarget(name,old);old.closed=true}
       const a=new AntigravityTarget(name,socket,generation,{threadId:s.id,cwd:s.cwd,model:s.model},join(dirname(this.config.bindingsPath),'attachments'),
         (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId),
-        this.platform.reviewForward?.bind(this.platform))
+        this.platform.reviewForward?.bind(this.platform),this.config.platform==='telegram')
       if(!this.switches.has(name))registerRuntimeTarget(a)
       this.agy.set(name,a)
     })

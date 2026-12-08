@@ -44,6 +44,17 @@ async function handle(msg){
     if(pending!=null){result(pending,{stopReason:'cancelled'});pending=null}return}
   if(msg.method!=='session/prompt'||p.sessionId!==id) throw Error('unexpected')
   const text=p.prompt[0].text
+  const originals=p.prompt.find(v=>v.type==='text'&&v.text.includes('\n\nTelegram original files (ordered JSON;'))
+  if(originals){
+    const rows=JSON.parse(originals.text.split('\n').at(-1)), hashes=[]
+    for(const row of rows){
+      if(!row.path.startsWith(join(work,'.telegram-attachments/fixture/in-')))throw Error('outside approved workdir')
+      const bytes=await readFile(row.path)
+      if(bytes.length!==row.bytes||Object.keys(row).sort().join(',')!=='bytes,kind,path')throw Error('original not delivered')
+      hashes.push(createHash('sha256').update(bytes).digest('hex'))
+    }
+    delta(id,'ORIGINAL_SHA256 '+hashes.join(' '));result(msg.id,{stopReason:'end_turn'});return
+  }
   if(mode==='brief'){
     const prompt=p.prompt.map(x=>x.text||'').join('\n')
     const scenario=await readFile(join(work,'scenario'),'utf8'),compose=prompt.startsWith('Compose the final brief')

@@ -121,10 +121,12 @@ test('Telegram routes an owner message through a persistent Codex target', async
       },
     })
     const imageDelivered = await waitFor(() => telegram.sent().some(message =>
-      message.text.includes('echo:inspect-image|localImage:') && message.text.includes('codex-image.jpg'),
+      message.text.includes('echo:inspect-image') && message.text.includes('Local attachment path:') && message.text.includes('|localImage:') && message.text.includes('codex-image.jpg'),
     ), 5_000)
     assert.equal(imageDelivered, true, `image input not delivered: ${JSON.stringify(telegram.sent())}`)
 
+    const pdfBytes=Buffer.from('%PDF-1.7\n%binary\0\xff\n%%EOF','latin1')
+    telegram.setDownloadBytes(pdfBytes)
     telegram.push({
       update_id: 3,
       message: {
@@ -141,6 +143,11 @@ test('Telegram routes an owner message through a persistent Codex target', async
       message.text.includes('Local attachment path:') && message.text.includes('report.pdf'),
     ), 5_000)
     assert.equal(documentDelivered, true, `document path not delivered: ${JSON.stringify(telegram.sent())}`)
+    const docInput=JSON.parse(readFileSync(statePath,'utf8')).requests.filter((q:any)=>q.method==='turn/start').at(-1).params.input
+    assert.equal(docInput.length,1)
+    const pdfPath=docInput[0].text.split('Local attachment path: ')[1]
+    assert.ok(pdfPath.startsWith(join(workspace,'.telegram-attachments/codex-main/in-')))
+    assert.deepEqual(readFileSync(pdfPath),pdfBytes)
 
     push(4, 'to codex-main: approve-me')
     assert.equal(await waitFor(() => telegram.sent().some(message => message.text.includes('requests approval 1')), 5_000), true)

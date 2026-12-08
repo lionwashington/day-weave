@@ -1,4 +1,6 @@
 import type { AppServerClient } from './app-server-client.ts'
+import {dirname,join} from 'node:path'
+import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
 import type { RuntimeTarget, RuntimeTargetMessage } from '../targets.ts'
 
@@ -46,13 +48,13 @@ function messageItemBoundary(left: string, right: string): string {
 }
 
 /** Map a platform message to the current Codex App Server UserInput schema. */
-export function buildCodexTurnInput(source: RuntimeTargetMessage): CodexUserInput[] {
+export function buildCodexTurnInput(source: RuntimeTargetMessage,platform?:ChannelPlatform): CodexUserInput[] {
   const attachments = source.attachments?.length
     ? source.attachments
     : source.meta.attachment_path?.trim()
       ? [{ path: source.meta.attachment_path.trim(), kind: source.meta.attachment_kind?.trim() ?? '' }]
       : []
-  const files = attachments.filter(({ path, kind }) => {
+  const files = platform==='telegram'?attachments:attachments.filter(({ path, kind }) => {
     const normalizedKind = kind.toLowerCase()
     return !(normalizedKind === 'photo' || normalizedKind === 'image' || normalizedKind === 'sticker' || IMAGE_EXTENSIONS.test(path))
   })
@@ -68,7 +70,9 @@ export function buildCodexTurnInput(source: RuntimeTargetMessage): CodexUserInpu
   const input: CodexUserInput[] = [{ type: 'text', text, text_elements: [] }]
   for (const attachment of attachments) {
     const kind = attachment.kind.toLowerCase()
-    if (kind === 'photo' || kind === 'image' || kind === 'sticker' || IMAGE_EXTENSIONS.test(attachment.path)) {
+    // Telegram documents and stickers can contain arbitrary bytes (including
+    // animated/video stickers). Never make delivery depend on an image decoder.
+    if (kind === 'photo' || kind === 'image' || (platform!=='telegram' && (kind === 'sticker' || IMAGE_EXTENSIONS.test(attachment.path)))) {
       input.push({ type: 'localImage', path: attachment.path })
     }
   }
@@ -280,6 +284,10 @@ export class CodexChannelTarget implements RuntimeTarget {
       if (!this.connected || !this.options.client.running) await this.connect()
       binding = await this.ensureBinding()
       await this.waitUntilThreadIdle()
+      if(this.options.platform==='telegram'){
+        const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind||'file'}]:[]
+        if(files.length)source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
+      }
       this.activeSource = source
       let text = ''
       let lastAgentMessageItemId = ''
@@ -381,7 +389,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       void completed.catch(() => {})
       const started = await this.options.client.request('turn/start', {
         threadId: binding.runtimeSessionId,
-        input: buildCodexTurnInput(source),
+        input: buildCodexTurnInput(source,this.options.platform),
         approvalPolicy: 'never',
         sandboxPolicy: DANGER_FULL_ACCESS,
       }, this.options.turnStartTimeoutMs ?? 10 * 60_000)

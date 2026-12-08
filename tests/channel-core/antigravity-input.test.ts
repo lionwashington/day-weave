@@ -2,11 +2,30 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {basename,join} from 'node:path'
 import {AntigravityTarget} from '../../channels/core/src/antigravity-target.ts'
 import {pdfExcerpt} from '../../channels/core/src/attachment-pdf.ts'
 import {syntheticPdf} from './pdf-fixture.ts'
 import {book} from './office-fixture.ts'
+test('Telegram originals: one ordered manifest, no extracted bytes, optional image preview and no symlink escapes',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'tg-originals-')),dir=join(root,'cache');mkdirSync(dir)
+  try{
+    const a=new AntigravityTarget('fixture','unused','gen',{cwd:root,threadId:'f',model:'gemini-test'},dir,async()=>{},undefined,true)
+    const png=Buffer.from('89504e470d0a1a0a1122','hex'),members=[
+      ['scan.pdf','document',syntheticPdf(['DO_NOT_INLINE'])],['photo.png','photo',png],['office.xlsx','document',book()],
+      ['movie.mp4','video',Buffer.from([0,255])],['voice.ogg','voice',Buffer.from([0,128])],['unread.bin','file',Buffer.alloc(0)],
+      ['animated.tgs','sticker',Buffer.from([31,139])],['music','audio',Buffer.from([3])],
+    ] as const
+    const attachments=members.map(([name,kind,b])=>{const path=join(dir,name);writeFileSync(path,b);return {path,kind}})
+    const result=await a.inputs({content:'one request',meta:{},attachments})
+    assert.doesNotMatch(result.content,/DO_NOT_INLINE|extracted text/);assert.deepEqual(result.images,[{type:'image',mimeType:'image/png',data:png.toString('base64')}])
+    const manifest=JSON.parse(result.content.split('\n').at(-1)!)
+    assert.ok(manifest.every((f:any)=>f.path.startsWith(join(root,'.telegram-attachments/fixture/in-'))))
+    assert.deepEqual(manifest.map((f:any)=>({...f,path:basename(f.path)})),members.map(([path,kind,b])=>({path,kind,bytes:b.length})))
+    writeFileSync(join(root,'outside'),'private');symlinkSync(join(root,'outside'),join(dir,'link'))
+    for(const path of [join(root,'outside'),join(dir,'link'),dir])await assert.rejects(a.inputs({content:'',meta:{attachment_path:path,attachment_kind:'document'}}))
+  }finally{rmSync(root,{recursive:true,force:true})}
+})
 test('ordered, bounded image inputs: do not forward image filenames, unsupported media or symlink escapes',async()=>{
   const root=mkdtempSync(join(tmpdir(),'agy-images-')),files=join(root,'allowed');mkdirSync(files)
   try{

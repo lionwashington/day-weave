@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,15 +149,17 @@ test('maps an ordered image batch into one turn/start input', async () => {
     if (method === 'turn/start') observedInput = params.input
     return request(method, params, timeoutMs)
   }) as AppServerClient['request']
+  const cache=join(dir,'attachments');mkdirSync(cache);for(const n of ['one.jpg','two.png'])writeFileSync(join(cache,n),n)
   await target(dir, appServer, events).deliver({
     content: 'compare together', meta: {},
     attachments: [
-      { path: '/synthetic/one.jpg', kind: 'photo' },
-      { path: '/synthetic/two.png', kind: 'image' },
+      { path: join(cache,'one.jpg'), kind: 'photo' },
+      { path: join(cache,'two.png'), kind: 'image' },
     ],
   })
   assert.deepEqual(observedInput.map(item => item.type), ['text', 'localImage', 'localImage'])
-  assert.deepEqual(observedInput.slice(1).map(item => item.path), ['/synthetic/one.jpg', '/synthetic/two.png'])
+  assert.ok(observedInput.slice(1).every(x=>x.path.startsWith(join(dir,'.telegram-attachments/codex-main/in-'))))
+  assert.deepEqual(observedInput.slice(1).map(x=>readFileSync(x.path,'utf8')),['one.jpg','two.png'])
   await appServer.stop()
 })
 
