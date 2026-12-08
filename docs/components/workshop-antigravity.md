@@ -204,6 +204,16 @@ Do not delete the native session.
   Use `calendarAccounts` to restrict calendar operations to a subset of mail aliases. The wrapper may load
   its 0600 keyring environment in that subprocess only. Use separate local service
   accounts/scopes where appropriate; not the Google model's subscription credentials.
+* **Calendar writes:** create needs `account`, `calendar`, `summary`, `from` and `to`.
+  Update needs `account`, `calendar`, `id` and at least one change; omitted fields
+  are untouched. `description` accepts multiline text; an explicit empty string clears it.
+  `"reminders":{"overrides":[{"method":"popup","minutes":60}]}` replaces the **entire**
+  reminder list (1–5 distinct integer offsets, 0–40320 minutes). For example,
+  use 1440, 180, 120 and 60 minutes for four popups. Only
+  `"reminders":{"useDefault":true}` explicitly removes overrides and restores calendar
+  defaults. It does **not** disable all notifications. Empty lists, other methods,
+  location and arbitrary Google fields are not accepted. Existing write approval
+  and account rules are unchanged.
 * **Review mode and non-owner requests:** `unattended` is an optional explicit subset of enabled reads
   (and optionally the bounded wellness refresh). It matches the official ACP
   structured tool name for this gateway, not an untrusted display title. Unknown

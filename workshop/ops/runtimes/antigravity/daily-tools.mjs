@@ -50,9 +50,23 @@ add('gmail_get','Get a Gmail message.',{...account,id:ident},(a,c)=>gog(c,a,['gm
 add('gmail_thread','Get a whole Gmail conversation, not just one message.',{...account,id:ident},(a,c)=>gog(c,a,['gmail','thread','get',a.id]))
 add('gmail_send','Send after operator confirmation; optional reply-to message id.',{...account,to:z.email(),subject:word,body:z.string().min(1).max(16384),reply_to:ident.optional()},(a,c)=>gog(c,a,['gmail','send','--to',a.to,'--subject',a.subject,'--body',a.body,...(a.reply_to?['--reply-to-message-id',a.reply_to]:[])]),true)
 add('calendar_list','List events in the selected date window.',{...account,...span},(a,c)=>gog(c,a,['calendar','events','--from',a.from,'--to',a.to]))
-const event={...account,calendar:word,summary:word,from:stamp,to:stamp}
-add('calendar_create','Create a calendar event after review.',event,(a,c)=>gog(c,a,['calendar','create',a.calendar,'--summary',a.summary,'--from',a.from,'--to',a.to]),true)
-add('calendar_update','Update an event after review.',{...event,id:ident},(a,c)=>gog(c,a,['calendar','update',a.calendar,a.id,'--summary',a.summary,'--from',a.from,'--to',a.to]),true)
+const calendarTarget={...account,calendar:word}
+const popup=z.strictObject({method:z.literal('popup'),minutes:z.number().int().min(0).max(40320)})
+const overrides=z.array(popup).min(1).max(5).refine(xs=>new Set(xs.map(x=>x.minutes)).size===xs.length,'duplicate reminder').meta({uniqueItems:true})
+const eventExtras={
+ description:z.string().max(8192).regex(/^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/).optional().describe('Multiline event notes. On update, omit to preserve, or send "" to clear.'),
+ reminders:z.union([z.strictObject({overrides}),z.strictObject({useDefault:z.literal(true)})]).optional().describe('Replace all custom reminders with 1–5 distinct popup overrides (minutes before start); useDefault:true explicitly restores calendar defaults. Omit to preserve on update.'),
+}
+function eventWrite(a,c,update){
+ const flags=[]
+ for(const k of ['summary','from','to','description'])if(a[k]!==undefined)flags.push('--'+k+'='+a[k])
+ if(a.reminders?.useDefault)flags.push('--reminder=')
+ else if(a.reminders)for(const {minutes} of a.reminders.overrides)flags.push('--reminder=popup:'+minutes+'m')
+ if(!flags.length)throw Error('empty_calendar_patch')
+ return gog(c,a,['calendar',update?'update':'create',a.calendar,...(update?[a.id]:[]),...flags])
+}
+add('calendar_create','Create a calendar event after review.',{...calendarTarget,summary:word,from:stamp,to:stamp,...eventExtras},(a,c)=>eventWrite(a,c,false),true)
+add('calendar_update','Patch only supplied event fields after review; provide at least one change.',{...calendarTarget,id:ident,summary:word.optional(),from:stamp.optional(),to:stamp.optional(),...eventExtras},(a,c)=>eventWrite(a,c,true),true)
 add('calendar_delete','Delete only the confirmed event.',{...account,calendar:word,id:ident},(a,c)=>gog(c,a,['calendar','delete',a.calendar,a.id,'--force']),true)
 export const catalog=actions
 export async function invokeDaily(name,args,c){

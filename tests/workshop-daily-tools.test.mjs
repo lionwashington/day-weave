@@ -75,6 +75,57 @@ test('calendar subset limits credentials per operation and advertises only safe 
  assert.ok(!(await call('calendar_list',{account:'demo',from:'2031-01-01',to:'2031-01-02'})).isError)
  assert.ok((await call('gmail_get',{account:'demo',id:'--help'})).isError)
 })
+const eventTarget={account:'demo',calendar:'primary'}, eventKey={...eventTarget,id:'fixture'}
+const eventTime={summary:'Fixture',from:'2031-04-01T12:00:00Z',to:'2031-04-01T13:00:00Z'}
+const fourPopups={overrides:[1440,180,120,60].map(minutes=>({method:'popup',minutes}))}
+test('calendar patch wire schema, strict input, permissions and scoped argument vectors',async t=>{
+ let allow=false
+ const {c,call,data}=await setup(t,f=>({policy:{...f.policy,calendarAccounts:['demo']},confirm:async()=>allow}))
+ const tools=(await c.listTools()).tools
+ for(const [name,required] of [['calendar_create',['account','calendar','summary','from','to']],['calendar_update',['account','calendar','id']]]){
+  const {inputSchema:s}=tools.find(t=>t.name===name)
+  assert.equal(s.additionalProperties,false);assert.deepEqual(s.required.sort(),required.sort())
+  assert.ok(s.properties.reminders && s.properties.description);assert.ok(!s.properties.location)
+  const fields=name==='calendar_create'?{...eventTarget,...eventTime}:eventKey
+  assert.equal((await call(name,{...fields,reminders:fourPopups})).isError,true)
+ }
+ allow=true
+ for(const patch of [{},{location:'nowhere'},{description:null},{description:'bad\0text'},{description:'a'.repeat(8193)},
+  {reminders:null},{reminders:[]},{reminders:{overrides:[]}},{reminders:{useDefault:false}},{reminders:{useDefault:true,...fourPopups}},
+  ...[[1,1],[1,2,3,4,5,6],[-1],[40321],[1.5],['60']].map(xs=>({reminders:{overrides:xs.map(minutes=>({minutes,method:'popup'}))}})),
+  ...[{method:'email',minutes:60},{method:'popup',minutes:60,extra:1}].map(x=>({reminders:{overrides:[x]}})),
+  {summary:'test',account:'other'},{from:eventTime.to,to:eventTime.from}]){
+  assert.equal((await call('calendar_update',{...eventKey,...patch})).isError,true,JSON.stringify(patch))
+ }
+ assert.equal((await call('calendar_create',{...eventTarget,description:'only notes'})).isError,true)
+ const text='--location=not-a-flag\n物品 A\n物品 B'
+ const patch=await data('calendar_update',{...eventKey,description:text,reminders:fourPopups})
+ assert.deepEqual(patch.args,['primary','fixture','--description='+text,...[1440,180,120,60].map(n=>'--reminder=popup:'+n+'m')])
+ const edge={overrides:[0,1,2,3,40320].map(minutes=>({method:'popup',minutes}))}
+ assert.equal((await data('calendar_update',{...eventKey,reminders:edge})).args.length,7)
+})
+test('real gog dry-run behind MCP: create, update, omitted fields, explicit reset vs clear', {skip:!existsSync('/usr/local/bin/gogcli')}, async t=>{
+ const {data}=await setup(t,async f=>{
+  const wrapper=join(f.dir,'dry-run-only')
+  await writeFile(wrapper,'#!/bin/sh\nexec /usr/local/bin/gogcli --dry-run "$@"\n',{mode:0o700})
+  return {policy:{...f.policy,gog:wrapper},confirm:async()=>true}
+ })
+ const notes='Sample\n- A\n- B',extras={description:notes,reminders:fourPopups}
+ async function request(name,input){
+  const result=await data(name,input);assert.equal(result.dry_run,true)
+  return result.request[name==='calendar_update'?'patch':'event']
+ }
+ const event=await request('calendar_create',{...eventTarget,...eventTime,...extras})
+ assert.equal(event.description,notes);assert.deepEqual(event.reminders,{useDefault:false,...fourPopups})
+ assert.deepEqual(await request('calendar_update',{...eventKey,...extras}),{description:notes,reminders:event.reminders})
+ for(const [input,expected] of [[{summary:'Changed'},{summary:'Changed'}],[{description:''},{description:''}],
+   [{reminders:{useDefault:true}},{reminders:{useDefault:true}}]]){
+   assert.deepEqual(await request('calendar_update',{...eventKey,...input}),expected)
+ }
+ for(const [field,key] of [['from','start'],['to','end']]){
+  assert.deepEqual(Object.keys(await request('calendar_update',{...eventKey,[field]:eventTime[field]})),[key])
+ }
+})
 test('bound account with only mail search projects that operation, not writes or calendar',async t=>{
  const {call,data}=await setup(t,f=>({policy:{...f.policy,daily:['skill_read','skill_list','gmail_search','google_accounts']}}))
  assert.deepEqual((await data('skill_list')).filter(n=>['mail','calendar'].includes(n)),['mail'])
