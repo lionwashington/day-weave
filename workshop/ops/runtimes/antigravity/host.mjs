@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
 import {receipts} from './turn-outcome.mjs'
+import {peerReplyGrant} from './peer-reply.mjs'
 import {briefMode,briefGuide,briefClock,composeBriefGuide,isBriefBody} from './brief-contract.mjs'
 import {todoReview} from './todo-review.mjs'
 import {localJobs,localBriefEnabled,deliverRef} from './local-cron.mjs'
@@ -38,7 +39,7 @@ try {
     const ui=paneConsole()
     let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
     const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
-    let reportApproval, remoteReview, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
+    let reportApproval, remoteReview, peerReply=null, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
       if(closing||!busy||!turnKey){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
@@ -84,6 +85,9 @@ try {
         // Turn provenance, not prompt content, controls owner authority.
         // Argument/schema checks, optimistic concurrency and no replay still apply.
         if(ownerTurn)return true
+        const claimed=peerReply?.claim(tool,args)
+        if(claimed===true)return true
+        if(claimed)return refuse(claimed)
         if(review&&(tool==='send_to_channel'||todo&&review.todo)){
           const {target,text}=preview
           if(!todo&&(typeof target!=='string'||!/^[a-z][a-z0-9_-]{0,63}$/.test(target)||target==='all'||target===name||
@@ -142,7 +146,7 @@ try {
     try{await ready()}catch(err){if(!saved)throw err}
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
-    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false) {
+    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName) {
       if(frozen||closing||busy)abort('busy')
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
       ui.write('['+source+']'+(ui.show()?' '+(Array.isArray(input)?input.find(x=>x.type==='text')?.text||'[media]':input):' (private)'))
@@ -150,11 +154,13 @@ try {
       peerShellTurn=permissions==='codex'&&policy?.peerShell===true&&verifiedPeer===true
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
       const briefRun=briefMode(input)
+      peerReply=verifiedPeer===true&&source==='channel'&&!briefRun&&!verified?peerReplyGrant({policy,mate:name,caller:peerName}):null
       activeBrief=!!briefRun
       unattendedBrief=activeBrief&&briefRun!=='interactive'&&!verified
       declinedShell=false;composeOnly=false
       const clock=briefRun?briefClock():null
-      const payload=policy||briefRun?[{type:'text',text:guide+(briefRun?'\n'+briefGuide(briefRun,clock,ownerTurn):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
+      const replyGuide=peerReply?' When the delegating mate requests a report, send it once via send_to_channel to '+peerReply.target+' (maximum 3000 characters). Do not send unsolicited acknowledgements or repeat a send.':''
+      const payload=policy||briefRun?[{type:'text',text:guide+replyGuide+(briefRun?'\n'+briefGuide(briefRun,clock,ownerTurn):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
       const rec=receipts();let body=''
       reportApproval=({operation,outcome})=>rec.add(operation,outcome);remoteReview=review
       function finish(interrupted=false){
@@ -190,7 +196,7 @@ try {
         if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
         ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
       }
-      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
+      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;peerReply=null;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }
     function schedule(source,fn,first=false){
       if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
@@ -239,7 +245,7 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,todoReview:canReviewTodo=false}=JSON.parse(s)
+        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -261,7 +267,7 @@ try {
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName)
         })
         return finish(200,{kind:'final',text:answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}

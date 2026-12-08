@@ -290,7 +290,17 @@ LAB_PLAYWRIGHT_DEPS and LAB_CHROME enable the real optional services. Check
 the skip count. The explicit `labs/antigravity-acp/test/live-daily.mjs` acceptance
 requires the authenticated, subscription-only network namespace, a synthetic /work
 and a read-only source mount; it is not a production smoke command.
-### Unattended delegated shell (Linux)
+
+### Verified peer delegations (Linux)
+
+To allow a delegated mate to **report back** without a console approval, set
+`"peerReplies": {"reviewer": ["editor"]}` in its private tool policy. Only
+when the channel verifies a direct request **from editor to reviewer** may
+reviewer explicitly call `send_to_channel` once back to editor in that turn
+(nonblank text, at most 3000 characters). No unsolicited automatic forwarding,
+broadcast, new recipient, second send, scheduled job or other MCP write is
+authorized by this setting. An uncertain send is not retried. The route is
+opt-in, independent of shell access, and requires the codex permission mode.
 
 Set `"peerShell": true` in the owner-private `antigravity-tools/.default.json`
 to opt in for mates inheriting this policy, or in a mate's own policy. Default

@@ -129,7 +129,7 @@ export class AntigravityTarget {
         // Telegram uses its owner-DM review signal. Only actual Lark ingress may
         // forward Lark's authenticated owner marker; never infer it from text.
         const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,
-          ...(source.meta.source==='cc' && source.meta.workshop_peer_verified==='true' ? {verifiedPeer:true} : {}),
+          ...(source.meta.source==='cc' && source.meta.workshop_peer_verified==='true' ? {verifiedPeer:true,verifiedPeerName:source.meta.from_channel} : {}),
           ...(this.larkIngress && source.meta.lark_verified_owner==='true' ? {verifiedOwner:true} : {})})
         let started=false,done=false
         for await(const line of createInterface({input:res})){

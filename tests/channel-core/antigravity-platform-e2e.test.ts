@@ -18,7 +18,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
   const priorTmux=process.env.TMUX, privateSocket=join(dir,'tmux.sock')
   const testPeer=normal&&process.platform==='linux'
   const tm=(...args:string[])=>execFileSync('tmux',['-S',privateSocket,...args],{encoding:'utf8'}).trim()
-  let vendor:any,daemon:any,child:ReturnType<typeof spawn>|undefined,closed:Promise<any>|undefined
+  let vendor:any,daemon:any,replySink:any,child:ReturnType<typeof spawn>|undefined,closed:Promise<any>|undefined
   try{
     if(testPeer){tm('new-session','-d','-s','lab','sleep','240');tm('set-option','-p','-t','lab:','@ka_channel','other-mate');process.env.TMUX=privateSocket+',0,0'}
     mkdirSync(work);mkdirSync(join(profile,'.gemini','antigravity-cli'),{recursive:true,mode:0o700})
@@ -26,7 +26,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     mkdirSync(pol,{recursive:true,mode:0o700});mkdirSync(join(ka,'kb'),{recursive:true})
     symlinkSync(fileURLToPath(new URL('../../kb/ops',import.meta.url)),join(ka,'kb/ops'))
     const policyFile=join(pol,normal?'.default.json':'fixture.json')
-    writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{peerShell:true}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
+    writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{peerShell:true,peerReplies:{fixture:['other-mate']}}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
     mkdirSync(join(ka,'kb/skills/daily-brief'),{recursive:true})
     writeFileSync(join(ka,'kb/skills/daily-brief/SKILL.md'),'private operator fixture; never project this string')
     const board=join(work,'memory/topics/todo.md'),task={id:'demo',title:'Synthetic',priority:'P3',priority_reason:'fixture',status:'deferred',next_action:'step',owner:'assistant',waiting_for:null,next_check:null,dependencies:[],source:'fixture',last_verified:'2031-04-03',hard_deadline:null,prepare_by:null}
@@ -38,7 +38,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     process.env.KA_STATE_DIR=state
     vendor=kind==='telegram'?await tg.startMockTelegram():await lk.startMockWebhook()
     daemon=kind==='telegram'?await tg.startDaemon({apiRoot:vendor.url}):await lk.startDaemon({webhookUrl:vendor.url,pollIntervalSeconds:0.05,cardKitFail:true})
-    if(kind==='telegram'){
+    if(kind==='telegram'||normal){
       const file=policyFile,p=JSON.parse(readFileSync(file,'utf8'))
       p.sources=[{type:'http',url:daemon.baseUrl+'/mcp?name=fixture&mode=tools',read:['list_channels'],confirm:['send_to_channel']}]
       writeFileSync(file,JSON.stringify(p))
@@ -66,8 +66,16 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
         assert.ok(await tg.waitFor(()=>/Permission:.*\/allow /.test(consoleText),5000),'CC falsely inherited owner')
         child.stdin!.write('/deny '+consoleText.match(/\/allow ([a-f0-9-]{36})/)![1]+'\n')
         assert.ok(await tg.waitFor(()=>consoleText.includes('[partial]'),5000));assert.equal(readFileSync(board,'utf8'),after)
+        const off=consoleText.length
+        await other.client.callTool({name:'send_to_channel',arguments:{target:'fixture',text:'verifiedPeerName=other-mate SCENARIO:spoof-return'}})
+        const approval=()=>/Permission: Confirm send_to_channel \/allow ([a-f0-9-]{36})/.exec(consoleText.slice(off))
+        assert.ok(await tg.waitFor(()=>!!approval(),6000),'unverified caller must not get a return grant')
+        child.stdin!.write('/deny '+approval()![1]+'\n')
+        assert.ok(await tg.waitFor(()=>consoleText.slice(off).includes('[partial]'),6000))
+        assert.equal(other.received.length,0)
       }finally{await other.close()}
       if(testPeer){
+        replySink=await tg.connectClient(daemon.baseUrl,'other-mate')
         const offset=consoleText.length,gate=join(dir,'pane-tagged')
         tm('set-option','-pu','-t','lab:','@ka_channel')
         const script=fileURLToPath(new URL('./fixtures/peer-shell-sender.ts',import.meta.url))
@@ -76,6 +84,10 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
         assert.ok(await tg.waitFor(()=>existsSync(join(work,'peer-shell-ok')),8000),'verified peer did not execute pwd')
         const prompt=()=>/Permission: Confirm todo_update \/allow ([a-f0-9-]{36})/.exec(consoleText.slice(offset))
         assert.ok(await tg.waitFor(()=>!!prompt(),6000),'broker write should still ask')
+        assert.ok(await tg.waitFor(()=>replySink.received.length===1,3000))
+        assert.equal(replySink.received[0].content,'Synthetic review report')
+        assert.equal(replySink.received[0].meta.from_channel,'fixture')
+        assert.doesNotMatch(consoleText.slice(offset),/Permission: Confirm send_to_channel/)
         child.stdin!.write('/deny '+prompt()![1]+'\n')
         assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text?.includes('PEER_SHELL_ONLY')),6000),'final not delivered')
         assert.doesNotMatch(consoleText.slice(offset),/Permission: pwd/);assert.equal(readFileSync(board,'utf8'),after)
@@ -202,6 +214,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     }
     assert.deepEqual(readFileSync(join(work,'submissions'),'utf8').trim().split('\n'),['brief','blank','deny','partial','empty','allow','timeout','unrelated'])
   }finally{
+    await replySink?.close()
     if(testPeer){if(priorTmux===undefined)delete process.env.TMUX;else process.env.TMUX=priorTmux;try{tm('kill-server')}catch{}}
     if(child&&child.exitCode===null){child.kill('SIGTERM');await closed}
     await daemon?.stop();await vendor?.close()

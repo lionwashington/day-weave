@@ -22,7 +22,8 @@ const Source=z.discriminatedUnion('type',[z.strictObject({type:z.literal('http')
 const Schema=z.strictObject({version:z.literal(1),permissions:z.enum(['codex','review']).default('codex'),skills:names.default([]),daily:names.default([]),unattended:names.default([]),sources:z.array(Source).max(32).default([]),gog:abs.optional(),gogConfig:abs.optional(),gogData:abs.optional(),calendarAccounts:names.optional(),pdfPython:abs.optional(),documents:names.default([]),accounts:z.record(id,z.string().min(1).max(254)).default({}),serviceHome:abs.optional()})
 const fail=()=>{throw Error('invalid_tool_policy')}
 export function parsePolicy(raw){
- const p=Schema.extend({peerShell:z.boolean().default(false)}).parse(raw),all=new Set()
+ const mateName=z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).refine(n=>n!=='all')
+ const p=Schema.extend({peerShell:z.boolean().default(false),peerReplies:z.record(mateName,z.array(mateName).max(64)).optional()}).parse(raw),all=new Set()
  if(p.calendarAccounts?.some(a=>!Object.hasOwn(p.accounts,a)))fail()
  for(const n of [...p.daily,...p.sources.flatMap(s=>[...s.read,...s.confirm])]){
   if(all.has(n))fail();all.add(n)
@@ -62,7 +63,7 @@ export async function loadPolicy(config,mate,cwd){
 }
 const asText=text=>({content:[{type:'text',text}]})
 const error=code=>({...asText(code),isError:true})
-const deniedCodes=new Map([['invalid','invalid_or_unreviewable_change'],['stale','board_changed'],['overlap','another_review_pending'],['disconnected','confirmation_unavailable']])
+const deniedCodes=new Map([['invalid','invalid_or_unreviewable_change'],['already_attempted','peer_reply_already_attempted'],['stale','board_changed'],['overlap','another_review_pending'],['disconnected','confirmation_unavailable']])
 export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,isActive=()=>true,isBriefActive=()=>false,onResult=()=>{}}){
  if(!policy)return {servers:[],close:async()=>{}}
  const p=parsePolicy(policy),privateHome=p.serviceHome?null:await mkdtemp(join(tmpdir(),'workshop-tools-'))

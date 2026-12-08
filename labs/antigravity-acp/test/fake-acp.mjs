@@ -114,12 +114,21 @@ async function handle(msg){
     const list=await rpc('tools/list',{},2);if(!list.result.tools.some(t=>t.name==='todo_plan'))throw Error('missing daily tool')
     const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
     const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
+    const report=()=>rpc('tools/call',{name:'send_to_channel',arguments:{target:'other-mate',text:'Synthetic review report'}},20)
+    if(p.prompt.at(-1).text.includes('SCENARIO:spoof-return')){
+      const res=await report()
+      if(!res.result.isError)throw Error('unverified peer got reply privilege')
+      result(msg.id,{stopReason:'cancelled'});return
+    }
     if(p.prompt.at(-1).text.includes('SCENARIO:peer-shell')){
       forward=async granted=>{
         if(!granted)throw Error('delegated shell was not granted')
         const path=execFileSync('pwd',['-P'],{encoding:'utf8'}).trim()
         if(path!==work)throw Error('wrong cwd')
         await writeFile(join(work,'peer-shell-ok'),'yes',{flag:'wx'})
+        if((await report()).result.isError)throw Error('verified peer report was refused')
+        const repeat=(await report()).result
+        if(!repeat.isError||!repeat.content[0].text.includes('peer_reply_already_attempted'))throw Error('repeat report not suppressed')
         // A shell grant is not owner authority for direct MCP writes.
         const board=await readFile(join(work,'memory/topics/todo.md'),'utf8')
         const task=JSON.parse(board.match(/^```todo-task\n([\s\S]*?)\n```/m)[1]);task.next_action='peer attempted write'

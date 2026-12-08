@@ -6,7 +6,8 @@ export function receipts(){
  return {
   add(operation,outcome){
    const label=Object.hasOwn(names,operation)?names[operation]:names.tool
-   const msg=Object.hasOwn(reasons,outcome)?'有一步未执行：'+label+'（'+reasons[outcome]+'）。':
+   const msg=outcome==='already_attempted'?'本轮已尝试回传结果，未重复发送。':
+    Object.hasOwn(reasons,outcome)?'有一步未执行：'+label+'（'+reasons[outcome]+'）。':
     outcome==='failed'?'未取得成功回执：'+label+'；请先核实结果，不会自动重试。':
     outcome==='success'?'已收到成功回执：'+label+'。':null
    if(msg)seen.add(msg)
