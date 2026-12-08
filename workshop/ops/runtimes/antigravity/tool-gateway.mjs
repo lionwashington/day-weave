@@ -22,7 +22,7 @@ const Source=z.discriminatedUnion('type',[z.strictObject({type:z.literal('http')
 const Schema=z.strictObject({version:z.literal(1),permissions:z.enum(['codex','review']).default('codex'),skills:names.default([]),daily:names.default([]),unattended:names.default([]),sources:z.array(Source).max(32).default([]),gog:abs.optional(),gogConfig:abs.optional(),gogData:abs.optional(),calendarAccounts:names.optional(),pdfPython:abs.optional(),documents:names.default([]),accounts:z.record(id,z.string().min(1).max(254)).default({}),serviceHome:abs.optional()})
 const fail=()=>{throw Error('invalid_tool_policy')}
 export function parsePolicy(raw){
- const p=Schema.parse(raw),all=new Set()
+ const p=Schema.extend({peerShell:z.boolean().default(false)}).parse(raw),all=new Set()
  if(p.calendarAccounts?.some(a=>!Object.hasOwn(p.accounts,a)))fail()
  for(const n of [...p.daily,...p.sources.flatMap(s=>[...s.read,...s.confirm])]){
   if(all.has(n))fail();all.add(n)

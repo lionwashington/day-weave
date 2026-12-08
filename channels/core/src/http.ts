@@ -10,6 +10,7 @@
 // app.listen() (+ EADDRINUSE singleton) — kept platform-side so the listen/port
 // lifecycle stays with the process owner.
 import express from 'express'
+import { scopeMateRequest } from './local-mate-peer.ts'
 import { randomUUID } from 'crypto'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { log } from './log.ts'
@@ -30,6 +31,7 @@ import { runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts
 export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeManager) {
   const app = express()
   app.use(express.json({ limit: '5mb' }))
+  app.use('/mcp', (req, _res, next) => scopeMateRequest(req,req.body?.method,req.body?.params?.name,next))
 
   app.all('/mcp', async (req, res) => {
     const sessionId = (req.headers['mcp-session-id'] as string | undefined) ?? undefined

@@ -290,3 +290,15 @@ LAB_PLAYWRIGHT_DEPS and LAB_CHROME enable the real optional services. Check
 the skip count. The explicit `labs/antigravity-acp/test/live-daily.mjs` acceptance
 requires the authenticated, subscription-only network namespace, a synthetic /work
 and a read-only source mount; it is not a production smoke command.
+### Unattended delegated shell (Linux)
+
+Set `"peerShell": true` in the owner-private `antigravity-tools/.default.json`
+to opt in for mates inheriting this policy, or in a mate's own policy. Default
+is false. In `permissions: codex` a direct, live Workshop mate can then delegate
+a native shell operation without an extra pane approval. The daemon checks the
+actual loopback TCP client against the sending tmux pane's process tree (Linux
+`ss` and procfs); missing proof, browser/proxy requests and broadcasts do not
+qualify. Telegram and Lark use the same check. This does not mark the turn as
+owner-authored or grant broker write approval. Untrusted briefs and review-mode
+mates retain their existing safeguards. Shell runs with the OS user's normal
+access, not a read-only file scope: enable only when you trust the sending mates.

@@ -1,5 +1,6 @@
-// A synthetic protocol peer, no external API, credentials or shell execution.
+// A synthetic protocol peer; no vendor API or credentials. Shell parity uses only pwd in the test workspace.
 import {createInterface} from 'node:readline'
+import {execFileSync} from 'node:child_process'
 import {appendFile,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
@@ -113,6 +114,22 @@ async function handle(msg){
     const list=await rpc('tools/list',{},2);if(!list.result.tools.some(t=>t.name==='todo_plan'))throw Error('missing daily tool')
     const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
     const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
+    if(p.prompt.at(-1).text.includes('SCENARIO:peer-shell')){
+      forward=async granted=>{
+        if(!granted)throw Error('delegated shell was not granted')
+        const path=execFileSync('pwd',['-P'],{encoding:'utf8'}).trim()
+        if(path!==work)throw Error('wrong cwd')
+        await writeFile(join(work,'peer-shell-ok'),'yes',{flag:'wx'})
+        // A shell grant is not owner authority for direct MCP writes.
+        const board=await readFile(join(work,'memory/topics/todo.md'),'utf8')
+        const task=JSON.parse(board.match(/^```todo-task\n([\s\S]*?)\n```/m)[1]);task.next_action='peer attempted write'
+        const r=await rpc('tools/call',{name:'todo_update',arguments:{task,expected_hash:createHash('sha256').update(board).digest('hex')}},19)
+        if(!r.result.isError)throw Error('delegation became owner')
+        delta(id,'PEER_SHELL_ONLY');result(msg.id,{stopReason:'end_turn'})
+      }
+      send({id:779,method:'session/request_permission',params:{sessionId:id,toolCall:{kind:'execute',name:'terminal',toolCallId:'call_shell',title:'pwd'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
+      return
+    }
     if(p.prompt.at(-1).text.includes('SCENARIO:parity')){
       const argv=process.argv.slice(3)
       if(argv.includes('--sandbox')||!argv.includes('--gemini-dir')||!argv.includes('--disable-telemetry'))throw Error('wrong launch profile')

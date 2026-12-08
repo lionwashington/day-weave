@@ -11,7 +11,8 @@ import { sanitizeChannelName } from './routing.ts'
 import {
   channelNumberOf, sessionsOf,
 } from './sessions.ts'
-import { onlineTargetListStr, runtimeTargetEntries, targetCount, targetNames } from './targets.ts'
+import { onlineTargetListStr, runtimeTargetEntries, runtimeTargetOf, targetCount, targetNames } from './targets.ts'
+import { localMatePeer } from './local-mate-peer.ts'
 import { CHANNEL_FRESH_MS, PROBE_GRACE_MS } from './probe.ts'
 import { ccLoopGuard, deliverToTarget } from './dispatch.ts'
 import type { Platform } from './platform.ts'
@@ -146,11 +147,12 @@ export function createMcpServer(channelName: string, platform: Platform, options
       counters.ccDispatches++
       log(`cc-dispatch from=${channelName} to=${target} [${count} targets]`)
       ccLoopGuard(channelName, target)
-      // from_channel is the CALLER's daemon-assigned channel (closure-bound), NOT
-      // self-reported → unspoofable.
+      // A routing name alone is not sufficient authority for unattended peer shell.
+      const peerShell = target!=='all' && runtimeTargetOf(target)?.runtime==='antigravity' && await localMatePeer(channelName)
       await Promise.allSettled(names.map(name => deliverToTarget(name, text, {
           source: 'cc',
           from_channel: channelName,
+          ...(peerShell ? {workshop_peer_verified:'true'} : {}),
           ts: Math.floor(Date.now() / 1000),
         }, target)))
       return {

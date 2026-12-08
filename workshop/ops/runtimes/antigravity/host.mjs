@@ -38,7 +38,7 @@ try {
     const ui=paneConsole()
     let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
     const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
-    let reportApproval, remoteReview, ownerTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
+    let reportApproval, remoteReview, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
       if(closing||!busy||!turnKey){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
@@ -58,7 +58,8 @@ try {
       if(!turnKey||closing||composeOnly)return null
       labelTool({...toolCall,sessionUpdate:'tool_call'})
       if(unattendedBrief&&toolCall.kind==='execute'){declinedShell=true;return null}
-      return (ownerTurn||gateway.autoRead?.(toolCall)||gateway.gatedWrite?.(toolCall)||await ask(toolCall.title,null,
+      const nativeShell=peerShellTurn&&toolCall.kind==='execute'&&!String(toolCall.name||'').startsWith('mcp_')
+      return (ownerTurn||nativeShell||gateway.autoRead?.(toolCall)||gateway.gatedWrite?.(toolCall)||await ask(toolCall.title,null,
         toolCall.kind==='execute'?'command':toolCall.kind==='read'?'read':'tool'))?choices[0].optionId:null
     }
     const {loadPolicy,startGateway}=await import('./tool-gateway.mjs')
@@ -139,13 +140,14 @@ try {
       try{return await recovering}finally{recovering=undefined}
     }
     try{await ready()}catch(err){if(!saved)throw err}
-    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
+    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
-    async function turn(input,emit,review,source,verified=source==='pane') {
+    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false) {
       if(frozen||closing||busy)abort('busy')
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
       ui.write('['+source+']'+(ui.show()?' '+(Array.isArray(input)?input.find(x=>x.type==='text')?.text||'[media]':input):' (private)'))
       ownerTurn=permissions==='codex'&&verified===true
+      peerShellTurn=permissions==='codex'&&policy?.peerShell===true&&verifiedPeer===true
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
       const briefRun=briefMode(input)
       activeBrief=!!briefRun
@@ -188,7 +190,7 @@ try {
         if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
         ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
       }
-      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
+      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }
     function schedule(source,fn,first=false){
       if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
@@ -237,7 +239,7 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,images=[],ownerReview=false,verifiedOwner=false,todoReview:canReviewTodo=false}=JSON.parse(s)
+        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,todoReview:canReviewTodo=false}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -259,7 +261,7 @@ try {
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true)
         })
         return finish(200,{kind:'final',text:answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}
