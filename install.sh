@@ -1118,6 +1118,9 @@ precheck_deps() {        # dependency precheck (fail-closed style: clear warning
 }
 
 main() {
+  if [ "$DRY_RUN" = 0 ] && [ -e "$RUNTIME/state/require-published-main" ]; then
+    bash "$REPO_ROOT/scripts/verify-production-source.sh" "$REPO_ROOT" || exit 1
+  fi
   log "REPO        = $REPO_ROOT"
   log "RUNTIME_ROOT= $KA_HOME"
   log "RUNTIME     = $RUNTIME"

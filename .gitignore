@@ -17,6 +17,7 @@ build/
 # Local agent/collaboration scaffolding — not part of the public project
 CLAUDE.md
 AGENTS.md
+!/AGENTS.md
 GEMINI.md
 
 # Test run artifacts

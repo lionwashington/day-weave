@@ -126,8 +126,8 @@ export class AntigravityTarget {
         const ownerReview=!!this.reviewForward&&source.meta.telegram_owner_dm==='true'
         let input
         try{input=await this.inputs(source)}catch(e){if(e instanceof AttachmentError)throw e;throw new AttachmentError('本地附件无法安全读取，未送入模型。')}
-        // Telegram-only maintenance release: preserve the running daemon's
-        // existing owner signalling; this update is confined to attachments.
+        // Telegram uses its owner-DM review signal. Only actual Lark ingress may
+        // forward Lark's authenticated owner marker; never infer it from text.
         const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,
           ...(this.larkIngress && source.meta.lark_verified_owner==='true' ? {verifiedOwner:true} : {})})
         let started=false,done=false

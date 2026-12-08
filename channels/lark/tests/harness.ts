@@ -102,7 +102,7 @@ export async function startDaemon(opts: {
   }
   if (opts.cardKitFail) env.LARK_MOCK_CARDKIT_FAIL = '1'
   if (opts.cardKitUpdateFail) env.LARK_MOCK_CARDKIT_UPDATE_FAIL = '1'
-  const bundle = process.env.KA_TEST_DAEMON_BUNDLE
+  const bundle = process.env.KA_TEST_LARK_BUNDLE || process.env.KA_TEST_DAEMON_BUNDLE
   const cmd = bundle
     ? ['node', bundle]
     : ['node', '--experimental-strip-types', join(PKG_DIR, '..', 'core', 'src', 'main.ts')]

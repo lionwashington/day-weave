@@ -8,6 +8,11 @@ codexbin=$(realpath "$(command -v codex)")
 mounts=()
 prefix=()
 if [[ -n ${LAB_TELEGRAM_BUNDLE:-} ]];then mounts+=(--ro-bind "$LAB_TELEGRAM_BUNDLE" /tools/telegram.mjs --setenv KA_TEST_TELEGRAM_BUNDLE /tools/telegram.mjs);fi
+if [[ -n ${LAB_LARK_BUNDLE:-} ]];then mounts+=(--ro-bind "$LAB_LARK_BUNDLE" /tools/lark.mjs --setenv KA_TEST_LARK_BUNDLE /tools/lark.mjs);fi
+if [[ -n ${LAB_FIT_DEPS:-} ]];then
+  mkdir -p "$src/kb/skills/coros-health/node_modules"
+  mounts+=(--ro-bind "$LAB_FIT_DEPS" /src/kb/skills/coros-health/node_modules)
+fi
 if [ -n "${LAB_AGY:-}" ];then mounts+=(--ro-bind "$LAB_AGY" /tools/agy --setenv LAB_AGY /tools/agy --setenv DAY_WEAVE_ACP_LAB offline);fi
 if [ -n "${LAB_NPM_CACHE:-}" ];then mounts+=(--ro-bind "$LAB_NPM_CACHE" /sdk-cache);fi
 if [ -n "${LAB_PEER_GATE:-}" ];then

@@ -14,6 +14,9 @@ chat-channel daemon so you can drive agent sessions from Telegram or Lark.
 
 ## What's in here
 
+Development and production use one published baseline; see the
+[branch and release workflow](CONTRIBUTING.md).
+
 A pnpm + sh monorepo, organized by **four functional parts** (capability /
 orchestration / communication / scheduling) plus shared / config / tests:
 
