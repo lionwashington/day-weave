@@ -64,6 +64,7 @@ elif cmd=='display-message':
  if scenario=='vanished': sys.exit(1)
  fmt=args[-1]
  if fmt=='#{pane_id}': print('%1')
+ elif fmt=='#{pane_pid}': print('9876')
  elif fmt=='#{pane_dead}':
   p=root/'polls'; count=int(p.read_text())+1 if p.exists() else 1;p.write_text(str(count))
   print('1' if scenario in ['dead','existing-dead'] or (scenario=='ready-then-exit' and count>1) else '0')
@@ -197,7 +198,15 @@ for (const explicit of [false, true]) test('Antigravity fresh start: '+(explicit
     const base=join(f.env.KA_CONFIG_DIR,'antigravity-launch','test-mate')
     const bin=explicit?join(f.root,'explicit-peer'):join(base,'peer'), profile=explicit?join(f.root,'explicit-profile'):join(base,'profile')
     if(explicit){f.env.KA_AGY_BIN=bin;f.env.KA_AGY_PROFILE=profile}
-    writeFileSync(join(f.root,'bin','curl'),'#!/bin/sh\necho \'{"result":{"alive":true,"threadId":"synthetic","runtime":"antigravity"}}\'\n',{mode:0o755})
+    // The real post-launch barrier checks the exact pane PID and native host
+    // ID first, then matches it to the channel's runtime registration.
+    writeFileSync(join(f.root,'bin','curl'),`#!/bin/sh
+case "$*" in
+  *--unix-socket*) echo '{"alive":true,"pid":9876,"name":"test-mate","id":"synthetic"}';;
+  */session-switch*) echo '{"result":{"alive":true,"threadId":"synthetic","runtime":"antigravity"}}';;
+  *) exit 1;;
+esac
+`,{mode:0o755})
     const r=f.invoke('start','test-mate','--skip-daemon');assert.equal(r.status,0,r.output)
     const command=f.journal().find(a=>a[0]==='new-session').at(-1)
     assert.ok(command.includes('KA_AGY_BIN='+bin+' '));assert.ok(command.includes('KA_AGY_PROFILE='+profile+' '))
