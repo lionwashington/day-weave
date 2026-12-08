@@ -47,7 +47,9 @@ export class AntigravityTarget {
   readonly onEvent:(event:CodexChannelEvent,source:RuntimeTargetMessage)=>Promise<void>
   readonly reviewForward?:import('./platform.ts').Platform['reviewForward']
   readonly originals:boolean
-  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent'],reviewForward?:import('./platform.ts').Platform['reviewForward'],originals=false){
+  private readonly larkIngress:boolean
+  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent'],reviewForward?:import('./platform.ts').Platform['reviewForward'],originals=false,larkIngress=false){
+    this.larkIngress=larkIngress
     this.originals=originals
     this.reviewForward=reviewForward
     this.name=name;this.socket=socket;this.generation=generation;this.registration=registration;this.attachments=attachments;this.onEvent=onEvent
@@ -126,7 +128,8 @@ export class AntigravityTarget {
         try{input=await this.inputs(source)}catch(e){if(e instanceof AttachmentError)throw e;throw new AttachmentError('本地附件无法安全读取，未送入模型。')}
         // Telegram-only maintenance release: preserve the running daemon's
         // existing owner signalling; this update is confined to attachments.
-        const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview})
+        const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,
+          ...(this.larkIngress && source.meta.lark_verified_owner==='true' ? {verifiedOwner:true} : {})})
         let started=false,done=false
         for await(const line of createInterface({input:res})){
           const v=JSON.parse(line)
