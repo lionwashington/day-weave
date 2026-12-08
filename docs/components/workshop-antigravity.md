@@ -82,7 +82,19 @@ to the same native session and confirmed model. No turn is automatically
 resubmitted, even after an uncertain write. Failure to recover the binding or
 subscription does not authorize a new session or a different provider.
 See the confirmation section for the limited owner-DM forward exception.
-Telegram documents and Lark files with a PDF signature are read locally with
+**Telegram:** Codex and Antigravity receive ordered absolute paths to independent,
+byte-preserving copies in their registered workspace:
+`.telegram-attachments/<mate>/in-<batch>/<download-name>`. Use the delivered path,
+not the daemon's retained cache, for terminal reads, local copies or an authorized
+upload. The store has a self-ignoring `.gitignore`; staging refuses tracked
+entries, unsafe directories or an unignored destination. Ordinary Git status and
+add omit the files; never force-add them. This does not change command approval:
+a mate-to-mate turn does not inherit an owner's authority. Photos may also have an inline preview; preview limits
+never discard the path. Telegram does not extract PDF/Office text, unpack ZIP,
+or transcribe media. For camera-original image bytes, send the image as a
+document; Telegram photo messages expose Telegram's own image sizes.
+
+**Lark (unchanged):** Files with a PDF signature are read locally with
 Poppler's `pdftotext` (Ubuntu: `poppler-utils`, macOS: `poppler`; Linux also uses
 `prlimit` from util-linux). Page-numbered text and the original caption are
 sent together. UTF-8 text (including Markdown, CSV/TSV, JSON, code and logs)

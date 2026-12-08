@@ -19,6 +19,8 @@ import { Bot } from 'grammy'
 import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
+import { open, rename, unlink, lstat } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { homedir } from 'os'
@@ -200,18 +202,23 @@ async function sendToTelegram(chatId: string | number, text: string): Promise<st
 
 // Pull the first downloadable attachment off a Telegram message. photo is an
 // array of sizes (last = largest). Returns null for a pure-text message.
-function extractAttachment(msg: any): { fileId: string; fileName: string; kind: string } | null {
-  if (Array.isArray(msg?.photo) && msg.photo.length) {
-    const largest = msg.photo[msg.photo.length - 1]
-    return { fileId: largest.file_id, fileName: `${largest.file_unique_id}.jpg`, kind: 'photo' }
+const declaredSize=(a:any)=>Number.isSafeInteger(a?.file_size)&&a.file_size>=0?{fileSize:a.file_size}:{}
+function extractAttachment(msg: any): { fileId: string; fileName: string; kind: string; fileSize?:number } | null {
+  const photos=msg?.photo?.length?msg.photo:msg?.live_photo?.photo
+  if (Array.isArray(photos) && photos.length) {
+    const largest = photos[photos.length - 1]
+    return { fileId: largest.file_id, fileName: `${largest.file_unique_id}.jpg`, kind: 'photo',...declaredSize(largest) }
   }
-  const kinds = ['document', 'video', 'audio', 'voice', 'animation', 'video_note', 'sticker'] as const
+  const kinds = ['animation','document', 'video', 'audio', 'voice', 'live_photo', 'video_note', 'sticker'] as const
   for (const kind of kinds) {
     const a = msg?.[kind]
     if (a?.file_id) {
-      const ext = kind === 'voice' ? '.ogg' : kind === 'sticker' ? '.webp' : ''
-      return { fileId: a.file_id, fileName: a.file_name || `${a.file_unique_id}${ext}`, kind }
+      const ext = kind === 'voice' ? '.ogg' : kind === 'sticker' ? (a.is_video?'.webm':a.is_animated?'.tgs':'.webp') : ['video','animation','live_photo','video_note'].includes(kind)?'.mp4':''
+      return { fileId: a.file_id, fileName: a.file_name || `${a.file_unique_id}${ext}`, kind,...declaredSize(a) }
     }
+  }
+  for(const a of Object.values(msg??{}) as any[])if(typeof a?.file_id==='string'&&a.file_id){
+    return {fileId:a.file_id,fileName:a.file_name||a.file_unique_id||'file',kind:'file',...declaredSize(a)}
   }
   return null
 }
@@ -246,7 +253,7 @@ const ATTEMPT_TIMEOUT_MS = 4000
 const MAX_DOWNLOAD_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [400, 900]  // wait between attempt 1→2, then 2→3
 
-async function downloadOnce(fileId: string, fileName: string, updateId: number, kind: string): Promise<string> {
+async function downloadOnce(fileId: string, fileName: string, updateId: number, kind: string, expected?:number): Promise<string> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS)
   try {
@@ -262,23 +269,33 @@ async function downloadOnce(fileId: string, fileName: string, updateId: number, 
       err.permanent = res.status >= 400 && res.status < 500  // 4xx: file gone/too big — don't retry
       throw err
     }
-    const buf = Buffer.from(await res.arrayBuffer())
-    mkdirSync(ATTACH_DIR, { recursive: true })
-    const safe = fileName.replace(/[^A-Za-z0-9._-]/g, '_').slice(-100) || 'file'
+    if(!res.body)throw Error('no download body')
+    mkdirSync(ATTACH_DIR, { recursive: true, mode:0o700 })
+    if(!(await lstat(ATTACH_DIR)).isDirectory())throw Error('invalid attachment directory')
+    const chars=Array.from(fileName.replace(/[^\p{L}\p{N}\p{M} ._-]/gu,'_')).slice(-100)
+    while(Buffer.byteLength(chars.join(''))>200)chars.shift()
+    const safe = chars.join('').trim() || 'file'
     const dest = join(ATTACH_DIR, `${updateId}-${safe}`)
-    writeFileSync(dest, buf)
-    log(`attachment saved (${kind}, ${buf.length}B): ${dest}`)
+    const tmp=join(ATTACH_DIR,'.partial-'+randomUUID())
+    const fd=await open(tmp,'wx',0o600)
+    try{
+      await pipeline(res.body,fd.createWriteStream(),{signal:ctrl.signal})
+      const size=(await lstat(tmp)).size
+      if((file.file_size!==undefined&&size!==file.file_size)||(expected!==undefined&&size!==expected))throw Error('incomplete attachment')
+      await rename(tmp,dest)
+      log('attachment saved ('+kind+', '+size+'B)')
+    }finally{await fd.close();await unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e})}
     return dest
   } finally {
     clearTimeout(timer)
   }
 }
 
-async function downloadAttachment(fileId: string, fileName: string, updateId: number, kind: string): Promise<string> {
+async function downloadAttachment(fileId: string, fileName: string, updateId: number, kind: string, expected?:number): Promise<string> {
   let lastErr: any
   for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
     try {
-      return await downloadOnce(fileId, fileName, updateId, kind)
+      return await downloadOnce(fileId, fileName, updateId, kind, expected)
     } catch (e: any) {
       lastErr = e
       const permanent = e?.permanent === true
@@ -318,7 +335,11 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
 
   const refs = orderedUpdates.flatMap(u => {
     const attachment = extractAttachment(u.message)
-    return attachment ? [{ u, attachment }] : []
+    const refs=attachment?[{u,attachment}]:[]
+    // Telegram can expose a Live Photo's still frame and motion as separate files.
+    const motion=u.message?.live_photo
+    if(motion?.file_id && motion.file_id!==attachment?.fileId)refs.push({u,attachment:{kind:'live_photo',fileName:(motion.file_unique_id||'motion')+'.mp4',fileId:motion.file_id,...declaredSize(motion)}})
+    return refs
   })
   const downloaded = await Promise.all(refs.map(async ({ u, attachment }) => {
     const path = await telegramPlatform.fetchAttachment({ ...attachment, updateId: u.update_id })
@@ -592,7 +613,7 @@ export const telegramPlatform: Platform = {
     return msg?.from?.id === OWNER_ID
   },
   fetchAttachment(ref: any): Promise<string> {
-    return downloadAttachment(ref.fileId, ref.fileName, ref.updateId, ref.kind)
+    return downloadAttachment(ref.fileId, ref.fileName, ref.updateId, ref.kind, ref.fileSize)
   },
   async startInbound(dispatch: InboundDispatch): Promise<void> {
     inboundDispatch = dispatch

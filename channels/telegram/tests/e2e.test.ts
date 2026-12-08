@@ -7,7 +7,8 @@
 // Run: node --experimental-strip-types --test tests/e2e.test.ts
 import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync,readdirSync,statSync } from 'node:fs'
+import {join} from 'node:path'
 import {
   startMockTelegram, startDaemon, connectClient, waitFor,
   type MockTelegram, type Daemon, type ChannelClient,
@@ -234,6 +235,21 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
     assert.match(records[0].meta.attachment_1_path,/notes\.md$/);assert.match(records[0].meta.attachment_2_path,/table\.xlsx$/)
   })
 
+  test('unrecognised file type and Unicode name retain exact private bytes; invalid size never publishes a partial original',async()=>{
+    const bytes=Buffer.from([0,128,255,42]),dir=join(daemon.dataDir,'attachments')
+    mock.setDownloadBytes(bytes)
+    try{
+      for(const mismatch of [false,true]){
+        const id=++updateId;main.received.length=0
+        mock.push({update_id:id,message:{message_id:id,date:1,from:{id:Number(OWNER)},chat:{id:Number(OWNER)},caption:'to main: original-check',
+          future_file:{file_id:'x',file_unique_id:'z',file_name:'../中文.xlsx',file_size:bytes.length+(mismatch?1:0)}}})
+        assert.ok(await waitFor(()=>main.received.some(n=>n.content.includes('original-check')),8000))
+        const n=main.received.find(n=>n.content.includes('original-check'))!
+        if(mismatch){assert.match(n.content,/download failed/);assert.ok(!n.meta.attachment_path);assert.ok(!readdirSync(dir).some(p=>p.startsWith(id+'-')||p.startsWith('.partial-')))}
+        else{const p=n.meta.attachment_path;assert.ok(p.startsWith(dir+'/'+id+'-')&&p.endsWith('中文.xlsx'));assert.deepEqual(readFileSync(p),bytes);assert.equal(statSync(p).mode&0o777,0o600)}
+      }
+    }finally{mock.setDownloadBytes(Buffer.from('MOCKIMGBYTES'))}
+  })
   test('Telegram media group can span two getUpdates polls', async () => {
     main.received.length = 0
     const group = 'album-cross-poll'

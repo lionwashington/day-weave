@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync,symlinkSync} from 'node:fs'
 import {spawn} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 import * as lk from '../../channels/lark/tests/harness.ts'
@@ -87,17 +88,20 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     let consoleOutput='';child.stdout!.on('data',(b:Buffer)=>{consoleOutput+=b.toString()})
     let seq=42
     if(kind==='telegram'){
-      const doc=async(bytes:Buffer,expected:string,name='paper.pdf')=>{
+      const doc=async(bytes:Buffer,name='paper.pdf',kind='document')=>{
+        const expected='ORIGINAL_SHA256 '+createHash('sha256').update(bytes).digest('hex')
         const mid=seq++,prev=vendor.sent().length;vendor.setDownloadBytes(bytes)
-        vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},caption:'to fixture: Read this',document:{file_id:'fixtureDoc',file_unique_id:'fixture',file_name:name}}})
+        vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:12345,type:'private'},caption:'to fixture: Read this',[kind]:{file_id:'fixtureDoc',file_unique_id:'fixture',file_name:name}}})
         assert.ok(await tg.waitFor(()=>vendor.sent().slice(prev).some((m:any)=>m.text.includes(expected)),9000),'attachment ingress: '+expected)
         assert.equal(vendor.sent().slice(prev).filter((m:any)=>m.text.includes(expected)).length,1)
       }
-      await doc(syntheticPdf(['REMOTE_TEXT_MARKER']),'PDF_CONTENT_OK')
-      await doc(syntheticPdf(['']),'没有可提取的文字')
-      await doc(Buffer.from('not a PDF'),'附件格式不支持')
-      await doc(word(),'ATTACHMENT_OK_docx','report.docx')
-      await doc(Buffer.from('OFFICE_FIXTURE'),'ATTACHMENT_OK_text','notes.md')
+      await doc(syntheticPdf(['REMOTE_TEXT_MARKER']))
+      await doc(syntheticPdf(['']))
+      await doc(Buffer.from('not a PDF'))
+      await doc(word(),'测试.docx')
+      await doc(Buffer.from([0,128,255,10]),'opaque.unknown')
+      await doc(Buffer.from('OggS-synthetic'),'fixture.ogg','voice')
+      await doc(Buffer.alloc(10*1024*1024+1,0x42),'large.zip')
     }else{
       const prev=vendor.sent().length
       writeFileSync(join(daemon.mockDir,'resource.bin'),word())
