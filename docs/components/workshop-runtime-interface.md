@@ -1,5 +1,21 @@
 # Agent Runtime Adapter Interface
 
+For unattended startup, use `ka workshop restore-defaults` after the channel
+is ready. It uses the same configured order, channel aliases, runtime bindings
+and default selection as `ka workshop start` with no arguments. It starts only
+missing default mates, waiting for each before starting the next. A healthy
+pane is left alone; an ambiguous or unhealthy existing mate is reported, not
+restarted. An optional mate is neither started nor stopped.
+
+`ka workshop startup-plan` prints only the session and selected mate
+identities as JSON. `ka workshop check-defaults` checks those mates without
+launching or messaging them. For Codex and Antigravity it verifies the matching
+runtime registration and native session binding; only Codex requires a running
+Codex TUI. This checks routing readiness, **not** a model turn. Boot supervisors
+should call these commands instead of maintaining their own lists. Recovery
+does not install runtime adapters; a missing mate still needs its configured
+adapter to be available for launch.
+
 Contract every runtime adapter (`workshop/ops/runtimes/<name>/`) must implement so
 that the `ka` CLI can target it without any runtime-specific code in the top-level
 commands.

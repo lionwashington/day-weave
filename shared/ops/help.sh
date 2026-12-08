@@ -21,6 +21,9 @@ COMMANDS
                           declared mate (already running → just report).
                       ka workshop stop [<name>]
                           No name: stop the whole workshop. <name>: stop one pane.
+                      ka workshop startup-plan | restore-defaults | check-defaults
+                          Print the YAML default plan (JSON), start only missing
+                          defaults serially, or check them without starting anything.
                       ka workshop restart [<name>]
                           No name: restart the WHOLE workshop (stop all → start
                           all; run from a plain terminal). <name>: restart one pane.
