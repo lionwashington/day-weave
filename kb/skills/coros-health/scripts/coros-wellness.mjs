@@ -577,11 +577,29 @@ export async function syncWellness(paths, options = {}) {
   return result;
 }
 
+// Presentation only. Use the dedicated sleep source; a daily summary may
+// include naps/awake time. Neither the cache nor the device value is adjusted.
+function sleepBrief(row, date) {
+  const minutes = row?.sleep_minutes;
+  const source = row?.metric_sources?.sleep_minutes;
+  const dedicated = typeof source === 'string' &&
+    selectWellnessTools([{ name: source }]).some(({ kind }) => kind === 'sleep');
+  const prefix = `按 ${date} 醒来日计，`;
+  if (!dedicated || !Number.isFinite(minutes) || minutes < 0) {
+    return prefix + 'COROS 手表主睡眠估算暂缺。';
+  }
+  const rounded = Math.round(minutes);
+  const hours = Math.floor(rounded / 60), rest = rounded % 60;
+  const duration = hours ? `${hours} 小时${rest ? ` ${rest} 分` : ''}` : `${rest} 分`;
+  return prefix + `COROS 手表估算主睡眠约 ${duration}（已排除设备识别的清醒时段）。`;
+}
+
 export function wellnessReport(daily, date = localToday()) {
   const required = ['sleep_minutes', 'hrv_ms', 'resting_hr_bpm', 'stress', 'recovery'];
   const row = daily.find(row => row.date === date && row.algorithm_version === WELLNESS_ALGORITHM_VERSION);
   const missing = required.filter(field => !Number.isFinite(row?.[field]));
   return { date, ready: missing.length === 0, missing_metrics: missing,
+    sleep_brief: sleepBrief(row, date),
     metrics: Object.fromEntries(required.map(field => [field, Number.isFinite(row?.[field]) ? row[field] : null])),
     metric_data_through: Object.fromEntries(required.map(field => [field,
       daily.filter(r => r.date <= date && r.algorithm_version === WELLNESS_ALGORITHM_VERSION && Number.isFinite(r[field])).at(-1)?.date || null])),

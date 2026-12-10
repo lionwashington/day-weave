@@ -1,12 +1,35 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,mkdir,writeFile,readFile,rm,chmod} from 'node:fs/promises'
+import {mkdtemp,mkdir,writeFile,readFile,rm,chmod,symlink,copyFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {briefMode,briefGuide,briefClock,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
+import {briefMode,briefGuide,composeBriefGuide,briefClock,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
+import {invokeDaily} from '../workshop/ops/runtimes/antigravity/daily-tools.mjs'
+import {WELLNESS_ALGORITHM_VERSION} from '../kb/skills/coros-health/scripts/coros-wellness.mjs'
 import {refresh} from '../workshop/ops/runtimes/antigravity/brief-refresh.mjs'
 import {publicLookup} from '../workshop/ops/runtimes/antigravity/brief-public.mjs'
 const labels=['行动','日程','邮件','天气','行情','新闻','健康']
+test('manual, scheduled and compose-only briefs reference the same read-only sleep line', async t=>{
+ const ka=await mkdtemp(join(tmpdir(),'brief-sleep-'));t.after(()=>rm(ka,{recursive:true,force:true}))
+ const skills=join(ka,'kb/skills'),cwd=join(ka,'work'),derived=join(cwd,'data/health/coros/wellness/derived')
+ await mkdir(join(skills,'daily-brief'),{recursive:true});await mkdir(derived,{recursive:true})
+ await symlink(new URL('../kb/skills/coros-health',import.meta.url),join(skills,'coros-health'))
+ await copyFile(new URL('../kb/skills/daily-brief.md',import.meta.url),join(skills,'daily-brief/SKILL.md'))
+ const c={ka,cwd,serviceHome:ka,skills:['daily-brief'],hasTool:n=>n==='coros_read'}
+ const read=async()=>JSON.parse(await invokeDaily('coros_read',{action:'wellness-trend'},c)).report
+ const empty=await read()
+ assert.match(empty.sleep_brief,/估算暂缺/)
+ const day={date:empty.date,algorithm_version:WELLNESS_ALGORITHM_VERSION,sleep_minutes:387,awake_minutes:52,
+  sleep_window_minutes:420,sleep_metrics_scope:'daily',naps_minutes:38,metric_sources:{sleep_minutes:'querySleepOverview'}}
+ await writeFile(join(derived,'daily.jsonl'),JSON.stringify(day)+'\n')
+ const report=await read()
+ assert.equal(report.sleep_brief,`按 ${day.date} 醒来日计，COROS 手表估算主睡眠约 6 小时 27 分（已排除设备识别的清醒时段）。`)
+ const manual=await readFile(join(skills,'daily-brief/SKILL.md'),'utf8')
+ const projected=await invokeDaily('skill_read',{skill:'daily-brief'},c)
+ for(const guide of [manual,projected,briefGuide('interactive'),briefGuide('partial'),composeBriefGuide(day.date)]){
+  assert.match(guide,/report\.sleep_brief.{0,8} verbatim/);assert.match(guide,/本人自述/)
+ }
+})
 test('unattended guide supplies the civil day and weekday without shell approval',()=>{
  const instant=new Date('2031-04-02T23:00:00Z')
  assert.equal(briefClock(instant,'Asia/Hong_Kong'),'2031-04-03 Thursday (Asia/Hong_Kong)')

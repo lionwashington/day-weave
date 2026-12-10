@@ -122,8 +122,16 @@ the date must match today's local wake-up day. If incomplete, label missing
 metrics “尚未同步/数据未齐”; show only available values for that day. Do not
 substitute a previous `latest` row or infer completeness from `remote.status=ok`,
 seven successful tool calls, or aggregate `data_through`. Disclose a failed
-remote sync even when using cache. Use actual `sleep_minutes`, never the
-awake-inclusive `sleep_window_minutes`. Historical values require explicit dates.
+remote sync even when using cache. For the local wake-up date, **quote
+`report.sleep_brief` verbatim**: this is the watch's estimated main sleep, not
+the person's actual sleep. It already excludes device-detected awake time.
+Do not subtract awake time again, use the awake-inclusive window or daily total
+(which can include naps), or reconstruct a missing estimate. If the report is
+absent, from another day, or lacks the line, say “当日主睡眠估算暂缺”.
+If the user gives a different duration, label it “本人自述” separately.
+Only quote optional window/awake details from `latest` for that same wake-up
+date. Daily-scope awake time may include naps; if scope is unknown, omit it.
+Historical values require explicit dates.
 
 Use the `kb_read_topic` MCP tool to read the "health" topic. Extract:
 - Upcoming medical appointments

@@ -213,6 +213,24 @@ test('nap asleep labels support old/new and zero without using awake-inclusive p
   assert.equal(absent.sleep_minutes,360);
 });
 
+test('brief uses only device-estimated main sleep on the requested wake day', () => {
+  const date = '2036-04-08';
+  const [row] = normalizeObservations([{kind:'sleep', tool:'querySleepOverview', payload:
+    date+'\nMain Sleep Window: 2036-04-07 22:56 - 2036-04-08 06:12\nMain Sleep Period (incl. awake): 7h 16min\nMain Sleep (asleep): 6h 46min\nNaps Total: 38 min\nSleep metrics scope: daily\nAwake Time: 49 min'}]);
+  const render = (r, day=date) => wellnessReport([r], day).sleep_brief;
+  const missing = d => `按 ${d} 醒来日计，COROS 手表主睡眠估算暂缺。`;
+  assert.equal(wellnessReport([row], date).ready, false); // Other metrics missing.
+  assert.equal(render(row), '按 2036-04-08 醒来日计，COROS 手表估算主睡眠约 6 小时 46 分（已排除设备识别的清醒时段）。');
+  assert.equal(render(row, '2036-04-09'), missing('2036-04-09'));
+  for (const bad of [{sleep_minutes:null}, {sleep_minutes:-1}, {algorithm_version:-1},
+    {metric_sources:{}}, {metric_sources:{sleep_minutes:'queryDailyHealthData'}},
+    {metric_sources:{sleep_minutes:'querySleepHrv'}}]) {
+    assert.equal(render({...row,...bad}), missing(date));
+  }
+  assert.match(render({...row,sleep_minutes:0}), /约 0 分/);
+  assert.match(render({...row,sleep_minutes:59.8}), /约 1 小时（/);
+});
+
 test('missing dedicated sleep is reported as missing category, not summary coverage', async () => {
   const root=mkdtempSync(join(tmpdir(),'coros-sleep-missing-'));
   try {

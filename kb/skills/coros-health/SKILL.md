@@ -91,7 +91,10 @@ cached values do not establish a successful refresh. Offline reads stay offline.
 Use `wellness-trend.report` for today's briefing: `ready=false` means the requested
 day is incomplete (also after a local midnight without another sync). Report only
 present `report.metrics`, label missing items as pending sync, and never substitute
-the historical `latest` row. `last_remote_status=failed` must also be disclosed.
+the historical `latest` row. Quote the matching wake date's `report.sleep_brief`
+verbatim for main sleep; keep the user's own account separate. This is a device
+estimate, not a measurement of actual sleep. Do not subtract awake time again.
+`last_remote_status=failed` must also be disclosed.
 
 ## Interpret results
 

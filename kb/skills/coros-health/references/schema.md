@@ -53,6 +53,11 @@ keywords. Missing dedicated sleep capability remains a missing category.
 maps to `sleep_window_minutes`. `daily_sleep_minutes` includes naps;
 `naps_minutes`, `awake_minutes`, `awake_count`, and `sleep_metrics_scope` preserve
 vendor semantics (a daily scope need not describe only the main episode).
+`wellness-trend.report.sleep_brief` is a Chinese display line for the requested
+local wake date. It formats the dedicated device estimate in whole minutes or
+says it is unavailable (including absent/unverified sleep provenance). It never
+infers a value from the latest row, window, awake time, naps, or daily total.
+It is computed on read, independently of other metrics' readiness; no cache migration.
 `sleep_start_local`/`sleep_end_local` preserve the main window's source local
 timestamps, without UTC conversion or inference from duration. Rebuild is offline
 and cannot recover data never fetched; sync the missing date range after upgrade.
