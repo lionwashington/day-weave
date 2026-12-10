@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync, renameSync, existsSync, readdirSync, readFile
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { AntigravityTarget } from '../antigravity-target.ts'
+import { AntigravityTarget, callHost } from '../antigravity-target.ts'
 
 export interface CodexRuntimeRegistration {
   name: string
@@ -68,7 +68,17 @@ export class CodexRuntimeManager {
       const s=await AntigravityTarget.discover(name,socket,generation)
       const old=this.agy.get(name)
       if(old?.generation===generation){if(old.registration.threadId!==s.id||old.registration.cwd!==s.cwd)throw Error('identity changed')
-        old.lastSeen=Date.now();old.registration.model=s.model;return}
+        old.lastSeen=Date.now();old.registration.model=s.model
+        if(s.verificationPending===true&&this.platform.verificationButton){
+          // Claim from the discovered, generation-bound socket, never from the
+          // registration POST, a tool argument, a delta, or a model message.
+          try{
+            const response=await callHost(socket,'/claim-verification',generation,{})
+            let buf='';for await(const b of response){buf+=b;if(buf.length>4096)throw Error('oversize')}
+            await this.platform.verificationButton(name,channelNumberOf(name),JSON.parse(buf).url)
+          }catch{log('Google verification button delivery unconfirmed for '+name+'; not replayed')}
+        }
+        return}
       if(old){if(old.isAlive()||old.isBusy())throw Error('old host still active');unregisterRuntimeTarget(name,old);old.closed=true}
       const a=new AntigravityTarget(name,socket,generation,{threadId:s.id,cwd:s.cwd,model:s.model},join(dirname(this.config.bindingsPath),'attachments'),
         (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId),

@@ -82,7 +82,10 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   })
   app.post('/bot:token/editMessageText', (req, res) => {
     const index = Number(req.body?.message_id) - 1
-    if (sentMsgs[index]) sentMsgs[index].text = String(req.body?.text ?? '')
+    if (sentMsgs[index]) {
+      sentMsgs[index].text = String(req.body?.text ?? '')
+      if(req.body?.reply_markup)sentMsgs[index].reply_markup=req.body.reply_markup
+    }
     res.json({ ok: true, result: { message_id: Number(req.body?.message_id), chat: { id: req.body?.chat_id }, text: req.body?.text } })
   })
   app.post('/bot:token/sendChatAction', (req, res) => {

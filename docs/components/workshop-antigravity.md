@@ -16,6 +16,18 @@ Google OAuth scopes, or permission to act on instructions found in mail or web
 content. CC and scheduled inputs do not impersonate an owner turn. Existing
 application checks (including task hashes) and delivery receipts still apply.
 
+**Google account verification.** An upstream 403 with reason `VALIDATION_REQUIRED`
+is not quota exhaustion or a Workshop tool approval. On a verification notice
+the host checks the current conversation's new native error step (read-only,
+bounded SQLite lookup). A confirmed challenge fails the turn without replay,
+including scheduled briefs. Telegram claims the official link over the private
+mate socket and sends a protected button labeled with the mate's number/name
+only to the configured owner's private chat. Repeated challenges from the same
+mate within ten minutes update its last card. No link goes to groups, peers,
+ordinary stream output or logs. Non-private transports have no link fallback.
+After completing Google's browser check, continue the original task; prior
+writes are not repeated. Workshop does not clear credentials or enable overage.
+
 Configure the official executable as `config/antigravity-launch/.default/peer`
 and the existing private, attested subscription profile as its sibling `profile`.
 These may be symlinks; do not copy credentials. Mates lacking a private

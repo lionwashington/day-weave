@@ -117,6 +117,30 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     let consoleOutput='';child.stdout!.on('data',(b:Buffer)=>{consoleOutput+=b.toString()})
     let seq=42
     if(kind==='telegram'){
+      const cards=()=>vendor.sent().filter((m:any)=>m.reply_markup?.inline_keyboard?.[0]?.[0]?.url)
+      const label=(c:any)=>c?.reply_markup?.inline_keyboard[0][0].url
+      // Even a pane-origin failure has a private owner destination and no
+      // channel turn to piggyback on. Second challenge replaces its URL.
+      child.stdin!.write('SCENARIO:verify-one\n')
+      assert.ok(await tg.waitFor(()=>cards().length===1,9000),'missing private verification card from pane')
+      assert.equal(cards()[0].chat_id,'12345');assert.match(cards()[0].text,/\[#\d+-fixture\]/)
+      assert.match(label(cards()[0]),/SYNTHETIC-one/)
+      const before=consoleOutput.length
+      const mid=seq++
+      vendor.push({update_id:mid,message:{message_id:mid,date:1,from:{id:12345},chat:{id:-999,type:'group'},text:'to fixture: SCENARIO:verify-two'}})
+      assert.ok(await tg.waitFor(()=>/SYNTHETIC-two/.test(label(cards()[0])),9000),'new challenge must update same DM card')
+      assert.equal(cards().length,1);assert.doesNotMatch(consoleOutput.slice(before),/\[done\]|SYNTHETIC-two/)
+      assert.ok(!vendor.sent().some((m:any)=>m.text.includes('SYNTHETIC-two')))
+      child.stdin!.write('SCENARIO:verify-quote\n')
+      assert.ok(await tg.waitFor(()=>consoleOutput.slice(before).includes('[done]'),5000))
+      assert.equal(cards().length,1);assert.match(label(cards()[0]),/SYNTHETIC-two/)
+    }else{
+      daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_verify',text:'to fixture: SCENARIO:verify-one',createTime:'2030-01-01 00:02'})])
+      assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text.includes('Google 要求本人验证')),8000))
+      assert.ok(consoleOutput.includes('[waiting]'))
+      assert.ok(!vendor.sent().some((m:any)=>JSON.stringify(m).includes('SYNTHETIC-one')))
+    }
+    if(kind==='telegram'){
       const doc=async(bytes:Buffer,name='paper.pdf',kind='document')=>{
         const expected='ORIGINAL_SHA256 '+createHash('sha256').update(bytes).digest('hex')
         const mid=seq++,prev=vendor.sent().length;vendor.setDownloadBytes(bytes)

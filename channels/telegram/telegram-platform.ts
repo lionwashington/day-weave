@@ -16,6 +16,7 @@
  * this platform into runChannelDaemon().
  */
 import { Bot } from 'grammy'
+import {verificationUrl} from '../../workshop/ops/runtimes/antigravity/verification-url.mjs'
 import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
@@ -540,7 +541,24 @@ async function anchorOffsetIfFresh(): Promise<void> {
 
 type Decision='allow'|'deny'|'expired'
 const forwardReviews=new Map<string,{mid:number,finish:(choice:Decision)=>void}>()
+const verificationCards=new Map<string,{id:number,at:number}>()
 export const telegramPlatform: Platform = {
+  async verificationButton(mate,number,url){
+    // Private Telegram user IDs are positive; ignore every inbound target.
+    if(!/^[1-9]\d*$/.test(cfg.owner_chat_id)||!/^[a-z0-9_-]{1,64}$/.test(mate)||!verificationUrl(url))throw Error('invalid owner verification notice')
+    const label='[#'+number+'-'+mate+']',text=label+' Google 要求本人验证，请使用此 mate 的订阅账号。验证后回到原会话继续；本轮未自动重试。'
+    const options={link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[{text:'验证 '+mate+' 的 Google 账号 ↗',url}]]}}
+    const old=verificationCards.get(mate)
+    if(old&&Date.now()-old.at<10*60_000){
+      try{await bot.api.editMessageText(cfg.owner_chat_id,old.id,text,options);old.at=Date.now();return}
+      catch(e:any){
+        if(e?.error_code===400&&/message is not modified/i.test(e.description||''))return
+        if(e?.error_code!==400||!/message to edit not found|message can't be edited/i.test(e.description||''))throw Error('verification edit unconfirmed')
+      }
+    }
+    const m=await bot.api.sendMessage(cfg.owner_chat_id,text,{...options,protect_content:true})
+    verificationCards.set(mate,{id:m.message_id,at:Date.now()})
+  },
   async reviewForward(mate,target,text,action='forward'){
     const token=randomUUID()
     const todo=action==='todo'

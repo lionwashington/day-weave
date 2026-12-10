@@ -44,6 +44,23 @@ async function handle(msg){
   if(msg.method==='session/cancel'){
     if(pending!=null){result(pending,{stopReason:'cancelled'});pending=null}return}
   if(msg.method!=='session/prompt'||p.sessionId!==id) throw Error('unexpected')
+  const verify=p.prompt.map(x=>x.text||'').join(' ').match(/SCENARIO:verify-(one|two|quote)/)?.[1]||
+    (mode==='brief'&&await readFile(join(work,'scenario'),'utf8')==='verification'?'one':null)
+  if(verify){
+    const {DatabaseSync}=await import('node:sqlite'),{mkdirSync,chmodSync}=await import('node:fs')
+    const dir=join(process.env.GEMINI_HOME,'antigravity-cli','conversations')
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const path=join(dir,id+'.db'),db=new DatabaseSync(path);chmodSync(path,0o600)
+    db.exec('CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_payload BLOB)')
+    const insert=db.prepare('INSERT INTO steps(step_type,step_payload) VALUES(?,?)')
+    insert.run(14,Buffer.alloc(0))
+    const url='https://accounts.google.com/v3/signin/continue?plt=SYNTHETIC-'+verify+'&continue=https%3A%2F%2Fdevelopers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini'
+    const envelope={error:{code:403,status:'PERMISSION_DENIED',details:[{'@type':'type.googleapis.com/google.rpc.ErrorInfo',domain:'cloudcode-pa.googleapis.com',reason:'VALIDATION_REQUIRED',metadata:{validation_url:url}}]}}
+    insert.run(verify==='quote'?15:17,Buffer.from(JSON.stringify({Date:[new Date().toUTCString()]})+'\n'+JSON.stringify(envelope)));db.close()
+    delta(id,'⚠ Verification Required')
+    if(verify!=='quote'){delta(id,'\n'+url.slice(0,9));delta(id,url.slice(9))}
+    result(msg.id,{stopReason:'end_turn'});return
+  }
   const text=p.prompt[0].text
   const originals=p.prompt.find(v=>v.type==='text'&&v.text.includes('\n\nTelegram original files (ordered JSON;'))
   if(originals){

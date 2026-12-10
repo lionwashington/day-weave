@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
 import {receipts} from './turn-outcome.mjs'
+import {privateLinkFilter} from './verification-url.mjs'
+import {conversationStore,nativeSteps,looksLikeChallenge,lookupChallenge} from './verification.mjs'
 import {peerReplyGrant} from './peer-reply.mjs'
 import {briefMode,briefGuide,briefClock,composeBriefGuide,isBriefBody} from './brief-contract.mjs'
 import {todoReview} from './todo-review.mjs'
@@ -144,7 +146,10 @@ try {
       try{return await recovering}finally{recovering=undefined}
     }
     try{await ready()}catch(err){if(!saved)throw err}
-    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
+    let challengeNotice
+    const profiles=[home,join(e.KA_CONFIG_DIR||join(ka,'config'),'antigravity-launch/.default/profile')]
+    const store=()=>conversationStore(profiles,id)
+    const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName) {
       if(frozen||closing||busy)abort('busy')
@@ -176,8 +181,24 @@ try {
       try {
         await ready();if(cancelled||closing)abort('cancelled')
         // Do not publish an unvalidated draft/receipt as the scheduled brief.
-        const collect=t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)}
-        try{await peer.prompt(payload,collect)}catch(err){
+        async function generate(input){
+          const path=store(),baseline=path?await nativeSteps(path): -1,since=Date.now()
+          let problem
+          const filter=privateLinkFilter(t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)})
+          try{await peer.prompt(input,filter.write)}catch(err){problem=err}finally{filter.end()}
+          const suspect=looksLikeChallenge(body)
+          if(!cancelled&&!closing&&(suspect||problem)){
+            const hit=await lookupChallenge(store,baseline,suspect?{since}:{since,until:0})
+            if(hit){
+              if(hit.url)challengeNotice={url:hit.url,expiry:Date.now()+10*60_000}
+              const err=Error('provider_verification_required')
+              err.receipt=hit.url?'Google 要求本人验证。请查看对应 mate 的 Telegram 主人私聊按钮（不会发到群聊）。':'Google 要求本人验证；未取得可安全投递的官方链接。'
+              throw err
+            }
+          }
+          if(problem)throw problem
+        }
+        try{await generate(payload)}catch(err){
           // The provider may end a turn after a refused native command.
           // Never recover an operator cancellation or a transport/auth failure.
           if(!unattendedBrief||!declinedShell||cancelled||closing||!['cancelled','incomplete_turn'].includes(err.code))throw err
@@ -186,11 +207,15 @@ try {
           // One composition pass in the same session, NOT a replay of the job.
           // The broker and all ACP permission requests are closed for this pass.
           composeOnly=true;body='';ui.write('[daily brief] composing from collected results')
-          await peer.prompt(composeBriefGuide(clock),collect)
+          await generate(composeBriefGuide(clock))
         }
         if(cancelled||closing)abort('cancelled')
         return finish()
       }catch(err){
+        if(err.message==='provider_verification_required'){
+          ui.end();ui.write('[waiting] Google 要求本人验证；本轮未完成，未自动重试。')
+          throw err
+        }
         if(!cancelled&&!closing&&['cancelled','incomplete_turn'].includes(err.code))return finish(true)
         if(['runtime_exited','runtime_stopped','acp_request_failed','authentication_required','model_not_confirmed'].includes(err.code))replace=true
         if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
@@ -223,6 +248,11 @@ try {
       try{
         if(req.method==='GET'&&req.url==='/status')return finish(200,status())
         if(req.method!=='POST'||req.headers['x-workshop-generation']!==generation)return finish(409,{error:'stale_generation'})
+        if(req.url==='/claim-verification'){
+          const claim=challengeNotice;challengeNotice=undefined
+          if(!claim||Date.now()>=claim.expiry)return finish(404,{error:'unavailable'})
+          return finish(200,{url:claim.url})
+        }
         if(req.url==='/scheduled-brief'){
           if(!trustedLocalBrief||closing||frozen||control||!await localBriefEnabled(e.KA_CONFIG_DIR||join(ka,'config'),name))return finish(403,{ok:false})
           let s='';for await(const b of req){s+=b;if(s.length>100)return finish(400,{ok:false})}

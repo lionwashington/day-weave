@@ -77,4 +77,10 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  await target.deliver({content:'/daily-brief\nKA_CRON_WELLNESS=partial',meta:{source:'cc'}})
  assert.equal(await readFile(join(cwd,'passes'),'utf8'),'I') // synthetic peer requires native shell DENIED
  assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'111111')
+ await put(join(cwd,'scenario'),'verification')
+ const nn=finals.length,ns=submissions.length
+ await assert.rejects(run())
+ assert.equal(finals.length,nn);assert.equal(submissions.length,ns+1)
+ assert.match(errors.at(-1),/Google 要求本人验证/)
+ assert.doesNotMatch(errors.at(-1),/SYNTHETIC-one|accounts\.google\.com/)
 })

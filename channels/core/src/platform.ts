@@ -51,6 +51,8 @@ export interface Platform {
   // ── outbound ──────────────────────────────────────────────────────────────--
   /** Deliver `text` to a platform target. null on success, else an error string. */
   send(target: string, text: string): Promise<string | null>
+  /** Trusted native subscription challenge. Only an owner-private transport may implement this. */
+  verificationButton?(mate:string,number:number,url:string):Promise<void>
   /** Trusted DM ingress only. Returns one explicit decision for the complete, immutable preview. */
   reviewForward?(mate:string,target:string,text:string,action?:'forward'|'todo'):Promise<'allow'|'deny'|'expired'>
   /** Optional editable-message streaming. Platforms without it receive only the final text. */
