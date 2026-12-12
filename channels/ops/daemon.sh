@@ -16,6 +16,12 @@ HOST="127.0.0.1"
 _up() { curl -sf --max-time 2 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; }
 
 VERB="${1:-status}"; [ $# -gt 0 ] && shift || true
+# The mount must outlive channel restarts and be ready before Workshop panes.
+# A storage fault must not keep text messaging offline.
+if [[ "$VERB" == start || "$VERB" == restart ]] && [[ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ]]; then
+    timeout 25 python3 -I "$KA_SHARED_DIR/copyparty-inbox.py" ensure ||
+        log_warn "Inbox not ready. Check storage and restart affected panes after recovery."
+fi
 case "$VERB" in
     start)
         [ -x "$DIR/start.sh" ] || { log_err "$KIND daemon not deployed at $DIR (run ./install.sh --only daemon)"; exit 1; }

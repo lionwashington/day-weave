@@ -194,6 +194,16 @@ curl -s 127.0.0.1:9877/api/status | python3 -m json.tool
 always sends back to the owner (a compromised CC can't redirect it); `secrets.yaml`
 should be `chmod 600` and is gitignored. CC processes never see the token.
 
+### Optional Linux attachment inbox (before starting Workshop)
+
+For deployments using Copyparty follow the [standard provisioning, boot and
+acceptance procedure](components/copyparty-inbox.md#standard-linux-deployment).
+Use [the shipping defaults](../config/copyparty-inbox.example.json) on each
+new host: 128 MiB/file, 4 GiB logical volume, 10,000 files, 1 GiB reserve,
+30 days retention, loopback port 39231. Run `ka channel start` before
+Workshop at boot; starting the daemon script directly skips inbox startup.
+Do not transfer the old machine's service credentials.
+
 ## Step 5: First launch — `ka workshop`
 
 ```bash

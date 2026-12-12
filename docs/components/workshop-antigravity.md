@@ -106,7 +106,9 @@ to the same native session and confirmed model. No turn is automatically
 resubmitted, even after an uncertain write. Failure to recover the binding or
 subscription does not authorize a new session or a different provider.
 See the confirmation section for the limited owner-DM forward exception.
-**Telegram:** Codex and Antigravity receive ordered absolute paths to independent,
+**Optional Linux inbox:** [Copyparty mode](copyparty-inbox.md) gives Telegram and Lark an independent read-only view per mate, outside the working directory. Use the delivered path, not the backing cache.
+
+**Telegram (default mode):** Codex and Antigravity receive ordered absolute paths to independent,
 byte-preserving copies in their registered workspace:
 `.telegram-attachments/<mate>/in-<batch>/<download-name>`. Use the delivered path,
 not the daemon's retained cache, for terminal reads, local copies or an authorized

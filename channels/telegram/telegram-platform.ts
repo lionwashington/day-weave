@@ -15,6 +15,7 @@
  * they only send/receive via MCP. The entry point (channel-core/main.ts) wires
  * this platform into runChannelDaemon().
  */
+import {downloadOriginal} from '../core/src/copyparty.ts'
 import { Bot } from 'grammy'
 import {verificationUrl} from '../../workshop/ops/runtimes/antigravity/verification-url.mjs'
 import { randomUUID } from 'node:crypto'
@@ -270,7 +271,7 @@ const ATTEMPT_TIMEOUT_MS = 4000
 const MAX_DOWNLOAD_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [400, 900]  // wait between attempt 1→2, then 2→3
 
-async function downloadOnce(fileId: string, fileName: string, updateId: number, kind: string, expected?:number): Promise<string> {
+async function downloadOnce(fileId: string, fileName: string, updateId: number, kind: string, directory:string, expected?:number): Promise<string> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS)
   try {
@@ -287,13 +288,13 @@ async function downloadOnce(fileId: string, fileName: string, updateId: number, 
       throw err
     }
     if(!res.body)throw Error('no download body')
-    mkdirSync(ATTACH_DIR, { recursive: true, mode:0o700 })
-    if(!(await lstat(ATTACH_DIR)).isDirectory())throw Error('invalid attachment directory')
+    mkdirSync(directory, { recursive: true, mode:0o700 })
+    if(!(await lstat(directory)).isDirectory())throw Error('invalid attachment directory')
     const chars=Array.from(fileName.replace(/[^\p{L}\p{N}\p{M} ._-]/gu,'_')).slice(-100)
     while(Buffer.byteLength(chars.join(''))>200)chars.shift()
     const safe = chars.join('').trim() || 'file'
-    const dest = join(ATTACH_DIR, `${updateId}-${safe}`)
-    const tmp=join(ATTACH_DIR,'.partial-'+randomUUID())
+    const dest = join(directory, `${updateId}-${safe}`)
+    const tmp=join(directory,'.partial-'+randomUUID())
     const fd=await open(tmp,'wx',0o600)
     try{
       await pipeline(res.body,fd.createWriteStream(),{signal:ctrl.signal})
@@ -308,11 +309,11 @@ async function downloadOnce(fileId: string, fileName: string, updateId: number, 
   }
 }
 
-async function downloadAttachment(fileId: string, fileName: string, updateId: number, kind: string, expected?:number): Promise<string> {
+async function downloadAttachment(fileId: string, fileName: string, updateId: number, kind: string, directory:string, expected?:number): Promise<string> {
   let lastErr: any
   for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
     try {
-      return await downloadOnce(fileId, fileName, updateId, kind, expected)
+      return await downloadOnce(fileId, fileName, updateId, kind, directory, expected)
     } catch (e: any) {
       lastErr = e
       const permanent = e?.permanent === true
@@ -657,7 +658,7 @@ export const telegramPlatform: Platform = {
     return msg?.from?.id === OWNER_ID
   },
   fetchAttachment(ref: any): Promise<string> {
-    return downloadAttachment(ref.fileId, ref.fileName, ref.updateId, ref.kind, ref.fileSize)
+    return downloadOriginal(ATTACH_DIR,dir=>downloadAttachment(ref.fileId, ref.fileName, ref.updateId, ref.kind, dir, ref.fileSize))
   },
   async startInbound(dispatch: InboundDispatch): Promise<void> {
     inboundDispatch = dispatch

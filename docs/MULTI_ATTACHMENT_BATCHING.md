@@ -1,5 +1,7 @@
 # Multi-attachment inbound batching
 
+For the optional shared read-only backend and its different path contract, see [Copyparty inbox](components/copyparty-inbox.md). The legacy cache paths below apply when it is disabled.
+
 ## Contract
 
 One owner action containing several related images must become one channel

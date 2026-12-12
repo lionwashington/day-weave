@@ -61,6 +61,7 @@ async function getFreePort(): Promise<number> {
 }
 
 export async function startDaemon(opts: {
+  inboxConfig?:string
   webhookUrl: string
   selfOpenId?: string
   chatId?: string
@@ -72,13 +73,15 @@ export async function startDaemon(opts: {
   const dataDir = mkdtempSync(join(tmpdir(), 'lark-daemon-test-'))
   const mockDir = join(dataDir, 'mock')
   mkdirSync(mockDir, { recursive: true })
+  if(opts.inboxConfig)writeFileSync(join(dataDir,'copyparty-inbox.json'),opts.inboxConfig)
   const port = await getFreePort()
   const selfOpenId = opts.selfOpenId ?? 'ou_test_self'
   const chatId = opts.chatId ?? 'oc_test'
   const fakeCli = join(PKG_DIR, 'tests', 'fake-lark-cli.sh')
   try { chmodSync(fakeCli, 0o755) } catch {}
   const mockBin = join(PKG_DIR, 'tests', 'mock-bin')
-  chmodSync(join(mockBin, 'bash'), 0o755)
+  // Both fixtures are executable in Git. Support read-only test checkouts.
+  try { chmodSync(join(mockBin, 'bash'), 0o755) } catch {}
 
   // Two-bucket data, same as prod: config.yaml (non-secret) + secrets.yaml
   // (self_open_id + group webhooks) in the config dir the daemon resolves via

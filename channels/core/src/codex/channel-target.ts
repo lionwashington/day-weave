@@ -1,5 +1,6 @@
 import type { AppServerClient } from './app-server-client.ts'
 import {dirname,join} from 'node:path'
+import {projected} from '../copyparty.ts'
 import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
 import { DeliveryFailure, type RuntimeTarget, type RuntimeTargetMessage } from '../targets.ts'
@@ -54,7 +55,7 @@ export function buildCodexTurnInput(source: RuntimeTargetMessage,platform?:Chann
     : source.meta.attachment_path?.trim()
       ? [{ path: source.meta.attachment_path.trim(), kind: source.meta.attachment_kind?.trim() ?? '' }]
       : []
-  const files = platform==='telegram'?attachments:attachments.filter(({ path, kind }) => {
+  const files = platform==='telegram'||projected(attachments)?attachments:attachments.filter(({ path, kind }) => {
     const normalizedKind = kind.toLowerCase()
     return !(normalizedKind === 'photo' || normalizedKind === 'image' || normalizedKind === 'sticker' || IMAGE_EXTENSIONS.test(path))
   })
@@ -290,7 +291,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       await this.waitUntilThreadIdle()
       if(this.options.platform==='telegram'){
         const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind||'file'}]:[]
-        if(files.length)source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
+        if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
       }
       this.activeSource = source
       let text = ''

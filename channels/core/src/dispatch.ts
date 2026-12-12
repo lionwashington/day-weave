@@ -1,6 +1,7 @@
 // Notification fan-out + cc-loop guard — platform-independent. Extracted verbatim
 // from telegram-channel/server.ts. The platform-specific dispatch wrapper (route-
 // miss notice, typing ACK) stays in the daemon and calls fanout() here.
+import {useInbox,publish,releaseDownloads} from './copyparty.ts'
 import { log } from './log.ts'
 import { counters } from './counters.ts'
 import { type Session, sessionsOf, allSessions, resolveTargetToName } from './sessions.ts'
@@ -98,7 +99,29 @@ export async function dispatchTargets(
   metaBase: Record<string, unknown>,
   attachments: RuntimeAttachment[] = [],
 ): Promise<void> {
-  metaBase = attachmentMeta(metaBase, attachments)
+  try {
+    await route(platform,rawTargets,content,metaBase,attachments)
+  } finally {
+    if(useInbox)await releaseDownloads(attachments)
+  }
+}
+
+async function route(platform:Platform,rawTargets:string[],content:string,metaBase:Record<string,unknown>,attachments:RuntimeAttachment[]){
+  const sent:string[]=[]
+  async function send(name:string, routed:string){
+    let files=attachments
+    if(useInbox && attachments.length){
+      try{files=await publish(name,attachments)}
+      catch{
+        log('attachment delivery blocked for '+name)
+        if(metaBase.chat_id)await platform.send(String(metaBase.chat_id),
+          '⚠️ '+name+'：未投递本次附件。请检查收件箱服务、容量及该 mate 的只读挂载后重发。')
+        return
+      }
+    }
+    await deliverToTarget(name,content,attachmentMeta(metaBase,files),routed,files)
+    sent.push(name)
+  }
   // Sticky-routing escape hatch: a bare owner message with no remembered target
   // (first ever, or after the last target went away) arrives as an EMPTY list.
   // Nothing to deliver to — don't silently default. Ask the owner to pick a
@@ -128,8 +151,8 @@ export async function dispatchTargets(
     if (count > 0) {
       log(`dispatch → all [${count} targets] (${content.length} chars)`)
       counters.dispatches++
-      await Promise.allSettled(targetNames().map(name => deliverToTarget(name, content, metaBase, 'all', attachments)))
-      delivered = count
+      await Promise.allSettled(targetNames().map(name => send(name, 'all')))
+      delivered = sent.length
     }
   } else {
     for (const name of deliver) {
@@ -137,8 +160,8 @@ export async function dispatchTargets(
       if (count === 0) continue
       log(`dispatch → "${name}" [${count} targets] (${content.length} chars)`)
       counters.dispatches++
-      await deliverToTarget(name, content, metaBase, name, attachments)
-      delivered += count
+      await send(name,name)
+      delivered = sent.length
     }
   }
 
@@ -147,7 +170,7 @@ export async function dispatchTargets(
     counters.routeMiss++
     const replyTo = String(metaBase.chat_id ?? '')
     if (replyTo) {
-      const deliveredNote = deliver.length > 0 ? `\nDelivered to: ${deliver.join(', ')}` : ''
+      const deliveredNote = sent.length > 0 ? `\nDelivered to: ${sent.join(', ')}` : ''
       await platform.send(
         replyTo,
         `⚠️ not found: ${notFound.join(', ')}\nOnline channels: ${onlineTargetListStr()}${deliveredNote}\n(target by name or number, comma-separated for several, e.g. \`to main, 2\`)`,

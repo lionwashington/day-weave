@@ -154,6 +154,7 @@ async function getFreePort(): Promise<number> {
 }
 
 export async function startDaemon(opts: {
+  inboxConfig?:string
   apiRoot: string
   ownerChatId?: string
   pollTimeout?: number
@@ -161,6 +162,7 @@ export async function startDaemon(opts: {
   initialState?: Record<string, unknown>
 }): Promise<Daemon> {
   const dataDir = mkdtempSync(join(tmpdir(), 'tg-daemon-test-'))
+  if(opts.inboxConfig)writeFileSync(join(dataDir,'copyparty-inbox.json'),opts.inboxConfig)
   const port = await getFreePort()
   const ownerChatId = opts.ownerChatId ?? '12345'
   const pollTimeout = opts.pollTimeout ?? 1

@@ -18,6 +18,7 @@
  * (channel-core/main.ts) wires this platform into runChannelDaemon via the
  * { platform, init } contract.
  */
+import {downloadOriginal, useInbox} from '../core/src/copyparty.ts'
 import { spawn } from 'child_process'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
 import { join, dirname } from 'path'
@@ -389,13 +390,9 @@ export function attachmentPlaceholder(kind: string): string {
 // '' on any failure/timeout → caller degrades to text-only (message never dropped). Hard
 // timeout so a stuck CLI can't wedge the per-group poller.
 const ATTACH_DOWNLOAD_TIMEOUT_MS = 20000
-function downloadLarkAttachment(messageId: string, resType: string, key: string, kind: string, channel?: string): Promise<string> {
+function downloadLarkAttachment(messageId: string, resType: string, key: string, kind: string, dir: string): Promise<string> {
   return new Promise(resolve => {
-    // Per-channel subdir: the attachments root is SHARED across channels, so a CC
-    // that lists the root would see other channels' files. Saving each channel's
-    // attachments under attachments/<channel>/ confines a careless listing to its own.
-    const sub = (channel || 'main').replace(/[^A-Za-z0-9._-]/g, '_') || 'main'
-    const dir = join(ATTACH_DIR, sub)
+
     try { mkdirSync(dir, { recursive: true }) } catch { /* ignore */ }
     const base = (messageId || key).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || 'att'
     // NB: +messages-resources-download has NO --format flag (it emits JSON natively);
@@ -415,9 +412,9 @@ function downloadLarkAttachment(messageId: string, resType: string, key: string,
       try {
         const j = JSON.parse(stdout)
         const p = j?.data?.saved_path
-        if (j?.ok && p) { log(`attachment saved (${kind}): ${p}`); resolve(String(p)); return }
+        if (j?.ok && p) { log(`attachment saved (${kind})`); resolve(String(p)); return }
       } catch { /* fall through to failure */ }
-      log(`attachment download failed (${kind}): ${(stdout || stderr).slice(0, 200)}`)
+      log(`attachment download failed (${kind})`)
       resolve('')
     })
     child.on('error', () => { clearTimeout(timer); resolve('') })
@@ -581,11 +578,11 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
       lark_verified_owner: true,
       message_id: q.mid,
       ts: Math.floor(q.ts / 1000),
-      ...(attachment_path ? {
+      ...(attachment_path && !useInbox ? {
         attachment_path,
         attachment_kind: q.att?.kind ?? '',
       } : {}),
-    })
+    }, attachment_path && useInbox ? [{path:attachment_path,kind:q.att!.kind,messageId:q.mid}] : undefined)
   }
 }
 
@@ -651,7 +648,9 @@ export const larkPlatform: Platform = {
   // Download an image/file/audio/video resource to ATTACH_DIR; '' on any failure.
   fetchAttachment(ref: any): Promise<string> {
     if (!ref?.key || !ref?.messageId) return Promise.resolve('')
-    return downloadLarkAttachment(ref.messageId, ref.resType, ref.key, ref.kind, ref.channel)
+    const sub = (ref.channel || 'main').replace(/[^A-Za-z0-9._-]/g, '_')
+    return downloadOriginal(join(ATTACH_DIR, /^\.+$/.test(sub)?'main':sub),
+      dir=>downloadLarkAttachment(ref.messageId, ref.resType, ref.key, ref.kind, dir))
   },
   startInbound(dispatch: InboundDispatch): void {
     inboundDispatch = dispatch

@@ -18,4 +18,8 @@ ENTRYPOINT="$(runtime::launch_pane_script)"
     echo "start-pane: runtime '$RUNTIME' entrypoint is not executable: $ENTRYPOINT" >&2
     exit 78
 }
+# Opt-in: wrap the entire pane, including Codex's separate App Server.
+if [[ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ]]; then
+    exec python3 -I "$KA_SHARED_DIR/copyparty-inbox.py" run "${KA_CHANNEL:?}" "$ENTRYPOINT" "$@"
+fi
 exec "$ENTRYPOINT" "$@"

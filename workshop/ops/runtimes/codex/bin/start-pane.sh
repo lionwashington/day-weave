@@ -1,6 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
+# The inbox launcher execs bwrap, which remains the verified pane group
+# leader. Never accept a PID outside this group or forward it to nested jobs.
+INSTANCE_PID=$$
+if [ -n "${KA_INBOX_PANE_LEADER:-}" ]; then
+    [[ "$KA_INBOX_PANE_LEADER" =~ ^[1-9][0-9]*$ ]] &&
+        [ "$KA_INBOX_PANE_LEADER" = "$(ps -o pgid= -p "$$" | tr -d ' ')" ] || {
+        echo '[start-pane] invalid inbox process group' >&2
+        exit 1
+    }
+    INSTANCE_PID="$KA_INBOX_PANE_LEADER"
+    unset KA_INBOX_PANE_LEADER
+fi
+
 PANE_NAME="${1:?pane name required}"
 EXPECTED_CWD="${2:?expected cwd required}"
 shift 2
@@ -100,7 +113,7 @@ trap cleanup EXIT INT TERM HUP
 for _ in 1 2 3; do
     if mkdir "$INSTANCE_LOCK_DIR" 2>/dev/null; then
         chmod 700 "$INSTANCE_LOCK_DIR" 2>/dev/null || true
-        printf '%s\n' "$$" > "$INSTANCE_OWNER_FILE"
+        printf '%s\n' "$INSTANCE_PID" > "$INSTANCE_OWNER_FILE"
         chmod 600 "$INSTANCE_OWNER_FILE" 2>/dev/null || true
         INSTANCE_LOCK_HELD=1
         break
