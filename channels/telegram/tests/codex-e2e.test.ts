@@ -87,13 +87,32 @@ test('Telegram routes an owner message through a persistent Codex target', async
     // Both sends lost: retain final, no automatic body replay or model retry.
     const attempts = telegram.sendAttempts()
     telegram.failNextSends(2, true)
-    await fetch(`${daemon.baseUrl}/api/runtimes/codex/codex-main/deliver`, {
+    const ambiguous = await fetch(`${daemon.baseUrl}/api/runtimes/codex/codex-main/deliver`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'body-ack-lost' }),
     })
+    assert.equal(ambiguous.status, 502)
+    assert.deepEqual(await ambiguous.json(), { ok: false, name: 'codex-main', delivery: 'unconfirmed', automatic_replay: false })
     const undelivered = join(daemon.dataDir, 'undelivered')
     assert.equal(await waitFor(() => existsSync(undelivered) && readdirSync(undelivered).length > 0, 5_000), true)
     assert.equal(telegram.sendAttempts() - attempts, 2)
     assert.equal(telegram.sent().filter(m => m.text.includes('echo:body-ack-lost')).length, 1)
+
+    telegram.failNextSends(2, false)
+    const missing = await fetch(`${daemon.baseUrl}/api/runtimes/active/codex-main/deliver`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'body-not-sent' }),
+    })
+    assert.equal(missing.status, 502)
+    assert.equal((await missing.json()).delivery, 'unconfirmed')
+    assert.equal(telegram.sendAttempts() - attempts, 4)
+    assert.equal(telegram.sent().some(m => m.text.includes('body-not-sent')), false)
+    assert.equal(readdirSync(undelivered).length, 2)
+    for (const content of ['complete-without-text', 'fail-without-text']) {
+      const incomplete = await fetch(`${daemon.baseUrl}/api/runtimes/active/codex-main/deliver`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content }),
+      })
+      assert.equal(incomplete.status, 502)
+      assert.equal((await incomplete.json()).delivery, 'incomplete')
+    }
 
     const longBody = 'x'.repeat(5_000)
     const beforeLongReply = telegram.sent().length

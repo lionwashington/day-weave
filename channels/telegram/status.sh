@@ -14,6 +14,7 @@ PORT="$(awk -v kind=telegram '{match($0,/^ */);i=RLENGTH} i==0{k=$0;sub(/:.*/,""
 r=$(curl -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
 if [ -n "$r" ]; then
   echo "$r"
+  if [[ "$r" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then exit 1; fi
   exit 0
 fi
 echo '{"ok":false,"error":"daemon not running"}'

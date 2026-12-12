@@ -16,9 +16,53 @@
 // Run: node --experimental-strip-types --test tests/poll-timeout.test.ts
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { startMockTelegram, startDaemon } from './harness.ts'
+import { connectClient, startMockTelegram, startDaemon, waitFor } from './harness.ts'
+import { mkdirSync, rmdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+test('a failed offset write reports degraded, retries the pending update and continues exactly once', async () => {
+  const mock = await startMockTelegram()
+  const daemon = await startDaemon({ apiRoot: mock.url, initialState: { offset: 1 } })
+  const client = await connectClient(daemon.baseUrl, 'reader')
+  const status = () => fetch(daemon.baseUrl + '/api/status').then(r => r.json())
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
+  const cli = () => spawnSync('bash', [join(root, 'channels/ops/daemon.sh'), 'status'], {
+    encoding: 'utf8', env: { PATH: process.env.PATH, HOME: daemon.dataDir, KA_HOME: root, KA_CONFIG_DIR: daemon.dataDir },
+  })
+  const push = (id: number) => mock.push({ update_id: id, message: {
+    message_id: id, date: 1700000000, from: { id: 12345 }, chat: { id: 12345 }, text: 'to reader: item-' + id,
+  } })
+  try {
+    const temp = join(daemon.dataDir, 'state.json.tmp-' + daemon.proc.pid)
+    mkdirSync(temp)
+    push(1)
+    await sleep(500)
+    const fault = await status()
+    assert.equal(fault.ok, false)
+    assert.equal(fault.inbound_health, 'degraded')
+    assert.equal(fault.offset, 1)
+    assert.equal(fault.poll_errors_total, 1)
+    const degraded = cli()
+    assert.equal(degraded.status, 1)
+    assert.match(degraded.stdout + degraded.stderr, /inbound degraded/)
+    assert.equal(client.received.length, 0)
+    rmdirSync(temp)
+    push(2)
+    assert.ok(await waitFor(() => client.received.length >= 2, 6500))
+    await sleep(250)
+    assert.deepEqual(client.received.map(m => m.content), ['item-1', 'item-2'])
+    const ready = await status()
+    assert.equal(ready.ok, true)
+    assert.equal(ready.inbound_health, 'healthy')
+    assert.equal(ready.offset, 3)
+    assert.equal(cli().status, 0)
+    assert.equal(daemon.proc.exitCode, null)
+  } finally { await client.close(); await daemon.stop(); await mock.close() }
+})
 
 describe('getUpdates inbound hard-timeout (half-dead socket)', () => {
   test('FIX: hung getUpdates → aborts after hard timeout and reconnects (count climbs)', async () => {

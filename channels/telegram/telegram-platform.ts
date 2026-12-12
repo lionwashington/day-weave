@@ -119,8 +119,16 @@ function loadState(): State {
 
 function saveState(state: State): void {
   const temporary = `${STATE_PATH}.tmp-${process.pid}`
-  writeFileSync(temporary, JSON.stringify(state, null, 2))
+  writeFileSync(temporary, JSON.stringify(state, null, 2), { mode: 0o600 })
   renameSync(temporary, STATE_PATH)
+}
+
+// Do not acknowledge an update to Telegram if the durable offset write failed.
+// Once committed, never automatically replay an ambiguous downstream delivery.
+function commitUpdate(updateId: number, changes: Partial<State> = {}): void {
+  const next = { ...state, ...changes, offset: updateId + 1 }
+  saveState(next)
+  state = next
 }
 
 // Module-scoped singletons. ASSIGNED IN initTelegram(), NOT at import time — so
@@ -134,6 +142,14 @@ let TOKEN: string
 let bot: Bot
 let lastPollAt = ''
 let pollErrors = 0
+let inboundFailed = false
+let lastProgress = Date.now()
+function inboundHealth() {
+  const staleMs = Math.max(30_000, cfg.poll_timeout * 1000, cfg.poll_hard_timeout_ms) + 15_000
+  if (Date.now() - lastProgress > staleMs) return 'stale'
+  if (inboundFailed) return 'degraded'
+  return lastPollAt ? 'healthy' : 'starting'
+}
 let running = true
 // The core-bound dispatch handed to startInbound; handleUpdate calls it.
 let inboundDispatch: InboundDispatch
@@ -329,9 +345,13 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
   const sticky = applyStickyRouting(p, state.last_target)
   const rawTargets = sticky.rawTargets
   let content = p.body
-  if (sticky.lastTarget !== state.last_target) {
-    state.last_target = sticky.lastTarget
-    saveState(state)
+  if (!mediaGroupId) {
+    // A standalone message and its sticky route share one commit point.
+    commitUpdate(orderedUpdates[0].update_id, { last_target: sticky.lastTarget })
+  } else if (sticky.lastTarget !== state.last_target) {
+    const next = { ...state, last_target: sticky.lastTarget }
+    saveState(next)
+    state = next
   }
 
   const refs = orderedUpdates.flatMap(u => {
@@ -419,7 +439,7 @@ function scheduleMediaGroup(groupKey: string): void {
 
 async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
   if(u.callback_query){
-    state.offset=u.update_id+1;saveState(state)
+    commitUpdate(u.update_id)
     const q=u.callback_query,match=/^wf:([yn]):([0-9a-f-]{36})$/.exec(q.data??'')
     const item=match&&forwardReviews.get(match[2])
     const valid=item&&q.from?.id===OWNER_ID&&q.message?.chat?.type==='private'&&String(q.message.chat.id)===cfg.owner_chat_id&&q.message.message_id===item.mid
@@ -436,8 +456,7 @@ async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
   // B3 self filter + empty drop: must be from the owner AND carry text OR a
   // downloadable attachment. Anything else is acked (offset advanced) not dispatched.
   if (!msg || !telegramPlatform.isSelf(msg) || (!text && !attachment)) {
-    state.offset = u.update_id + 1
-    saveState(state)
+    commitUpdate(u.update_id)
     if (msg && !telegramPlatform.isSelf(msg)) log(`drop non-owner update from=${fromId} (acked)`)
     return 'ok'
   }
@@ -454,25 +473,21 @@ async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
   // older groups first so the debounce timer cannot reorder the owner's input.
   for (const pendingKey of Object.keys(state.pending_media_groups ?? {})) {
     if (pendingKey === groupKey) continue
-    try { await flushMediaGroup(pendingKey) }
-    catch (error: any) {
-      log(`media group boundary flush failed (${pendingKey}): ${error?.message ?? error}`)
-      return 'stop'
-    }
+    await flushMediaGroup(pendingKey)
   }
 
   // B4 dedup truth: advance + persist the offset BEFORE delivery, so a crash or
   // session churn after this point can never re-dispatch the same update_id.
-  state.offset = u.update_id + 1
   if (mediaGroupId) {
-    const pending = state.pending_media_groups ?? (state.pending_media_groups = {})
-    const group = pending[groupKey] ?? (pending[groupKey] = { mediaGroupId, updates: [] })
-    if (!group.updates.some(existing => existing.update_id === u.update_id)) group.updates.push(u)
-    saveState(state)
+    const pending = { ...state.pending_media_groups }
+    const updates = pending[groupKey]?.updates ?? []
+    if (!updates.some(existing => existing.update_id === u.update_id)) {
+      pending[groupKey] = { mediaGroupId, updates: [...updates, u] }
+    }
+    commitUpdate(u.update_id, { pending_media_groups: pending })
     scheduleMediaGroup(groupKey)
     return 'ok'
   }
-  saveState(state)
 
   // Routing (sticky) — for an attachment the prefix (and caption) lives in `caption`.
   // An explicit `to X` prefix routes to that list; a BARE message (no prefix) reuses
@@ -488,32 +503,39 @@ async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
 // Single long-poll loop (B1).
 async function pollLoop(): Promise<void> {
   while (running) {
-    let updates: any[] = []
+    let phase = 'getUpdates'
     try {
       // The client-side hard cap that bounds this call lives in grammY's
       // client.timeoutSeconds (set from poll_hard_timeout_ms in initTelegram). A stuck
       // getUpdates aborts there and lands in the catch below, which reconnects on the
       // next iteration (offset NOT advanced → no message lost). Without it grammY would
       // wait out its 500s default and hang inbound for ~8 min.
-      updates = await bot.api.getUpdates({
+      const updates = await bot.api.getUpdates({
         offset: state.offset,
         timeout: cfg.poll_timeout,
         allowed_updates: ['message','callback_query'],
       })
-    } catch (e: any) {
+      phase = 'handleUpdate'
+      lastPollAt = new Date().toISOString()
+      if (updates.length > 0) log(`getUpdates: ${updates.length} update(s); next offset=${state.offset}`)
+      let deferred = false
+      for (const u of updates) {
+        const r = await handleUpdate(u)
+        lastProgress = Date.now()
+        if (r === 'stop') { deferred = true; break }
+      }
+      if (inboundFailed) log('Telegram inbound recovered')
+      inboundFailed = false
+      lastProgress = Date.now()
+      if (deferred) await sleep(3000)
+    } catch {
+      // Keep exactly one consumer. Retry from the last committed offset;
+      // never print update contents, transport URLs or filesystem errors.
       pollErrors++
-      log(`getUpdates failed: ${e?.message ?? e}`)
+      inboundFailed = true
+      log(`${phase} failed; resuming from committed offset after backoff`)
       await sleep(3000)
-      continue
     }
-    lastPollAt = new Date().toISOString()
-    if (updates.length > 0) log(`getUpdates: ${updates.length} update(s); next offset=${state.offset}`)
-    let deferred = false
-    for (const u of updates) {
-      const r = await handleUpdate(u)
-      if (r === 'stop') { deferred = true; break }
-    }
-    if (deferred) await sleep(3000)
   }
 }
 
@@ -620,7 +642,11 @@ export const telegramPlatform: Platform = {
     void bot.api.sendChatAction(target, 'typing').catch(() => {})
   },
   statusFields() {
+    const health = inboundHealth()
     return {
+      ok: health === 'healthy' || health === 'starting',
+      inbound_health: health,
+      last_progress_age_ms: Math.max(0, Date.now() - lastProgress),
       poll_errors_total: pollErrors,
       last_poll_at: lastPollAt,
       offset: state.offset,

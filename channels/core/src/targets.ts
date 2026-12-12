@@ -1,5 +1,14 @@
 import { allSessions, byName, channelNumberOf, sessionsOf } from './sessions.ts'
 
+// This is an outcome, not a model/ACP failure. No second error reply or replay.
+export class DeliveryFailure extends Error {
+  readonly delivery: 'unconfirmed' | 'incomplete'
+  constructor(delivery: DeliveryFailure['delivery']) {
+    super('Channel delivery ' + delivery)
+    this.delivery = delivery
+  }
+}
+
 export interface RuntimeTargetMessage {
   content: string
   meta: Record<string, string>

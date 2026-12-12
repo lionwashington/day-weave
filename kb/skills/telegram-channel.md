@@ -34,7 +34,9 @@ alive  = d.get("channel_alive", {})
 owners = d.get("active_owners", {})
 ages   = {s["name"]: s["age_seconds"] for s in d.get("sessions", [])}
 
-ok  = "UP" if d.get("ok") else "DOWN"
+ok  = "UP" if d.get("ok") else "DEGRADED"
+inbound = d.get("inbound_health", "unknown")
+print(f"Telegram inbound: {inbound}")
 pid = d.get("pid"); up = d.get("uptime_seconds", 0); ms = d.get("mcp_sessions", 0)
 print(f"daemon: {ok}  pid={pid}  uptime={up}s  mcp_sessions={ms}")
 print()
@@ -62,15 +64,19 @@ print(f"  last_poll={lp}")
 ```
 
 Reading the table:
-- **online=yes, alive=yes, owner set** → healthy; messages route fine.
+- **online=yes, alive=yes** describes a mate, not Telegram reception.
+  Check `inbound_health` separately: `starting` is not yet verified.
+  If `degraded` or `stale`, report this even when every mate is alive.
+  Check poll progress and state storage; the single consumer retries on its
+  own. Do not launch a second poller or replay a possibly submitted task.
 - **alive=NO (<< HALF-OPEN)** → the daemon still holds an MCP session for this channel,
   but its server→client push channel is dead. The daemon will `dispatch` messages and
   count them as sent, **but the CC silently never receives them.** This is the classic
   failure after a network blip / laptop sleep. **Fix: restart the daemon** (see below).
 - **channel in `#`/numbers list but online=- / owner=-** → no live CC bound; that pane
   is down or never connected. Start the pane (`ka workshop start <name>`).
-- **probe_failures / poll_errors climbing** → recent network instability; expect
-  half-open sessions to follow.
+- **poll_errors climbing** → check both network and update/state-write failures.
+- **probe_failures climbing** → inspect mate connectivity separately.
 
 ## `/tc diag` — one-line verdict
 
@@ -82,7 +88,11 @@ d = json.load(sys.stdin)
 alive = d.get("channel_alive", {})
 dead  = [n for n in alive if alive[n] is False]
 pf    = d.get("probe_failures_total", 0)
-if dead:
+if not d.get("ok") or d.get("inbound_health") in ("degraded", "stale"):
+    print("DEGRADED - Telegram inbound " + d.get("inbound_health", "unknown"))
+elif d.get("inbound_health") == "starting":
+    print("STARTING - waiting for the first successful poll")
+elif dead:
     print("DEGRADED - half-open channel(s): " + ", ".join(dead) + "  -> restart daemon (stop.sh && start.sh)")
 else:
     print("OK - " + str(len(alive)) + " channel(s) all alive, " + str(pf) + " probe failures total")

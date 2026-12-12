@@ -101,11 +101,50 @@ test('polls thread state when a multi-client App Server omits turn/completed', a
   const statePath = join(dir, 'fake-state.json')
   const events: CodexChannelEvent[] = []
   const appServer = client(statePath, { FAKE_SUPPRESS_TURN_COMPLETED: '1' })
-  await target(dir, appServer, events, undefined, 10, 20).deliver({ content: 'poll-fallback', meta: {} })
+  const runtime = target(dir, appServer, events, undefined, 10, 20)
+  try {
+    await runtime.deliver({ content: 'poll-fallback', meta: {} })
+    assert.equal(runtime.isBusy(), false, 'recovered completion must release the next delivery')
+    await runtime.deliver({ content: 'next-message', meta: {} })
+    assert.equal(runtime.isBusy(), false)
+    assert.equal(events.filter(e => e.type === 'final').length, 2)
+  } finally { await appServer.stop() }
   assert.equal(events.find(event => event.type === 'final')?.text, 'echo:poll-fallback')
   const state = JSON.parse(readFileSync(statePath, 'utf8'))
   assert.equal(state.requests.some((request: any) => request.method === 'thread/read'), true)
-  await appServer.stop()
+})
+
+test('late poll and old completion cannot release a newer TUI turn; missing idle recovers without full history', {timeout:5000}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ka-busy-race-'))
+  const app = client(join(dir, 'state.json'), { FAKE_SUPPRESS_TURN_COMPLETED: '1' })
+  const events: CodexChannelEvent[] = []
+  const runtime = target(dir, app, events, undefined, 15, 5)
+  const request = app.request.bind(app)
+  let old: any, threadId = '', probes = 0
+  const notify = (method: string, turn: any) => app.emit('notification', { method, params: { threadId, turn } })
+  app.request = async (method, params: any, timeout) => {
+    if (method === 'thread/read' && !params.includeTurns) {
+      probes++
+      assert.equal(events.filter(e => e.type === 'turn-started').length, 1)
+      return { thread: { id: threadId, status: { type: probes > 1 ? 'idle' : 'active' } } }
+    }
+    const r = await request(method, params, timeout)
+    if (method === 'thread/read' && !old) {
+      threadId = r.thread.id
+      old = r.thread.turns[0]
+      notify('turn/started', { id: 'newer', status: 'inProgress' })
+    }
+    return r
+  }
+  try {
+    await runtime.deliver({ content: 'first', meta: {} })
+    assert.equal(runtime.isBusy(), true)
+    notify('turn/completed', old)
+    assert.equal(runtime.isBusy(), true)
+    await runtime.deliver({ content: 'second', meta: {} })
+    assert.equal(probes, 2)
+    assert.equal(runtime.isBusy(), false)
+  } finally { runtime.shutdown(); await app.stop() }
 })
 
 test('lets delayed completion notifications preserve streaming before the polling fallback', async () => {

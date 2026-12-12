@@ -94,7 +94,9 @@ for (const platformName of ['telegram', 'lark']) {
         try {
           await emit('test', { type: 'turn-started', turnId: 't' }, 'untrusted')
           await emit('test', { type: 'text-delta', turnId: 't', delta: 'draft' }, 'untrusted')
-          await emit('test', { type: eventType, turnId: 't', text: 'answer', status: 'completed', error: { message: 'synthetic model failure' } }, 'untrusted')
+          const terminal = emit('test', { type: eventType, turnId: 't', text: 'answer', status: 'completed', error: { message: 'synthetic model failure' } }, 'untrusted')
+          if (sendFails && eventType !== 'error') await assert.rejects(terminal, { delivery: 'unconfirmed' })
+          else await terminal
           await emit('test', { type: 'turn-completed', turnId: 't', status: 'completed' }, 'untrusted')
           assert.equal(sent.length, 1, 'never retry an ambiguous body send')
           assert.equal((manager as any).streams.size, 0)

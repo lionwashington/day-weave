@@ -26,7 +26,8 @@ import {
 import { createMcpServer } from './mcp.ts'
 import type { Platform } from './platform.ts'
 import type { CodexRuntimeManager } from './codex/runtime-manager.ts'
-import { runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
+import { DeliveryFailure, runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
+import { SwitchBuffer } from './codex/switch-buffer.ts'
 
 export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeManager) {
   const app = express()
@@ -259,8 +260,16 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     }
     try {
       await target.deliver({ content, meta: { channel_name: name, routed_target: name, source: 'cron' } })
-      res.json({ ok: true, name })
+      if (target instanceof SwitchBuffer) {
+        res.status(202).json({ ok: false, name, delivery: 'queued', automatic_replay: false })
+        return
+      }
+      res.json({ ok: true, name, delivery: 'sent' })
     } catch (error: any) {
+      if (error instanceof DeliveryFailure) {
+        res.status(502).json({ ok: false, name, delivery: error.delivery, automatic_replay: false })
+        return
+      }
       res.status(502).json({ ok: false, error: error?.message ?? String(error) })
     }
   })

@@ -6,7 +6,7 @@ import {join,sep,resolve} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {AttachmentError,pdfExcerpt} from './attachment-pdf.ts'
 import {documentExcerpt,type DocumentText} from './attachment-documents.ts'
-import type {RuntimeTargetMessage} from './targets.ts'
+import {DeliveryFailure,type RuntimeTargetMessage} from './targets.ts'
 import {stageTelegramOriginals} from './telegram-workspace-files.ts'
 import type {CodexChannelEvent} from './codex/channel-target.ts'
 
@@ -149,6 +149,7 @@ export class AntigravityTarget {
           else throw Error('incomplete ACP turn')
         }throw Error('missing final')
       }catch(err){
+        if(err instanceof DeliveryFailure)throw err
         if(err instanceof AttachmentError){
           await this.onEvent({type:'error',threadId,turnId,error:err},source)
           throw err

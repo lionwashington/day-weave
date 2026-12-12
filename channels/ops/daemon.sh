@@ -46,11 +46,17 @@ case "$VERB" in
             log_warn "$KIND daemon down (port $PORT) — start with: ka channel start"
             exit 1
         fi
-        log_ok "$KIND daemon up (port $PORT, dir $(basename "$DIR"))"
+        health_rc=0
+        if [[ "$resp" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then
+            log_warn "$KIND daemon reachable but inbound ${BASH_REMATCH[1]} (port $PORT)"
+            health_rc=1
+        else
+            log_ok "$KIND daemon up (port $PORT, dir $(basename "$DIR"))"
+        fi
         if [ "${1:-}" = "--json" ]; then
             # raw (pretty-printed) JSON for scripting / full detail
             printf '%s\n' "$resp" | python3 -m json.tool 2>/dev/null || printf '%s\n' "$resp"
-            exit 0
+            exit "$health_rc"
         fi
         # human-readable summary (falls back to raw JSON if python/parse fails).
         # JSON is passed via env (the heredoc owns stdin, so it can't be piped in).
@@ -63,6 +69,8 @@ nums = d.get("channel_numbers", {}) or {}
 alive = d.get("channel_alive", {}) or {}
 runtime = {x.get("name"): x.get("runtime") for x in (d.get("runtime_targets", []) or [])}
 print(f"  pid {d.get('pid', '?')} · uptime {h}h{m}m · {len(on)} channel(s) online")
+if 'inbound_health' in d:
+    print(f"  inbound {d['inbound_health']} · last poll {d.get('last_poll_at') or '-'} · errors {d.get('poll_errors_total', 0)}")
 names = sorted(on.keys(), key=lambda n: nums.get(n, 999))
 if names:
     print(f"  {'CHANNEL':<16}{'#':<5}{'RUNTIME':<9}{'ONLINE':<8}ALIVE")
@@ -72,6 +80,7 @@ print(f"  dispatches {d.get('dispatches_total', 0)} · replies {d.get('replies_t
       f"({d.get('replies_failed_total', 0)} failed) · probes {d.get('probes_sent_total', 0)} "
       f"({d.get('probe_failures_total', 0)} failed)")
 PY
+        exit "$health_rc"
         ;;
     config)
         cfg="${KA_CONFIG:-$KA_CONFIG_DIR/config.yaml}"

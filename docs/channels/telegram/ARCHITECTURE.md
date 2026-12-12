@@ -281,6 +281,28 @@ Historical lesson: the old version (which from c017006 copied lark's "404 any un
 
 ## Appendix B — `/api/status` Counters
 
+HTTP reachability is distinct from Telegram inbound health. The status response
+remains HTTP 200 for a running daemon. `inbound_health` is `starting`, `healthy`,
+`degraded` (poll or update failed) or `stale` (no progress beyond the polling
+budget plus grace). The last two set `ok:false` and cause CLI status checks to
+report degradation. Individual mate liveness is independent. The single poller
+backs off and resumes from the committed offset. Failed offset writes do not
+advance the in-memory cursor; an already committed attempt is not replayed.
+
+For synchronous runtime `/deliver`, HTTP 200 means a confirmed platform send,
+not that the owner read the message. A held switch queue returns 202 with
+`ok:false, delivery:"queued"`. An unconfirmed final send returns 502 with
+`delivery:"unconfirmed"`; Codex turns without a completed answer return
+`delivery:"incomplete"`. Neither is an instruction to retry. Cron checks every
+destination and does not fall back to a second console submission. Review
+private undelivered records before considering any manual resend. A client
+timeout does not cancel a submitted turn.
+
+On missing Codex completion events, a terminal poll or transport recovery
+reconciles thread activity without releasing a newer TUI turn. A pending
+delivery waiting on a busy thread uses lightweight status reads, not a
+second full transcript poller.
+
 `dispatches_total` (telegram inbound dispatch), `replies_total` / `replies_failed_total`, `route_miss_total`, `cc_dispatches_total` (CC↔CC), `probes_sent_total` / `probe_failures_total`, `probe_evicted_total`, `probe_reconnect_triggered_total` (number of half-open self-heal triggers), `poll_errors_total`, `offset`, `channels_online`, `active_owners`, `channel_numbers`, `channel_alive`, `sessions`.
 
 ## Appendix C — Starting a CC Attached to a Channel

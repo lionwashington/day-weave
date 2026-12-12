@@ -2,7 +2,7 @@ import type { AppServerClient } from './app-server-client.ts'
 import {dirname,join} from 'node:path'
 import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
-import type { RuntimeTarget, RuntimeTargetMessage } from '../targets.ts'
+import { DeliveryFailure, type RuntimeTarget, type RuntimeTargetMessage } from '../targets.ts'
 
 export type CodexChannelEvent =
   | { type: 'turn-started'; threadId: string; turnId: string }
@@ -97,6 +97,8 @@ export class CodexChannelTarget implements RuntimeTarget {
   private connected = false
   private nextApprovalId = 1
   private threadBusy = false
+  private busyTurnId?: string
+  private threadRevision = 0
   private observing = false
   private shuttingDown = false
   private readonly idleWaiters = new Set<() => void>()
@@ -173,12 +175,13 @@ export class CodexChannelTarget implements RuntimeTarget {
       this.observing = true
     }
     if (this.binding && !this.options.allowUnpersistedThread) {
+      const revision = this.threadRevision
       const resumed = await this.options.client.request('thread/resume', {
         threadId: this.binding.runtimeSessionId,
         approvalPolicy: 'never',
         sandbox: 'danger-full-access',
       }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
-      this.threadBusy = resumed.thread?.status?.type === 'active'
+      if (revision === this.threadRevision) this.observeResume(resumed.thread)
       this.observeModel(resumed)
     }
     this.connected = true
@@ -194,12 +197,13 @@ export class CodexChannelTarget implements RuntimeTarget {
    */
   async promotePersistedThread(): Promise<void> {
     if (!this.options.allowUnpersistedThread || !this.binding) return
+    const revision = this.threadRevision
     const resumed = await this.options.client.request('thread/resume', {
       threadId: this.binding.runtimeSessionId,
       approvalPolicy: 'never',
       sandbox: 'danger-full-access',
     }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
-    this.threadBusy = resumed.thread?.status?.type === 'active'
+    if (revision === this.threadRevision) this.observeResume(resumed.thread)
     this.observeModel(resumed)
     this.options.allowUnpersistedThread = false
   }
@@ -403,7 +407,11 @@ export class CodexChannelTarget implements RuntimeTarget {
       const finalText = result.text || finalAgentText(result.turn)
       if (finalText) await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId, turnId, text: finalText }, source)
       await this.options.onEvent({ type: 'turn-completed', threadId: binding.runtimeSessionId, turnId, status: result.turn.status }, source)
+      if (source.meta.source === 'cron' && (result.turn.status !== 'completed' || !finalText.trim())) {
+        throw new DeliveryFailure('incomplete')
+      }
     } catch (error: any) {
+      if (error instanceof DeliveryFailure) throw error
       // A timed-out JSON-RPC mutation can still be accepted by App Server
       // later. Detach this delivery's watcher before that late turn emits
       // notifications, otherwise stale listeners duplicate every streamed
@@ -432,6 +440,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       if (stopped() || this.shuttingDown) return undefined
       if (Date.now() - lastNotificationAt() < interval) continue
       try {
+        const revision = this.threadRevision
         const read = await this.options.client.request('thread/read', {
           threadId: binding.runtimeSessionId,
           includeTurns: true,
@@ -439,6 +448,7 @@ export class CodexChannelTarget implements RuntimeTarget {
         lastPollAt = Date.now()
         const turn = read.thread?.turns?.find((candidate: any) => candidate.id === turnId)
         if (turn && turn.status !== 'inProgress') {
+          if (!stopped()) this.reconcileCompletion(read.thread, turnId, revision)
           // thread/read can observe the persisted completed turn before the App
           // Server's queued delta + turn/completed notifications reach this
           // client. Give the normal notification stream a short chance to win;
@@ -473,13 +483,16 @@ export class CodexChannelTarget implements RuntimeTarget {
         }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
         this.observeModel(resumed)
         this.connected = true
+        const revision = this.threadRevision
         const read = await this.options.client.request('thread/read', {
           threadId: binding.runtimeSessionId,
           includeTurns: true,
         })
         const turn = read.thread?.turns?.find((candidate: any) => candidate.id === turnId)
         if (!turn) throw new Error(`active turn not found after reconnect: ${turnId}`)
-        return turn.status === 'inProgress' ? undefined : turn
+        if (turn.status === 'inProgress') return undefined
+        this.reconcileCompletion(read.thread, turnId, revision)
+        return turn
       } catch (error) {
         lastError = error
         attempt++
@@ -512,15 +525,45 @@ export class CodexChannelTarget implements RuntimeTarget {
     this.options.bindings.put(this.binding)
   }
 
+  private observeResume(thread: any): void {
+    if (thread?.status?.type !== 'active') return this.markThreadIdle()
+    this.threadRevision++
+    this.threadBusy = true
+    this.busyTurnId = thread.turns?.findLast((t: any) => t.status === 'inProgress')?.id
+  }
+
+  private reconcileCompletion(thread: any, turnId: string, revision: number): void {
+    // A TUI turn may have started while thread/read was in flight. A completed
+    // Channel turn alone never authorizes releasing that newer turn.
+    if (revision !== this.threadRevision || thread.id !== this.binding?.runtimeSessionId) return
+    if (this.busyTurnId && this.busyTurnId !== turnId) return
+    const active = thread.turns?.findLast((t: any) => t.status === 'inProgress')
+    if (active || thread.status?.type === 'active') {
+      this.threadBusy = true
+      this.busyTurnId = active?.id
+      return
+    }
+    this.markThreadIdle()
+  }
+
   private readonly observeThreadState = (message: any): void => {
     if (!this.binding || message.params?.threadId !== this.binding.runtimeSessionId) return
-    if (message.method === 'turn/started') this.threadBusy = true
-    if (message.method === 'turn/completed' || (message.method === 'thread/status/changed' && message.params?.status?.type === 'idle')) {
+    const id = message.params.turn?.id ?? message.params.turnId
+    if (message.method === 'turn/started' ||
+        (message.method === 'thread/status/changed' && message.params.status?.type === 'active')) {
+      this.threadRevision++
+      this.threadBusy = true
+      if (message.method === 'turn/started') this.busyTurnId = id
+    }
+    if ((message.method === 'turn/completed' && (!this.busyTurnId || id === this.busyTurnId)) ||
+        (message.method === 'thread/status/changed' && message.params.status?.type === 'idle')) {
       this.markThreadIdle()
     }
   }
 
   private markThreadIdle(): void {
+    this.threadRevision++
+    this.busyTurnId = undefined
     this.threadBusy = false
     for (const resolve of this.idleWaiters) resolve()
     this.idleWaiters.clear()
@@ -529,8 +572,25 @@ export class CodexChannelTarget implements RuntimeTarget {
   private async waitUntilThreadIdle(): Promise<void> {
     if (!this.threadBusy) return
     await new Promise<void>((resolve, reject) => {
-      const done = () => { clearTimeout(timer); this.idleWaiters.delete(done); resolve() }
+      // A TUI turn has no Channel completion watcher. While a delivery is
+      // actually waiting, check lightweight status without loading the rollout.
+      let checking = false
+      const probe = setInterval(async () => {
+        if (checking || !this.binding || !this.threadBusy) return
+        checking = true
+        const revision = this.threadRevision
+        const threadId = this.binding.runtimeSessionId
+        try {
+          const { thread } = await this.options.client.request('thread/read', { threadId, includeTurns: false }, 5000)
+          if (this.idleWaiters.has(done) && revision === this.threadRevision &&
+              thread?.id === threadId && thread.status?.type === 'idle') this.markThreadIdle()
+        } catch { /* No proof of idle: keep waiting for a notification. */ }
+        finally { checking = false }
+      }, this.options.completionPollIntervalMs ?? 10_000)
+      probe.unref()
+      const done = () => { clearInterval(probe); clearTimeout(timer); this.idleWaiters.delete(done); resolve() }
       const timer = setTimeout(() => {
+        clearInterval(probe)
         this.idleWaiters.delete(done)
         reject(new Error('Codex thread remained busy for 10 minutes'))
       }, 10 * 60_000)

@@ -2,7 +2,7 @@ import { AppServerClient } from './app-server-client.ts'
 import { CodexChannelTarget, type CodexChannelEvent } from './channel-target.ts'
 import { SwitchBuffer } from './switch-buffer.ts'
 import { BindingStore, type ChannelPlatform } from '../bindings.ts'
-import { registerRuntimeTarget, unregisterRuntimeTarget, targetCount } from '../targets.ts'
+import { DeliveryFailure, registerRuntimeTarget, unregisterRuntimeTarget, targetCount } from '../targets.ts'
 import { channelNumberOf } from '../sessions.ts'
 import type { Platform } from '../platform.ts'
 import { log } from '../log.ts'
@@ -322,6 +322,9 @@ export class CodexRuntimeManager {
           log(`CRITICAL: could not retain undelivered final for ${name}; consult rollout`)
         }
       }
+      if (event.type === 'final' || event.type === 'turn-completed' || event.type === 'activity') {
+        throw new DeliveryFailure('unconfirmed')
+      }
     }
   }
 
@@ -359,7 +362,9 @@ export class CodexRuntimeManager {
       log(`runtime target ${name} replied (turn=${event.turnId})`)
     } else if (event.type === 'activity') {
       const target = this.platform.resolveReplyTarget(replyTarget)
-      if (target) await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${event.text}`)
+      if (!target || await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${event.text}`)) {
+        throw new Error('activity delivery failed')
+      }
     } else if (event.type === 'approval') {
       const target = this.platform.resolveReplyTarget(replyTarget)
       if (target) {

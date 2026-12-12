@@ -107,7 +107,7 @@ run_cmd() {
                 echo "inject-prompt: channels.inject empty/unset — nothing injected (fail-closed)" >&2
                 return 1
             fi
-            local ch pane injected=0 route_attempted=0
+            local ch pane injected=0 route_attempted=0 delivery_failed=0 receipt
             while IFS= read -r ch; do
                 [ -n "$ch" ] || continue
                 # A Codex cron turn enters through Channel rather than tmux so
@@ -130,31 +130,46 @@ let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s
                             if "$node_bin" "$KA_RUNTIMES_DIR/antigravity/local-cron.mjs" "$ch" "$wellness"; then
                                 injected=1
                             else
+                                delivery_failed=1
                                 echo "inject-prompt: private scheduled delivery failed for '$ch'; not resubmitted" >&2
                             fi
                             continue
                         fi
                     fi
                     body="$(PROMPT_TEXT="$prompt" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
-                    if curl -sf -H 'content-type: application/json' -d "$body" \
-                        "http://127.0.0.1:$port/api/runtimes/active/$ch/deliver" >/dev/null; then
+                    # A held route may accept a message (202) without having sent
+                    # the result. Never re-inject on partial or ambiguous outcomes.
+                    if receipt="$(curl -sf -H 'content-type: application/json' -d "$body" \
+                        "http://127.0.0.1:$port/api/runtimes/active/$ch/deliver")" &&
+                        printf '%s' "$receipt" | "$node_bin" -e '
+try {
+  const r=JSON.parse(require("fs").readFileSync(0,"utf8"))
+  if(r.ok!==true || r.name!==process.argv[1] || (r.delivery!==undefined && r.delivery!=="sent"))process.exit(1)
+} catch { process.exit(1) }
+' "$ch"; then
                         injected=1
                     else
-                        echo "inject-prompt: Channel runtime delivery failed for '$ch'" >&2
+                        delivery_failed=1
+                        echo "inject-prompt: Channel delivery unconfirmed for '$ch'; not resubmitted" >&2
                     fi
                     continue
                 fi
                 pane="$(tmux_pane_for_channel "$ch" || true)"
                 if [ -z "$pane" ]; then
+                    delivery_failed=1
                     echo "inject-prompt: channel '$ch' has no running pane — skipping" >&2
                     continue
                 fi
                 pane_runtime="$("$TMUX_BIN" show-options -p -v -t "$pane" @ka_runtime 2>/dev/null || true)"
                 case "$pane_runtime" in
-                    codex|antigravity) echo "inject-prompt: '$ch' has no confirmed Channel route; no console fallback" >&2; continue ;;
+                    codex|antigravity) delivery_failed=1; echo "inject-prompt: '$ch' has no confirmed Channel route; no console fallback" >&2; continue ;;
                 esac
-                "$inject" "$pane" "$command_str" && injected=1
+                if "$inject" "$pane" "$command_str"; then injected=1; else delivery_failed=1; fi
             done <<< "$channels"
+            if [ "$delivery_failed" = 1 ] && [ "$injected" = 1 ]; then
+                echo "inject-prompt: only some destinations confirmed; do not replay the whole job" >&2
+                return 1
+            fi
             if [ "$injected" != 1 ]; then
                 if [ "$route_attempted" = 1 ]; then
                     echo "inject-prompt: runtime route was selected but delivery did not complete; no console replay" >&2
