@@ -12,7 +12,7 @@ runtime::post_launch() {
         [ "$("$TMUX_BIN" display-message -p -t "$pane" '#{pane_dead}')" = 0 ] || return 1
         pid="$("$TMUX_BIN" display-message -p -t "$pane" '#{pane_pid}')" || return 1
         actual="$(curl --max-time 2 -sf --unix-socket "$KA_STATE_DIR/antigravity/$channel.sock" http://localhost/status 2>/dev/null |
-            node -e 'let b="";process.stdin.on("data",v=>b+=v).on("end",()=>{try{const s=JSON.parse(b);if(s.alive&&s.pid===Number(process.argv[1])&&s.name===process.argv[2]&&s.id)process.stdout.write(s.id)}catch{}})' "$pid" "$channel")"
+            node "$KA_RUNTIMES_DIR/antigravity/pane-identity.mjs" "$pid" "$channel" "$2" "$KA_RUNTIMES_DIR/antigravity")"
         if [ -n "$actual" ] && curl --max-time 2 -sf -H 'content-type: application/json' -d '{"action":"status"}' \
             "http://127.0.0.1:$port/api/runtimes/active/$channel/session-switch" | node -e '
             let b="";process.stdin.on("data",v=>b+=v).on("end",()=>{try{const s=JSON.parse(b).result;process.exit(s.alive&&s.threadId===process.argv[1]&&s.runtime==="antigravity"?0:1)}catch{process.exit(1)}})' "$actual"; then return 0;fi
