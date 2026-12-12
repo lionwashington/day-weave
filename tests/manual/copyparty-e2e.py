@@ -104,6 +104,47 @@ def setup(boot=False, **limits):
             assert not mount.is_mount()
 
 
+# A production-style profile wrapper cannot create a second user namespace
+# on some hosts. Use a synthetic native tree and never open a real account.
+with setup() as (root, vault, start, env, cmd, server, drive):
+    entry = Path('workshop/ops/runtimes/antigravity/bin')
+    (root/entry).mkdir(parents=True)
+    (root/entry/'start-pane.sh').symlink_to(sys.executable)
+    (root/entry/'profile-peer.sh').symlink_to(SRC/entry/'profile-peer.sh')
+    default = root/'config/antigravity-launch/.default'
+    own = default.parent/'demo'
+    rel = Path('profile/.gemini/antigravity-cli/settings.json')
+    for base in (own, default):
+        (base/rel).parent.mkdir(parents=True)
+    (default/rel).write_text('original')
+    acp = os.environ.get('KA_TEST_ACP_BIN', '/usr/bin/true')
+    (default/'peer').symlink_to(Path(acp).resolve(strict=True))
+    (own/'settings.json').write_text('pinned')
+    (own/rel).symlink_to(own/'settings.json')
+    peer = own/'peer'
+    peer.write_bytes((SRC/entry/'profile-peer.sh').read_bytes())
+    peer.chmod(0o700)
+    isolated = dict(env, KA_AGY_PROFILE=str(own/'profile'), KA_AGY_BIN=str(peer))
+    invoke = cmd+['run','demo',root/entry/'start-pane.sh','-c']
+    sp.run(invoke+["""
+import os, pathlib, subprocess
+own = pathlib.Path(os.environ['KA_AGY_PROFILE']).parent
+default = own.parent/'.default'
+view = own/'profile/.gemini'
+assert view.samefile(default/'profile/.gemini')
+settings = view/'antigravity-cli/settings.json'
+assert settings.read_text() == 'pinned' and (default/'profile/.gemini/antigravity-cli/settings.json').read_text() == 'original'
+assert os.statvfs(settings).f_flag & os.ST_RDONLY
+assert os.statvfs(pathlib.Path(os.environ['KA_HOME'])/'state/copyparty-inbox/view').f_flag & os.ST_RDONLY
+assert os.environ['KA_AGY_BIN'] == str(default/'peer')
+subprocess.run([os.environ['KA_AGY_BIN'],'acp','--help'], env=dict(os.environ,GEMINI_HOME=str(view)), check=True, capture_output=True, timeout=8)
+"""], env=isolated, check=True, timeout=12)
+    wrong = dict(isolated, KA_AGY_PROFILE=str(default/'profile'))
+    assert sp.run(invoke+['pass'], env=wrong, capture_output=True, timeout=12).returncode != 0
+    peer.write_text('#!/bin/sh\nexit 9\n')
+    sp.run(invoke+["import os;assert os.environ['KA_AGY_BIN'].endswith('/demo/peer')"], env=isolated, check=True, timeout=12)
+    print('ACP shared profile, pinned settings, custom launcher and inbox OK')
+
 # Cold boot through the normal CLI, no real bot or system services involved.
 with setup(boot=True) as (root, vault, start, env, cmd, _, _):
     daemon = root/'channels/telegram-daemon/start.sh'

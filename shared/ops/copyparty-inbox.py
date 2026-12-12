@@ -108,6 +108,36 @@ def scope(name):
     return path, VAULT / "locks" / f"{name}-{s.st_dev}-{s.st_ino}"
 
 
+def profile_mounts(name, command):
+    # A second unprivileged bwrap may be forbidden by the host. Compose only
+    # the exact shipped ACP wrapper, never infer authority from filenames alone.
+    folder = HOME / "workshop/ops/runtimes/antigravity/bin"
+    own = CFG.parent / "antigravity-launch" / name
+    peer = own / "peer"
+    if (not command or Path(command[0]) != folder / "start-pane.sh"
+            or os.environ.get("KA_AGY_BIN") != str(peer)
+            or not peer.is_file() or peer.is_symlink()):
+        return []
+    template = folder / "profile-peer.sh"
+    if peer.stat().st_size != template.stat().st_size or peer.read_bytes() != template.read_bytes():
+        return []
+    profile = own / "profile"
+    view = profile / ".gemini"
+    pinned = own / "settings.json"
+    shared = own.parent / ".default"
+    native = (shared / "profile/.gemini").resolve(strict=True)
+    settings = "antigravity-cli/settings.json"
+    require(os.access(peer, os.X_OK) and own.resolve() == own and view.resolve() == view)
+    require(os.environ.get("KA_AGY_PROFILE") == str(profile))
+    require((view / settings).samefile(pinned) and not pinned.is_symlink())
+    require((native / settings).is_file() and (native / settings).resolve() == native / settings)
+    require(os.access(shared / "peer", os.X_OK))
+    # The ACP adapter always starts "acp" with GEMINI_HOME=<profile>/.gemini.
+    # Host subscription preflight still checks the effective pinned settings.
+    return ["--bind", str(native), str(view), "--ro-bind", str(pinned), str(view / settings),
+            "--setenv", "KA_AGY_BIN", str(shared / "peer")]
+
+
 def launch(name, command):
     require(re.fullmatch("[a-z0-9_-]{1,64}", name) and name != "all")
     folder = VAULT / "data" / name
@@ -143,7 +173,7 @@ def launch(name, command):
         os.environ["KA_INBOX_PANE_LEADER"] = str(os.getpid())
     os.execvp("bwrap", ["bwrap", "--die-with-parent", "--unshare-user", "--cap-drop", "ALL",
         "--dev-bind", "/", "/", "--ro-bind", str(path), str(VIEW), "--tmpfs", str(VAULT),
-        *lease, "--", *command])
+        *profile_mounts(name, command), *lease, "--", *command])
 
 
 def active(name):

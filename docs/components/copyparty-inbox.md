@@ -116,6 +116,19 @@ accounts separate. This feature is **not enabled by installation**.
   Retain storage and account files for recovery. No migration or deletion of
   legacy caches. Previously issued inbox paths require the corresponding mount.
 
+## Antigravity profile compatibility
+
+Use the official shared launcher directly for standard mates. If a mate needs
+a private read-only settings overlay on a shared native profile, the optional
+[profile-peer.sh](../../workshop/ops/runtimes/antigravity/bin/profile-peer.sh)
+is the canonical per-mate `peer` template. For this exact executable template
+only, the inbox launcher combines the existing profile, read-only settings and
+inbox mounts in a single namespace. This avoids nested user namespaces on
+restricted Linux hosts. The mate's settings link must already point to its
+own settings file. Custom launchers are not replaced. Never copy OAuth state,
+change namespace policy or remove the subscription preflight to make it start.
+Verify the native ACP child and the host, not just the outer pane.
+
 ## Verification
 
 `python3 tests/manual/copyparty-e2e.py /path/to/verified-tools` exercises the
