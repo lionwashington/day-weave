@@ -121,14 +121,20 @@ def profile_mounts(name, command):
     template = folder / "profile-peer.sh"
     if peer.stat().st_size != template.stat().st_size or peer.read_bytes() != template.read_bytes():
         return []
+    # A versioned launch directory may be selected by an atomic sibling
+    # symlink. Resolve exactly as the original wrapper's pwd -P would.
+    require(os.environ.get("KA_AGY_PROFILE") == str(own / "profile"))
+    base = own.parent.resolve(strict=True)
+    own = own.resolve(strict=True)
+    require(own.parent == base and own.name != ".default")
     profile = own / "profile"
     view = profile / ".gemini"
     pinned = own / "settings.json"
     shared = own.parent / ".default"
     native = (shared / "profile/.gemini").resolve(strict=True)
     settings = "antigravity-cli/settings.json"
-    require(os.access(peer, os.X_OK) and own.resolve() == own and view.resolve() == view)
-    require(os.environ.get("KA_AGY_PROFILE") == str(profile))
+    require(os.access(peer, os.X_OK) and view.resolve() == view)
+    require((own / "peer").samefile(peer))
     require((view / settings).samefile(pinned) and not pinned.is_symlink())
     require((native / settings).is_file() and (native / settings).resolve() == native / settings)
     require(os.access(shared / "peer", os.X_OK))

@@ -141,6 +141,17 @@ subprocess.run([os.environ['KA_AGY_BIN'],'acp','--help'], env=dict(os.environ,GE
 """], env=isolated, check=True, timeout=12)
     wrong = dict(isolated, KA_AGY_PROFILE=str(default/'profile'))
     assert sp.run(invoke+['pass'], env=wrong, capture_output=True, timeout=12).returncode != 0
+    version = own.with_name('.version-a')
+    own.rename(version)
+    own.symlink_to(version)
+    sp.run(invoke+["import os;assert os.environ['KA_AGY_BIN'].endswith('/.default/peer')"], env=isolated, check=True, timeout=12)
+    external = root/'outside'
+    version.rename(external)
+    own.unlink()
+    own.symlink_to(external)
+    assert sp.run(invoke+['pass'], env=isolated, capture_output=True, timeout=12).returncode != 0
+    own.unlink()
+    external.rename(own)
     peer.write_text('#!/bin/sh\nexit 9\n')
     sp.run(invoke+["import os;assert os.environ['KA_AGY_BIN'].endswith('/demo/peer')"], env=isolated, check=True, timeout=12)
     print('ACP shared profile, pinned settings, custom launcher and inbox OK')

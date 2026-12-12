@@ -125,7 +125,8 @@ is the canonical per-mate `peer` template. For this exact executable template
 only, the inbox launcher combines the existing profile, read-only settings and
 inbox mounts in a single namespace. This avoids nested user namespaces on
 restricted Linux hosts. The mate's settings link must already point to its
-own settings file. Custom launchers are not replaced. Never copy OAuth state,
+own settings file. Versioned sibling launch directories selected by symlink are supported;
+targets outside the launch root are rejected. Custom launchers are not replaced. Never copy OAuth state,
 change namespace policy or remove the subscription preflight to make it start.
 Verify the native ACP child and the host, not just the outer pane.
 
