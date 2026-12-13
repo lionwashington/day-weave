@@ -89,7 +89,13 @@ verify pre-login storage, keychain and TCC access without relaxing permissions.
    desired-state comparison. `ka workshop attach` selects the managed server.
    The first successful recovery tick starts missing defaults serially; a
    deliberately stopped mate stays paused until manually started.
-5. After a release/config change: `ka services apply`, review, then append
+5. For a single business task use `ka cron add|update|enable|disable|remove`
+   (see [CLI guide](../KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs)).
+   Review then repeat with `--execute`. It uses the same host authorization,
+   lock, receipt and rollback, and applies only the named schedule. The
+   catalog is atomically replaced after activation while the lock is held.
+   Pending changes to other roles stay pending.
+   After a release/bulk config change: `ka services apply`, review, then append
    `--execute`. A credential-only rotation may need an explicit scoped restart.
    `ka services start|stop|restart [ROLE]` controls installed jobs directly;
    append `--execute` for host administrator operation. Without a role these

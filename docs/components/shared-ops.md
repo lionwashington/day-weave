@@ -145,13 +145,14 @@ session**.
 
 ## Scheduled triggers
 
-Scheduled jobs are declared in `~/.knowledge-assistant/cron.yaml` and managed via
-`ka cron` (`add` / `remove` / `enable` / `disable` / `install` / `list` / …),
-which syncs the yaml to the OS scheduler (macOS launchd plists). At fire time
-launchd invokes `cron/ops/cron-run.sh <name>`, which resolves the job, takes a
+Scheduled jobs are declared in `~/.knowledge-assistant/config/cron.yaml`.
+On managed hosts, [ka cron](../KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs)
+previews business edits and delegates activation to the same deployment
+transaction as `ka services`. The legacy install backend is standalone only.
+At fire time the native job invokes `cron/ops/cron-run.sh <name>`, which resolves the job, takes a
 per-name flock, and runs it by `kind`: `shell`, `inject-prompt` (Channel-owned
-delivery for Codex, tmux pane injection for CC), or `ka-cli`. Full design:
-`docs/KA_CRON_DESIGN.md`.
+delivery for Codex and Antigravity, tmux pane injection for CC), or `ka-cli`.
+See [service design](service-design.md).
 
 ## Deploy
 

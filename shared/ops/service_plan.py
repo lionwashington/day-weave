@@ -39,10 +39,13 @@ def tasks(root, path):
     if not path.is_file():
         return {}
     rows = read_command("/bin/bash", root / "cron/ops/internals/parse-yaml.sh", path, "--schedule-only")
+    return compile_tasks(root, (line.split("\t") for line in rows.splitlines()))
+
+
+def compile_tasks(root, rows):
     result = {}
     seen = set()
-    for line in rows.splitlines():
-        key, enabled, when = line.split("\t")
+    for key, enabled, when in rows:
         if not JOB.fullmatch(key) or key.lower() in seen:
             raise ValueError("invalid or repeated task")
         seen.add(key.lower())
@@ -125,7 +128,10 @@ class Plan:
         if "workshop" in self.jobs:
             self.jobs["recover"] = 60
         if schedules:
-            self.jobs.update(tasks(root, cfg / "cron.yaml"))
+            self.load_schedules()
+
+    def load_schedules(self):
+        self.jobs.update(tasks(self.root, self.config / "cron.yaml"))
 
     def setting(self, function):
         return read_command(

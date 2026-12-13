@@ -267,6 +267,8 @@ echo ""
 printf '%s── cron ──%s\n' "$C_DIM" "$C_RST"
 _cron_list="$KA_CRON_CMD_DIR/list.sh"
 if ka_managed_v2; then
+    "$KA_CRON_OPS_DIR/cron.sh" status || degraded=1
+    printf '%s── native services ──%s\n' "$C_DIM" "$C_RST"
     python3 -I "$KA_SHARED_DIR/native-services.py" status || degraded=1
 elif [ -x "$_cron_list" ]; then
     "$_cron_list" 2>/dev/null | sed 's/^/    /'

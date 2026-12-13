@@ -406,11 +406,48 @@ Checks:
 
 ## `ka cron` — declarative scheduled jobs
 
-On managed v2 hosts, edit the private catalog and review `ka services apply`;
-list/status report the native jobs. Other scheduler mutations listed below are
-for standalone installations only.
+The private catalog is `~/.knowledge-assistant/config/cron.yaml`. Use
+`ka cron help` for the commands available in this installation.
 
-Declare scheduled jobs in `~/.knowledge-assistant/config/cron.yaml`, synced to the OS (macOS launchd).
+### Managed v2 (systemd / system LaunchDaemons)
+
+`ka cron` manages business tasks; `ka services` owns registration, service
+health and the separate probe/recover jobs. No second scheduler. Edits are
+**previews** until repeated with `--execute` from a host terminal outside
+Workshop using the same service account and existing administrator approval.
+Manual `run` is **real**, not a preview.
+
+```bash
+ka cron list
+ka cron status report
+ka cron history report --limit 5
+ka cron add --name report --schedule "daily 07:00" --command "echo demo" --disabled
+ka cron update report --schedule "daily 07:30"
+ka cron update report --schedule "daily 07:30" --execute
+ka cron disable report
+ka cron enable report
+ka cron remove report
+```
+
+These are independent examples. Add defaults to enabled `shell`; it also
+accepts `--kind ka-cli|inject-prompt`, `--description` and repeated
+`--env KEY=VALUE`. Update sets only supplied schedule, kind, description
+and command fields. Use single-line commands or a local wrapper script; do
+not put credentials in CLI arguments. Removing a task preserves history.
+For bulk changes review the catalog and use `ka services plan` and
+`ka services apply` separately. Registration changes target one task;
+command-only changes do not restart its timer or any resident service.
+
+`list` distinguishes registration from the last **scheduled** result.
+Next plan is a local wall-time projection, not an OS delivery promise.
+`status [NAME]` returns nonzero for scheduling drift, stopped enabled jobs
+or a failed/incomplete latest scheduled run. Unknown means no recent
+result, not success. History reads runner markers from the last MiB of
+the private log (up to 100 entries), never job output. `ka cron run NAME`
+executes an enabled job immediately; manual markers are separate from
+scheduled results. Use `ka services doctor` for full native integrity checks.
+
+### Standalone only (crontab / LaunchAgents)
 
 ```
 ka cron <subcommand> [args]
@@ -428,7 +465,7 @@ ka cron <subcommand> [args]
 | `import` | import legacy `com.knowledge-assistant.ka.{kb-distill,daily-brief}.plist` |
 | `status` | a one-line summary used by `ka status` |
 
-`add` also supports `--description D` / `--target-pane P` / `--env K=V` / `--disabled`.
+`add` also supports `--description D` / `--env K=V` / `--disabled`.
 
 ```bash
 ka cron list
@@ -438,7 +475,7 @@ ka cron disable daily-brief
 ka cron run kb-distill
 ```
 
-For the full design see `KA_CRON_DESIGN.md`.
+For managed deployment see [service design](components/service-design.md).
 
 ---
 

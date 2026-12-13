@@ -119,11 +119,14 @@ class Deployment:
         if old:
             check_drain(self.p, self.m, changed)
 
-    def execute(self, old, new):
+    def execute(self, old, new, *, commit=None):
+        """Caller holds apply.lock. Publish a private edit only after activation."""
         changed = changes(old, new)
         if not changed:
             for role, item in old.items():
                 self.m.verify(role, item["files"])
+            if commit:
+                commit()
             return
         self.preflight(old, new, changed)
         before = {}
@@ -172,7 +175,8 @@ class Deployment:
                     self.m.control("start", role)
             if not new:
                 self.publish({})
-            self.journal.unlink()
+            if commit:
+                commit()
         except BaseException:
             # Never guess at incomplete rollback: the journal blocks subsequent
             # operations and the marker gates detached launchers.
@@ -215,6 +219,19 @@ class Deployment:
             except BaseException:
                 raise ValueError("recovery incomplete; inspect private deployment journal") from None
             raise ValueError("activation failed; previous job definitions restored") from None
+        # The private catalog and native definitions are now consistent. If
+        # cleanup fails, leave the journal blocking further changes; don't
+        # roll back just the native half of a committed edit.
+        self.journal.unlink()
+
+
+def lock_host(stack, directory):
+    directory.mkdir(mode=0o700, exist_ok=True, parents=True)
+    lock = stack.enter_context((directory / "apply.lock").open("a"))
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError("another deployment is in progress") from None
 
 
 def cli(backend, args):
@@ -232,11 +249,7 @@ def dispatch(backend, args, stack):
     role = args[0] if args else None
     # A malformed future schedule must not prevent a running Channel or KB
     # from recovering, reporting status, or being deliberately stopped.
-    p = Plan(
-        backend,
-        schedules=action in ("install", "apply", "plan", "export", "doctor")
-        or (action == "run" and bool(role and role.startswith("job."))),
-    )
+    p = Plan(backend, schedules=False)
     m = Manager(p)
     deploy = Deployment(p, m)
     if action in ("start", "stop", "restart") or (
@@ -244,9 +257,12 @@ def dispatch(backend, args, stack):
     ):
         if execute:
             m.authorize()
-        deploy.directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-        lock = stack.enter_context((deploy.directory / "apply.lock").open("a"))
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_host(stack, deploy.directory)
+    # A concurrent cron edit must not be overwritten by a pre-lock snapshot.
+    if action in ("install", "apply", "plan", "export", "doctor") or (
+        action == "run" and role and role.startswith("job.")
+    ):
+        p.load_schedules()
     if action == "export" and len(args) == 1:
         p.export(Path(role))
         return

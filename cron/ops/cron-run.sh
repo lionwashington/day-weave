@@ -2,7 +2,7 @@
 # cron-run.sh — unified trigger entrypoint for ka cron jobs.
 #
 # Invoked by launchd/systemd. Responsibilities:
-#   1. Resolve <name> in ~/.knowledge-assistant/cron.yaml
+#   1. Resolve <name> in ~/.knowledge-assistant/config/cron.yaml
 #   2. Acquire per-name flock (default) to prevent overlap
 #   3. Run the job by kind: shell | inject-prompt | ka-cli
 #   4. Log to ~/Library/Logs/knowledge-assistant/cron/<name>.log (stdout+stderr)
@@ -63,6 +63,9 @@ declare -a env_pairs=()
 while IFS=$'\t' read -r rec_kind a b c; do
     [ -z "$rec_kind" ] && continue
     case "$rec_kind" in
+        default)
+            if [ "$a" = enabled ]; then enabled="$b"; fi
+            ;;
         job)
             [ "$a" = "$NAME" ] || continue
             case "$b" in
@@ -88,7 +91,8 @@ if [ -z "$command_str" ]; then
 fi
 
 case "$enabled" in
-    false|0|no) echo "cron-run: job '$NAME' is disabled; skipping" >&2; exit 0 ;;
+    [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) ;;
+    *) echo "cron-run: job '$NAME' is disabled; skipping" >&2; exit 0 ;;
 esac
 
 # --- Build wrapped command ---------------------------------------------------
@@ -188,10 +192,8 @@ try {
             [ -x "$ka" ] || { echo "missing $ka" >&2; return 127; }
             # shellcheck disable=SC2086
             local output rc
-            set +e
             output="$("$ka" $command_str 2>&1)"
             rc=$?
-            set -e
             printf '%s\n' "$output"
             [ "$rc" -eq 0 ] || return "$rc"
 
@@ -230,9 +232,15 @@ TS_START="$(date '+%Y-%m-%d %H:%M:%S')"
 
 do_run() {
     printf '=== %s start name=%s kind=%s ===\n' "$TS_START" "$NAME" "$kind"
+    if [ "$FOREGROUND" = 1 ]; then
+        printf '=== %s start name=%s kind=%s manual ===\n' "$TS_START" "$NAME" "$kind" >> "$LOG_FILE"
+    fi
     run_cmd
     local rc=$?
     printf '=== %s exit=%d name=%s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" "$NAME"
+    if [ "$FOREGROUND" = 1 ]; then
+        printf '=== %s exit=%d name=%s manual ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" "$NAME" >> "$LOG_FILE"
+    fi
     return $rc
 }
 

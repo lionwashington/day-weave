@@ -22,11 +22,7 @@ source "$KA_HOME/shared/ops/common.sh"
 SUB="${1:-help}"
 [ $# -gt 0 ] && shift || true
 if ka_managed_v2; then
-    case "$SUB" in
-        list|status) exec python3 -I "$KA_SHARED_DIR/native-services.py" status ;;
-        run|help|-h|--help) ;;
-        *) log_err "Managed schedules: edit cron.yaml, then ka services plan / apply"; exit 78 ;;
-    esac
+    exec python3 -I -B "$KA_CRON_OPS_DIR/managed.py" "$SUB" "$@"
 fi
 
 case "$SUB" in
@@ -35,7 +31,7 @@ case "$SUB" in
         ;;
     -h|--help|help|'')
         cat <<'EOF'
-ka cron — manage KA's declarative cron jobs (~/.knowledge-assistant/cron.yaml)
+ka cron — standalone jobs (~/.knowledge-assistant/config/cron.yaml)
 
 USAGE
     ka cron <subcommand> [args]

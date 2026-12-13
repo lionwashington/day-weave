@@ -1,6 +1,9 @@
 """Synthetic root only. No live credentials, scheduler or administrative calls."""
 
+import fcntl
+import io
 import os
+from contextlib import redirect_stdout
 import plistlib
 import shutil
 import subprocess as sp
@@ -12,6 +15,8 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / "shared/ops"))
+sys.path.insert(0, str(SRC / "cron/ops"))
+import managed  # noqa: E402
 import service_plan as plan  # noqa: E402
 from service_deploy import Deployment, changes, describe  # noqa: E402
 from service_host import Manager  # noqa: E402
@@ -131,6 +136,180 @@ class Lab(unittest.TestCase):
 
     def channel(self, kind):
         (self.cfg / "config.yaml").write_text("channel_kind: " + kind + "\n")
+
+
+    def cron_fixture(self, backend):
+        p = plan.Plan(backend)
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        d.execute({}, describe(p))
+        m.events.clear()
+        os.environ.update(HOME=str(self.root), KA_CRON_LOG_DIR=str(self.root / "logs"))
+        return m, d
+
+    def run_cron(self, m, *args, busy=False):
+        out = io.StringIO()
+        with (patch.object(managed, "Manager", return_value=m),
+              patch.object(m, "authorize"),
+              patch.object(m, "pid", return_value=321 if busy else None),
+              redirect_stdout(out)):
+            rc = managed.main(m.p.backend, list(args))
+        self.assertNotIn("private-canary", out.getvalue())
+        return rc, out.getvalue()
+
+    def test_cron_business_only_lifecycle(self):
+        path = self.cfg / "cron.yaml"
+        for backend in ("systemd", "launchd"):
+            with self.subTest(backend=backend):
+                path.write_text(TASKS)
+                m, d = self.cron_fixture(backend)
+                old = d.current()
+                action = ["add", "--name", "sample2", "--schedule", "every 2h", "--disabled",
+                          "--command", 'echo "# private-canary"', "--env", "NOTE=private-canary"]
+                self.assertIn("preview", self.run_cron(m, *action)[1])
+                self.assertEqual(path.read_text(), TASKS)
+                self.run_cron(m, *action, "--execute")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertFalse(m.events)
+                self.assertIn("disabled", self.run_cron(m, "status", "sample2")[1])
+                self.run_cron(m, "enable", "sample2", "--execute")
+                self.assertEqual(m.events, [("start", "job.sample2")])
+                self.run_cron(m, "update", "sample2", "--schedule", "daily 08:30", "--execute")
+                self.assertEqual(m.events[-2:], [("stop", "job.sample2"), ("start", "job.sample2")])
+                self.assertIn("daily 08:30", self.run_cron(m, "list")[1])
+                self.assertNotIn("keepalive", self.run_cron(m, "list")[1])
+                self.assertNotIn("private-canary", d.receipt.read_text())
+                for file in m.directory.iterdir():
+                    self.assertNotIn("private-canary", file.read_text())
+                self.assertEqual(d.current(), describe(plan.Plan(backend)))
+                m.events.clear()
+                self.run_cron(m, "update", "sample2", "--command", "echo ok", "--execute")
+                self.assertIn("NOTE: 'private-canary'", path.read_text())
+                self.run_cron(m, "enable", "sample2", "--execute")
+                self.assertFalse(m.events)
+                self.run_cron(m, "disable", "sample2", "--execute")
+                self.run_cron(m, "remove", "sample2", "--execute")
+                self.assertEqual(m.events, [("stop", "job.sample2")])
+                self.assertEqual(path.read_text(), TASKS)
+                self.assertEqual(d.current(), old)
+                d.execute(old, {})
+
+    def test_cron_edit_rollback(self):
+        path = self.cfg / "cron.yaml"
+        for backend in ("systemd", "launchd"):
+            m, d = self.cron_fixture(backend)
+            base = d.current()
+            args = ("update", "sample", "--schedule", "daily 23:30", "--execute")
+            with self.assertRaisesRegex(ValueError, "running"):
+                self.run_cron(m, *args, busy=True)
+            self.assertFalse(m.events)
+            m.fail = ("start", "job.sample")
+            with self.assertRaisesRegex(ValueError, "restored"):
+                self.run_cron(m, *args)
+            with patch.object(managed, "atomic", side_effect=PermissionError):
+                with self.assertRaisesRegex(ValueError, "restored"):
+                    self.run_cron(m, *args)
+            self.assertEqual(d.current(), base)
+            self.assertEqual(m.running, set(base))
+            self.assertEqual(path.read_text(), TASKS)
+            self.assertFalse(d.journal.exists())
+            d.execute(base, {})
+
+    def test_cron_no_cross_job_mutation(self):
+        m, d = self.cron_fixture("systemd")
+        path = self.cfg / "cron.yaml"
+        with (d.directory / "apply.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "in progress"):
+                self.run_cron(m, "disable", "sample", "--execute")
+        for args in [
+            ["disable", "channel-daemon-keepalive"], ["remove", "../unsafe"],
+            ["add", "--name", "SAMPLE", "--command", "true", "--schedule", "every 2h"],
+            ["update", "sample", "--schedule", "daily 30:00"],
+            ["update", "sample", "--command", "a\n  - name: bad"],
+            ["update", "sample", "--kind", "ka-cli", "--command", "channel start"],
+            ["update", "weekly"], ["remove", "absent"],
+        ]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.run_cron(m, *args, "--execute")
+        self.assertFalse(m.events)
+        self.assertEqual(path.read_text(), TASKS)
+        path.write_text(TASKS.replace("weekly", "elsewhere"))
+        self.run_cron(m, "disable", "sample", "--execute")
+        self.assertEqual(m.events, [("stop", "job.sample")])
+        self.assertIn("job.weekly", d.current())
+        self.assertIn("apply-required", self.run_cron(m, "list")[1])
+
+    def test_cron_cli_and_history(self):
+        backend = "launchd" if sys.platform == "darwin" else "systemd"
+        m, d = self.cron_fixture(backend)
+        path = self.cfg / "cron.yaml"
+        cli = self.root / "shared/bin/ka"
+
+        def call(*args):
+            return sp.run([cli, "cron", *args], capture_output=True, text=True,
+                          stdin=sp.DEVNULL, timeout=20)
+
+        help_text = call("help").stdout
+        self.assertIn("history", help_text)
+        self.assertNotIn("uninstall", help_text)
+        preview = call("disable", "sample")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn('"mode": "preview"', preview.stdout)
+        denied = call("disable", "sample", "--execute")
+        self.assertIn("interactive host terminal", denied.stderr)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(path.read_text(), TASKS)
+        self.assertNotEqual(call("install").returncode, 0)
+        self.assertNotEqual(call("run", "disabled").returncode, 0)
+        self.assertNotEqual(call("run", "channel-daemon-keepalive").returncode, 0)
+
+        # Real runner, synthetic shell job. Manual output must not enter history.
+        result = call("run", "sample")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("private-canary", result.stdout)
+        output = call("history", "sample")
+        self.assertEqual(output.returncode, 0)
+        self.assertIn("manual exit=0", output.stdout)
+        self.assertNotIn("private-canary", output.stdout)
+        self.assertIn("unknown", self.run_cron(m, "status", "sample")[1])
+        (self.root / "logs/sample.log").write_text(
+            "=== 2001-02-01 00:00:00 start name=sample kind=shell ===\n"
+            "private-canary\n=== 2001-02-01 00:00:01 exit=5 name=sample ===\n"
+        )
+        self.assertEqual(call("run", "sample").returncode, 0)
+        rc, report = self.run_cron(m, "status", "sample")
+        self.assertEqual(rc, 1)
+        self.assertIn("scheduled", report)
+        self.assertIn("exit=5", report)
+        self.assertIn("scheduled exit=5", call("history", "sample").stdout)
+        self.assertNotIn("private-canary", call("history", "sample").stdout)
+
+    def test_cron_empty_catalog_and_nested_fields(self):
+        path = self.cfg / "cron.yaml"
+        path.unlink()
+        m, d = self.cron_fixture("launchd")
+        self.run_cron(m, "add", "--name", "one", "--schedule", "hourly :08",
+                      "--command", "true", "--execute")
+        self.run_cron(m, "remove", "one", "--execute")
+        self.assertNotIn("job.one", plan.Plan("launchd").jobs)
+        self.run_cron(m, "add", "--name", "one", "--schedule", "hourly :08",
+                      "--command", "true", "--execute")
+        path.write_text(path.read_text().replace("    command: 'true'", "    command: 'true' # keep")
+                        + "    env:\n      enabled: 'no'\n# keep this too\n")
+        self.run_cron(m, "update", "one", "--command", "echo ok", "--execute")
+        self.assertIn("command: 'echo ok' # keep", path.read_text())
+        self.assertIn("      enabled: 'no'", path.read_text())
+        self.run_cron(m, "remove", "one", "--execute")
+        self.assertIn("# keep this too", path.read_text())
+
+    def test_cron_timing(self):
+        from datetime import datetime
+        start = datetime(2024, 2, 28, 23, 59)
+        for expr, expected in [("0 7 29 2 *", "2024-02-29 07:00"),
+                               ("every 1m", "2024-02-29 00:00"),
+                               ("0 3 * * 7", "2024-03-03 03:00")]:
+            self.assertEqual(managed.next_plan(plan.intervals(self.root, expr), start), expected)
 
     def test_matrix(self):
         for backend in ["systemd", "launchd"]:

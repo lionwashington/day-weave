@@ -60,9 +60,9 @@ COMMANDS
     status          Print a <1s health summary (tmux / channel + kb daemons / mates).
     doctor          Deeper consistency diagnostics + fix hints (channel + kb daemons /
                     channel uniqueness / pane cwd / mates / cron). Exit 1 if issues found.
-    cron            Manage declarative cron jobs (~/.knowledge-assistant/cron.yaml).
-                    Subcommands: list, add, remove, enable, disable, run,
-                                 install, uninstall, import, status. See `ka cron help`.
+    cron            Business schedules (~/.knowledge-assistant/config/cron.yaml).
+                    See `ka cron help` for managed or standalone commands.
+                    Managed edits preview first; --execute applies on the host.
     help, -h        Show this help.
 
 ENVIRONMENT
