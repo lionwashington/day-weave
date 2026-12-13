@@ -28,7 +28,7 @@ import { parse as parseYaml } from 'yaml'
 import { parseRoutingPrefix, applyStickyRouting } from '../core/src/routing.ts'
 import { resolveTargetToName } from '../core/src/sessions.ts'
 import { totalTargetCount } from '../core/src/targets.ts'
-import type { Platform, InboundDispatch } from '../core/src/platform.ts'
+import type { Platform, InboundDispatch, StreamContext } from '../core/src/platform.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // Data dir holds state.json / channel.log / daemon.pid / attachments/ — the
@@ -225,11 +225,12 @@ export function rememberMsgId(recent: Record<string, string[]>, chatId: string, 
 // Send `text` to a Lark group via its custom-bot webhook. `target` is the group
 // chatId; we look up its webhook_url. Returns null on success, else an error string.
 // (No chunking: Lark webhook accepts long text, unlike Telegram's 4096 cap.)
-async function postToLarkWebhook(target: string, text: string): Promise<string | null> {
+async function postToLarkWebhook(target: string, text: string, signal?: AbortSignal): Promise<string | null> {
   const group = cfg.groups[target]
   if (!group) return `unknown lark group: ${target}`
   try {
     const resp = await fetch(group.webhook_url, {
+      signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ msg_type: 'text', content: { text } }),
@@ -250,6 +251,36 @@ type LarkStreamHandle = {
   sequence: number
   text: string
   queue: Promise<string | null>
+  progress?: { prefix: string; signal: AbortSignal; started: number }
+}
+
+// A webhook cannot edit or retract a message. Never send a partial answer,
+// tool output or a growing transcript. Quiet turns need a timer, not a delta.
+function startFallbackProgress(handle: LarkStreamHandle): void {
+  const progress = handle.progress
+  if (!progress || progress.signal.aborted) return
+  const { signal, prefix, started } = progress
+  let interval = 60_000
+  const tick = () => {
+    // Serialize with the final POST. A stalled progress POST can delay it by
+    // at most three seconds and is never retried on an uncertain outcome.
+    handle.queue = handle.queue.catch(() => null).then(async () => {
+      if (signal.aborted) return null
+      const minutes = Math.floor((Date.now() - started) / 60_000)
+      const notice = minutes > 0 ? `已等待 ${minutes} 分钟，尚未收到最终结果。` : '已收到，正在处理。'
+      const error = await postToLarkWebhook(handle.target, prefix + notice, AbortSignal.timeout(3_000))
+      if (error) log('Lark progress notification failed; final delivery is unaffected')
+      if (!signal.aborted) {
+        timer = setTimeout(tick, interval)
+        timer.unref()
+        interval = Math.min(interval * 2, 300_000)
+      }
+      return null
+    })
+  }
+  let timer = setTimeout(tick, 3_000)
+  timer.unref()
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
 }
 
 /**
@@ -294,6 +325,14 @@ function streamingCard(text: string): Record<string, unknown> {
   }
 }
 
+// CLI failures can contain private URLs or account details. Preserve only
+// the diagnostic error code (including missing permissions on stderr).
+function cardFailure(raw: string): string {
+  if (raw === 'timeout') return raw
+  const code = raw.match(/"code"\s*:\s*(\d{1,10})\b/)?.[1]
+  return code ? `code=${code}` : 'unknown error'
+}
+
 async function callLarkApi(method: string, path: string, data: unknown, params?: unknown): Promise<{ ok: boolean; data: any; error?: string }> {
   const args = ['api', method, path, '--as', 'bot', '--format', 'json']
   if (params !== undefined) args.push('--params', JSON.stringify(params))
@@ -302,20 +341,28 @@ async function callLarkApi(method: string, path: string, data: unknown, params?:
   return {
     ok: response.ok,
     data: response.data?.data,
-    error: response.ok ? undefined : response.raw.slice(0, 300),
+    error: response.ok ? undefined : cardFailure(response.raw),
   }
 }
 
-async function startCardStream(target: string, initialText: string): Promise<LarkStreamHandle> {
-  const fallback = (): LarkStreamHandle => ({ mode: 'fallback', target, sequence: 0, text: initialText, queue: Promise.resolve(null) })
+async function startCardStream(target: string, initialText: string, context?: StreamContext): Promise<LarkStreamHandle> {
+  const handle: LarkStreamHandle = {
+    mode: 'fallback', target, sequence: 0, text: initialText, queue: Promise.resolve(null),
+  }
+  // Only a verified inbound group message can opt in, never a cron job,
+  // peer request, or the runtime's default chat for a missing reply address.
+  if (context?.meta.lark_verified_owner === 'true' && context.meta.chat_id === target && !context.meta.source) {
+    handle.progress = { prefix: context.prefix, signal: context.signal, started: Date.now() }
+  }
   const created = await callLarkApi('POST', '/open-apis/cardkit/v1/cards', {
     type: 'card_json',
     data: JSON.stringify(streamingCard(initialText)),
   })
   const cardId = String(created.data?.card_id ?? '')
   if (!created.ok || !cardId) {
-    log(`CardKit create failed; using final webhook delivery: ${created.error ?? 'missing card_id'}`)
-    return fallback()
+    log(`CardKit create failed; using webhook delivery: ${created.error ?? 'missing card_id'}`)
+    startFallbackProgress(handle)
+    return handle
   }
   const sent = await callLarkApi('POST', '/open-apis/im/v1/messages', {
     receive_id: target,
@@ -323,10 +370,13 @@ async function startCardStream(target: string, initialText: string): Promise<Lar
     content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
   }, { receive_id_type: 'chat_id' })
   if (!sent.ok) {
-    log(`CardKit send failed; using final webhook delivery: ${sent.error ?? 'unknown error'}`)
-    return fallback()
+    log(`CardKit send failed; using webhook delivery: ${sent.error}`)
+    startFallbackProgress(handle)
+    return handle
   }
-  return { mode: 'card', target, cardId, sequence: 0, text: initialText, queue: Promise.resolve(null) }
+  handle.mode = 'card'
+  handle.cardId = cardId
+  return handle
 }
 
 function enqueueCardUpdate(handle: LarkStreamHandle, text: string, finish: boolean): Promise<string | null> {
@@ -344,7 +394,8 @@ function enqueueCardUpdate(handle: LarkStreamHandle, text: string, finish: boole
       // hit a transient CardKit failure. Stop trying to edit that card and make
       // sure the completed answer still reaches the group through its webhook.
       handle.mode = 'fallback'
-      log(`CardKit update failed; using final webhook delivery: ${updated.error ?? 'unknown error'}`)
+      log(`CardKit update failed; using webhook delivery: ${updated.error}`)
+      if (!finish) startFallbackProgress(handle)
       return finish ? postToLarkWebhook(handle.target, text) : null
     }
     if (!finish) return null
@@ -622,7 +673,7 @@ function startPollScheduler(): void {
 export const larkPlatform: Platform = {
   name: 'lark',
   send: (target, text) => postToLarkWebhook(target, text),
-  startStream: (target, initialText) => startCardStream(target, initialText),
+  startStream: startCardStream,
   updateStream: (rawHandle, text) => enqueueCardUpdate(rawHandle as LarkStreamHandle, text, false),
   finishStream: (rawHandle, text) => enqueueCardUpdate(rawHandle as LarkStreamHandle, text, true),
   // Multi-group policy: reply goes to the group the message came from, IFF it's a

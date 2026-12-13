@@ -238,6 +238,7 @@ test('stop unregisters the target and declines a pending approval', async () => 
 test('serializes the final stream edit after an in-flight incremental edit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-codex-stream-manager-'))
   const calls: string[] = []
+  const previews: AbortSignal[] = []
   let releaseUpdate!: () => void
   const updateBlocked = new Promise<void>(resolve => { releaseUpdate = resolve })
   const platform: Platform = {
@@ -246,7 +247,10 @@ test('serializes the final stream edit after an in-flight incremental edit', asy
     isSelf: () => true,
     startInbound: () => {},
     send: async () => null,
-    startStream: async () => ({ messageId: 1 }),
+    startStream: async (_target, _text, context) => {
+      previews.push(context!.signal)
+      return { messageId: 1 }
+    },
     updateStream: async () => { calls.push('update:start'); await updateBlocked; calls.push('update:end'); return null },
     finishStream: async () => { calls.push('finish'); return null },
     fetchAttachment: async () => '',
@@ -260,12 +264,19 @@ test('serializes the final stream edit after an in-flight incremental edit', asy
   })
   const onEvent = (manager as any).onEvent.bind(manager)
   await onEvent('codex-main', { type: 'turn-started', threadId: 'thread-1', turnId: 'turn-1' }, 'owner')
+  await onEvent('codex-main', { type: 'turn-started', threadId: 'thread-1', turnId: 'turn-1' }, 'owner')
+  assert.equal(previews.length, 1, 'duplicate starts must not orphan a preview')
+  assert.equal(previews[0].aborted, false)
   await onEvent('codex-main', { type: 'text-delta', threadId: 'thread-1', turnId: 'turn-1', delta: 'partial' }, 'owner')
   await waitFor(() => calls.includes('update:start'))
   const final = onEvent('codex-main', { type: 'final', threadId: 'thread-1', turnId: 'turn-1', text: 'complete' }, 'owner')
+  assert.equal(previews[0].aborted, true, 'stop reminders before waiting for the blocked edit')
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(calls, ['update:start'])
   releaseUpdate()
   await final
   assert.deepEqual(calls, ['update:start', 'update:end', 'finish'])
+  await onEvent('codex-main', { type: 'turn-started', threadId: 'thread-1', turnId: 'turn-2' }, 'owner')
+  await manager.stop()
+  assert.equal(previews[1].aborted, true, 'daemon shutdown also stops an unfinished preview')
 })

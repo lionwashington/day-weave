@@ -34,6 +34,7 @@ export interface CodexRuntimeConfig {
 type ManagedTarget = { target: CodexChannelTarget; client: AppServerClient; registration: CodexRuntimeRegistration }
 
 interface ActiveStream {
+  preview: AbortController
   target: string
   prefix: string
   text: string
@@ -81,7 +82,7 @@ export class CodexRuntimeManager {
         return}
       if(old){if(old.isAlive()||old.isBusy())throw Error('old host still active');unregisterRuntimeTarget(name,old);old.closed=true}
       const a=new AntigravityTarget(name,socket,generation,{threadId:s.id,cwd:s.cwd,model:s.model},join(dirname(this.config.bindingsPath),'attachments'),
-        (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId),
+        (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId,src.meta),
         this.platform.reviewForward?.bind(this.platform),this.config.platform==='telegram',this.config.platform==='lark')
       if(!this.switches.has(name))registerRuntimeTarget(a)
       this.agy.set(name,a)
@@ -233,7 +234,7 @@ export class CodexRuntimeManager {
       externalChatId: this.config.externalChatId,
       client,
       bindings: this.bindings,
-      onEvent: (event, source) => this.onEvent(item.name, event, source.meta.chat_id || this.config.externalChatId),
+      onEvent: (event, source) => this.onEvent(item.name, event, source.meta.chat_id || this.config.externalChatId, source.meta),
     })
     this.connectingClients.set(item.name, client)
     try {
@@ -280,6 +281,7 @@ export class CodexRuntimeManager {
 
   async stop(): Promise<void> {
     this.stopped = true
+    for (const stream of this.streams.values()) stream.preview.abort()
     for(const [name,a] of this.agy){a.closed=true;unregisterRuntimeTarget(name,a)}this.agy.clear()
     const names = new Set([...this.targets.keys(), ...this.registrationQueues.keys()])
     await Promise.all(Array.from(names, name => this.unregister(name)))
@@ -298,11 +300,11 @@ export class CodexRuntimeManager {
       this.agy.get(name)?.hasActiveDelivery(replyTarget,this.config.externalChatId))
   }
 
-  private async onEvent(name: string, event: CodexChannelEvent, replyTarget: string): Promise<void> {
+  private async onEvent(name: string, event: CodexChannelEvent, replyTarget: string, meta: Record<string, string> = {}): Promise<void> {
     // Delivery failures are not model failures. Never feed a transport exception
     // back into the model's error event (which would send another failing reply).
     try {
-      await this.deliverEvent(name, event, replyTarget)
+      await this.deliverEvent(name, event, replyTarget, meta)
     } catch (error) {
       counters.repliesFailed++
       log(`channel delivery failed for ${name} (event=${event.type}, kind=${deliveryFailureKind(error)}); model status unchanged`)
@@ -328,14 +330,18 @@ export class CodexRuntimeManager {
     }
   }
 
-  private async deliverEvent(name: string, event: CodexChannelEvent, replyTarget: string): Promise<void> {
+  private async deliverEvent(name: string, event: CodexChannelEvent, replyTarget: string, meta: Record<string, string>): Promise<void> {
     if (event.type === 'turn-started' && this.platform.startStream) {
+      if (this.stopped || this.streams.has(event.turnId)) return
       const target = this.platform.resolveReplyTarget(replyTarget)
       if (target) {
         const prefix = `**[#${channelNumberOf(name)}-${name}]**\n\n`
-        const stream: ActiveStream = { target, prefix, text: '', handle: Promise.resolve(null), lastUpdate: 0 }
+        const preview = new AbortController()
+        const stream: ActiveStream = { target, prefix, preview, text: '', handle: Promise.resolve(null), lastUpdate: 0 }
         // Attach the rejection handler immediately, even before the first delta.
-        stream.handle = Promise.resolve().then(() => this.platform.startStream!(target, `${prefix}…`)).catch(error => {
+        stream.handle = Promise.resolve().then(() => this.platform.startStream!(target, `${prefix}…`, {
+          signal: preview.signal, prefix, meta,
+        })).catch(error => {
           stream.startFailed = true
           log(`channel stream placeholder failed for ${name} (kind=${deliveryFailureKind(error)}); preview suspended; final body will be attempted`)
           return null
@@ -404,6 +410,7 @@ export class CodexRuntimeManager {
 
   private async finishStream(turnId: string, stream: ActiveStream, text: string): Promise<string | null> {
     try {
+      stream.preview.abort()
       if (stream.timer) clearTimeout(stream.timer)
       if (stream.update) await stream.update
       const handle = await stream.handle

@@ -88,6 +88,31 @@ test('Lark falls back to final webhook delivery when CardKit is unavailable', as
     const delivered = await waitFor(() => webhook.sent().some(message => message.text.includes('echo:fallback-check')), 10_000)
     assert.equal(delivered, true, `sent=${JSON.stringify(webhook.sent())}\napi=${daemon.apiCalls()}`)
     assert.match(daemon.apiCalls(), /POST\t\/open-apis\/cardkit\/v1\/cards/)
+    assert.equal(webhook.sent().length, 1, 'a short turn needs only its final answer')
+  } finally {
+    await daemon.stop()
+    await appServer.close()
+    await webhook.close()
+  }
+})
+
+test('a silent owner turn gets text progress after CardKit denial, then one interruption result', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'ka-lark-progress-'))
+  const webhook = await startMockWebhook()
+  const daemon = await startDaemon({ webhookUrl: webhook.url, cardKitFail: true })
+  const appServer = await registerFake(daemon, workspace, 'codex-reviewer')
+  try {
+    assert.ok(await waitForReady(daemon.baseUrl))
+    daemon.pushMessages('oc_test', [ownerMsg({
+      mid: 'om_silent', text: 'to codex-reviewer: wait-for-interrupt', createTime: '2030-01-01 00:01',
+    })])
+    assert.ok(await waitFor(() => webhook.sent().length > 0, 10_000), 'missing progress before any delta')
+    assert.deepEqual(webhook.sent(), [{ text: '**[#1-codex-reviewer]**\n\n已收到，正在处理。' }])
+    daemon.pushMessages('oc_test', [ownerMsg({
+      mid: 'om_interrupt', text: 'to codex-reviewer: /stop', createTime: '2030-01-01 00:02',
+    })])
+    assert.ok(await waitFor(() => webhook.sent().some(m => m.text.includes('Codex turn interrupted.'))))
+    assert.equal(webhook.sent().filter(m => m.text.includes('Codex turn interrupted.')).length, 1)
   } finally {
     await daemon.stop()
     await appServer.close()

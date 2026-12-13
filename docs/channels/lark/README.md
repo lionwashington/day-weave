@@ -80,11 +80,19 @@ See [`SETUP.md`](./SETUP.md) for the full credential-gathering walkthrough.
 > `self_open_id` means it refuses to start (no env fallback, no silent default).
 
 Codex replies use CardKit 2.0 streaming through the authenticated `lark-cli` bot
-identity. The app must have message-send and card create/update scopes. If CardKit
-creation, send, or a later content update is unavailable, the daemon automatically
-sends the completed response through the configured group webhook instead. Interrupted,
-failed, and text-less turns also close their placeholder card rather than leaving it
-permanently in streaming mode.
+identity. The app needs message-send and card create/update permissions. If card
+creation, send, or content update fails, the daemon sends the final response
+through the originating group's configured webhook instead. A failed final
+card **close** is not replayed: the answer was already posted.
+
+For verified owner messages only, a turn still open **3 seconds after fallback**
+gets a plain-text acknowledgement with the mate label. While waiting, notices
+show elapsed minutes at increasing intervals (1, 2, 4, then every 5 minutes).
+These notices do not need model output and never include partial answers, tool
+data or the original request. Short turns, working cards, cron and mate-to-mate
+deliveries get no extra notices. Each progress POST has a 3-second timeout,
+is not retried, and does not count as a final reply. Completion, interruption,
+failure and daemon shutdown cancel pending notices.
 
 The source label is emitted as its own paragraph (`**[#N-name]**\n\n`). CardKit
 Markdown treats a single newline in ordinary prose as a soft break that clients

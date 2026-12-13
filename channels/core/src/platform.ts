@@ -20,6 +20,13 @@ export type InboundDispatch = (
   attachments?: RuntimeAttachment[],
 ) => Promise<void>
 
+/** The preview lifetime ends as soon as a turn settles, even if startStream is still pending. */
+export interface StreamContext {
+  signal: AbortSignal
+  prefix: string
+  meta: Readonly<Record<string, string>>
+}
+
 export interface Platform {
   /** Display / log name, e.g. 'telegram' | 'lark'. */
   readonly name: string
@@ -56,7 +63,7 @@ export interface Platform {
   /** Trusted DM ingress only. Returns one explicit decision for the complete, immutable preview. */
   reviewForward?(mate:string,target:string,text:string,action?:'forward'|'todo'):Promise<'allow'|'deny'|'expired'>
   /** Optional editable-message streaming. Platforms without it receive only the final text. */
-  startStream?(target: string, initialText: string): Promise<unknown>
+  startStream?(target: string, initialText: string, context?: StreamContext): Promise<unknown>
   updateStream?(handle: unknown, text: string): Promise<string | null>
   finishStream?(handle: unknown, text: string): Promise<string | null>
 
