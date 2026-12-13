@@ -201,11 +201,19 @@ ka cron list                  # 列出任务及其调度 / 上次运行 / 状态
 ## 第八步：验证
 
 ```bash
-ka status        # <1s 健康概览：tmux / telegram 守护进程 / mates / cron
-ka doctor        # 更深入的诊断 + 修复提示；发现问题时退出码为 1
+ka help services           # 也可在命令、子命令后加 -h 或 --help，不会触发操作
+ka status                  # 部署模式、默认 mate、收消息、附件、可选 KB 和任务
+ka doctor                  # 深入诊断和按部署模式区分的建议
+ka channel status --json   # 当前 Telegram 或 Lark 的状态；不要公开原始输出
 ```
 
-`ka doctor` 会检查守护进程健康、channel 唯一性、pane cwd、mate 存活状态以及 cron 一致性。然后，在一个 Claude Code 会话里：
+`status` 退出码 0 表示正常，1 表示降级，2 可能表示会话不存在。`doctor` 有警告或错误返回 1。
+二者的参数或通道配置错误返回 2。托管部署另查 `ka services status` 和 `ka services doctor`。
+`scheduled` 只代表已调度，执行结果看 `ka cron history NAME`。`apply required` 表示存在差异，先预览
+`ka services plan` 和 `ka services apply`。安装、更新、卸载服务默认预览；
+`start/stop/restart` **立即操作**，省略角色会作用于全部服务。详见[命令手册](../KA_CLI_USAGE.md)。
+
+如使用 Claude Code，在会话里：
 
 ```
 /kb status       # 知识库路径、主题数量、待处理项

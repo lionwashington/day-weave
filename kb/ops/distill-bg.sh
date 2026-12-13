@@ -58,13 +58,13 @@ WORKSPACE_CWD="${WORKSPACE_CWD:-$HOME/workspace/your-workspace}"
 
 usage() {
     cat <<EOF
-ka kb distill --background — spawn background Opus distiller
+ka kb distill — spawn the configured background distiller
 
 USAGE
-    ka kb distill --background --jsonl <abs path> [--session-id <uuid>] [--dry-run]
+    ka kb distill [--background] [--jsonl <abs path>] [--session-id <uuid>] [--dry-run]
 
 FLAGS
-    --jsonl <path>        Absolute path to the session .jsonl (required)
+    --jsonl <path>        Explicit session .jsonl (otherwise resolve the main session)
     --session-id <uuid>   Override (default: derive from jsonl filename)
     --dry-run             Print the planned spawn but do not actually spawn
     -h, --help            Show this help
@@ -76,11 +76,14 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --jsonl|--session-id) [[ -n "${2:-}" && "$2" != -* ]] || ka_usage_error kb ;;
+    esac
+    case "$1" in
         --jsonl)        JSONL="${2:?--jsonl requires value}"; shift 2 ;;
         --session-id)   SESSION_ID="${2:?--session-id requires value}"; shift 2 ;;
         --dry-run)      DRY_RUN=1; shift ;;
         -h|--help)      usage; exit 0 ;;
-        *) log_err "unknown flag: $1"; usage >&2; exit 1 ;;
+        *) ka_usage_error kb ;;
     esac
 done
 

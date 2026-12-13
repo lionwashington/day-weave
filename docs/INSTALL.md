@@ -303,8 +303,10 @@ the [cron CLI manual](KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs).
 ## Step 8: Verify
 
 ```bash
-ka status        # health summary: tmux / telegram daemon / mates / cron
+ka help services # append --help to any command to inspect it without running
+ka status        # profile, mates, inbound / attachments, optional KB, schedules
 ka doctor        # deeper diagnostics + fix hints; exit 1 if issues found
+ka channel status --json  # Telegram or Lark; keep the full output private
 ```
 
 `ka doctor` checks daemon health, channel uniqueness, pane cwds, mate liveness,

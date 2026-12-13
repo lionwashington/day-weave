@@ -43,6 +43,71 @@ if ka_managed_v2; then
     export TMUX_TMPDIR="$KA_STATE_DIR/service-tmux"
 fi
 
+# Do this before config validation, locks, probes or service dispatch. Only
+# forward the topic, never values (which may include private command text).
+ka_help_if_requested() {
+    local group="$1" verb arg
+    shift
+    verb="${1:-}"
+    case "$verb" in
+        help|-h|--help) exec "$KA_SHARED_DIR/help.sh" "$group" "${2:-}" ;;
+    esac
+    if [ "$#" -eq 2 ] && [ "$2" = help ]; then
+        exec "$KA_SHARED_DIR/help.sh" "$group" "$verb"
+    fi
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help) exec "$KA_SHARED_DIR/help.sh" "$group" "$verb" ;;
+        esac
+    done
+}
+
+ka_usage_error() {
+    printf 'ka %s: invalid arguments (see: ka help %s)\n' "$1" "$1" >&2
+    exit 2
+}
+
+ka_profile() {
+    local marker="$KA_CONFIG_DIR/native-services"
+    if [ -L "$marker" ]; then echo 'invalid managed marker'; return; fi
+    if [ ! -f "$marker" ]; then echo standalone; return; fi
+    case "$(head -n 1 "$marker" 2>/dev/null || :)" in
+        systemd:v2) echo 'managed v2 (systemd)' ;;
+        launchd:v2) echo 'managed v2 (launchd / LaunchDaemon)' ;;
+        systemd|launchd) echo 'legacy native v1' ;;
+        *) echo 'invalid managed marker' ;;
+    esac
+}
+
+# Use the launcher's actual plan: optional mates, blank descriptions, main
+# aliases and channel normalization must not be reinterpreted by diagnostics.
+ka_default_coverage() {
+    local plan managed=0
+    ka_managed_v2 && managed=1
+    if ! plan="$("$KA_WORKSHOP_DIR/workshop.sh" startup-plan 2>/dev/null)"; then
+        echo 'default plan unavailable; check ka workshop startup-plan'
+        return 1
+    fi
+    printf '%s' "$plan" | python3 -I -c '
+import json, os, sys
+from pathlib import Path
+running = set(sys.argv[1].splitlines())
+state = Path(os.environ["KA_STATE_DIR"]) / "service-deployment"
+missing, paused = [], []
+defaults = json.load(sys.stdin)["mates"]
+for m in defaults:
+    if m["channel"] in running:
+        continue
+    name = m["name"]
+    held = sys.argv[2] == "1" and any((state / key).exists() for key in ("pause-all", "pause-mate-"+name))
+    (paused if held else missing).append(name)
+print("defaults:", len(defaults), "configured", end="")
+if paused: print("; paused:", ", ".join(paused), end="")
+if missing: print("; not running:", ", ".join(missing), end="")
+print()
+sys.exit(bool(missing))' "$1" "$managed"
+}
+
 # Colors (disabled when stdout is not a TTY or NO_COLOR is set).
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
     C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'
@@ -131,6 +196,31 @@ ka_daemon_dir() {
 }
 
 # No local storage probe here: a mate sees a restricted mount namespace.
+ka_recovery_hint() {
+    if ka_managed_v2; then
+        printf 'check ka services status %s and ka services doctor on the host' "$1"
+    else
+        printf 'run: ka %s start' "$1"
+    fi
+}
+
+# An HTTP response alone does not establish that messages are arriving.
+ka_inbound_health() {
+    printf '%s' "$1" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    health = d.get("inbound_health")
+    if health not in ("healthy", "starting", "degraded", "stale") or (
+        health == "healthy" and d.get("ok") is not True
+    ):
+        health = "unverified"
+except (ValueError, AttributeError):
+    health = "unverified"
+print(health)
+sys.exit(health != "healthy")'
+}
+
 ka_inbox_ready() {
     [ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ] || return 0
     printf '%s' "$1" | python3 -I -c 'import json,sys

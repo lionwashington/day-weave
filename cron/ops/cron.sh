@@ -19,47 +19,31 @@ set -euo pipefail
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 source "$KA_HOME/shared/ops/common.sh"
 
-SUB="${1:-help}"
-[ $# -gt 0 ] && shift || true
+ka_help_if_requested cron "$@"
+[ "$#" -gt 0 ] || exec "$KA_SHARED_DIR/help.sh" cron
+SUB="$1"
+shift
 if ka_managed_v2; then
     exec python3 -I -B "$KA_CRON_OPS_DIR/managed.py" "$SUB" "$@"
 fi
 
 case "$SUB" in
-    list|add|remove|enable|disable|run|install|uninstall|import|status)
-        exec "$KA_CRON_CMD_DIR/${SUB}.sh" "$@"
-        ;;
-    -h|--help|help|'')
-        cat <<'EOF'
-ka cron — standalone jobs (~/.knowledge-assistant/config/cron.yaml)
-
-USAGE
-    ka cron <subcommand> [args]
-
-SUBCOMMANDS
-    list                        Show all jobs with schedule / kind / last-run / status
-    add --name N --schedule S --kind K --command C [opts]
-                                Add a job (also installs unless --disabled)
-    remove <name>               Remove a job from yaml + uninstall OS unit
-    enable  <name>              Mark enabled + install
-    disable <name>              Mark disabled + uninstall (yaml kept)
-    run <name>                  Trigger a job immediately (foreground, for debugging)
-    install [--dry-run]         Sync yaml → OS (idempotent; fixes drift)
-    uninstall                   Remove all ka cron units from OS (yaml intact)
-    import                      Import legacy com.knowledge-assistant.ka.{kb-distill,daily-brief}.plist
-    status                      One-line health used by `ka status`
-
-EXAMPLES
-    ka cron list
-    ka cron add --name example --schedule "daily 03:00" --kind shell --command "echo demo" --disabled
-    ka cron disable daily-brief
-    ka cron run kb-distill
-
-See docs/KA_CLI_USAGE.md for current cron commands.
-EOF
-        ;;
+    list|status|uninstall|import) [ "$#" -eq 0 ] || ka_usage_error cron ;;
+    enable|disable|run) [[ "$#" = 1 && -n "${1:-}" && "$1" != -* ]] || ka_usage_error cron ;;
+    remove)
+        names=0
+        for arg in "$@"; do
+            case "$arg" in
+                --purge-logs) ;;
+                -*|'') ka_usage_error cron ;;
+                *) names=$((names+1)) ;;
+            esac
+        done
+        [ "$names" = 1 ] || ka_usage_error cron ;;
+    add|install) ;; # parsed by the command itself
     *)
         echo "ka cron: unknown subcommand '$SUB' (try 'ka cron help')" >&2
         exit 2
         ;;
 esac
+exec "$KA_CRON_CMD_DIR/${SUB}.sh" "$@"

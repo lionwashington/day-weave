@@ -1,0 +1,158 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+
+const repo = fileURLToPath(new URL('..', import.meta.url))
+
+// Exercise the installed entry point. No host tmux, transport, scheduler,
+// model, editor, manager, hook settings or credentials inside the fixture.
+function fixture(t, kind = 'telegram') {
+  const root = mkdtempSync(join(tmpdir(), 'cli-contract-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, 'bin')
+  const journal = join(root, 'calls')
+  const put = (file, body) => writeFileSync(join(root, file), body, { mode: 0o755 })
+  mkdirSync(bin)
+  const env = {
+    PATH: bin + ':' + process.env.PATH, NO_COLOR: '1', KA_HOME: root,
+    KA_CLAUDE_SETTINGS: join(root, 'settings.json'), TMUX_TMPDIR: root,
+    KA_CRON_LOG_DIR: join(root, 'logs'),
+    EDITOR: join(bin, 'test-editor'), KA_CONFIG_DIR: join(root, 'config'),
+    KA_STATE_DIR: join(root, 'state'), TMUX_BIN: join(bin, 'tmux'),
+  }
+  const install = spawnSync('bash', [join(repo, 'install.sh'), '--only', 'ka'],
+    { env: { ...process.env, ...env }, encoding: 'utf8' })
+  assert.equal(install.status, 0, install.stderr)
+  assert.match(install.stdout, /no channel deployment/)
+  assert.doesNotMatch(install.stdout, /daemon is started|persisted to config.yaml/)
+  for (const name of ['curl', 'tmux', 'sudo', 'systemctl', 'launchctl', 'crontab', 'test-editor', 'lsof']) {
+    put('bin/' + name, '#!/bin/sh\necho blocked >> "$KA_HOME/calls"\nexit 99\n')
+  }
+  put('shared/ops/native-services.py', 'import os, sys\nwith open(os.environ["KA_HOME"]+"/calls","a") as f: print(*sys.argv[1:], file=f)\n')
+  put('config/config.yaml', 'channel_kind: ' + kind + '\nchannels:\n  ' + kind + ':\n    port: 1\n')
+  put('config/workshop.yaml', 'session: isolated\nruntime: codex\nmates:\n  - name: first\n    main: true\n    cwd: ' + root +
+    '\n  - name: optional\n    default: false\n    cwd: ' + root + '\n')
+  const call = (...args) => {
+    const result = spawnSync(join(root, 'shared/bin/ka'), args, { cwd: root, env, encoding: 'utf8', timeout: 10000 })
+    assert.ifError(result.error)
+    return result
+  }
+  return { root, put, call, journal }
+}
+
+test('help is inert, even with no socket, disabled KB or missing settings', t => {
+  const { put, call, journal } = fixture(t)
+  put('config/native-services', 'systemd:v2\n')
+  put('config/config.yaml', 'channel_kind: invalid\n')
+  put('config/kb-disabled', '')
+  for (const [group, verbs] of Object.entries({
+    services: 'plan export install apply uninstall status doctor start stop restart',
+    channel: 'start stop restart status config hook-report',
+    kb: 'start stop restart status distill lint benchmark reindex',
+    workshop: 'start stop restart attach status startup-plan check-defaults restore-defaults new-session runtime-status switch-runtime remove-mate spawn-mates peek poke',
+    cron: 'add update list status history run enable disable remove',
+  })) {
+    for (const verb of verbs.split(' ')) {
+      for (const args of [[group, verb, '--help'], ['help', group, verb]]) {
+        const r = call(...args)
+        assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr)
+        assert.match(r.stdout, new RegExp('ka ' + group))
+        assert.match(r.stdout, new RegExp(verb))
+      }
+    }
+  }
+  for (const group of ['doctor', 'status', 'channel', 'kb', 'services', 'cron', 'workshop']) {
+    for (const arg of ['help', '-h', '--help']) assert.equal(call(group, arg).status, 0)
+  }
+  assert.equal(call('services', 'apply', '--execute', '--help').status, 0)
+  assert.equal(call('kb', 'distill', 'status', '-h').status, 0)
+  assert.equal(call('kb', 'status', '--typo').status, 2)
+  assert.equal(call('kb', 'status').status, 0)
+  assert.equal(existsSync(journal), false)
+})
+
+test('reject typos, ambiguous scopes and missing values before dispatch; valid scoped calls still dispatch', t => {
+  const { root, call, put, journal } = fixture(t)
+  for (const cmd of ['cron uninstall --dry-run', 'cron remove one two', 'cron install --only',
+    'cron install --only --dry-run', 'cron add --command', 'cron run task --unknown']) {
+    assert.equal(call(...cmd.split(' ')).status, 2, cmd)
+  }
+  assert.match(call('cron', 'install', '--help').stdout, /--only NAME/)
+  assert.equal(call('workshop', 'start', '--only', 'first,missing').status, 2)
+  put('config/native-services', 'launchd:v2\n')
+  for (const cmd of [
+    'doctor --fix', 'status --json', 'channel restart --invalid', 'channel config --typo',
+    'channel status --foo', 'kb restart --dry-run', 'kb start x', 'kb benchmark a b c',
+    'services start --wrong', 'services stop --execute channel', 'services status --execute',
+    'services export --execute', 'services install --apply', 'services restart channel --execute --execute',
+    'workshop start --only', 'workshop --only=', 'workshop start --only --all',
+    'workshop --only first,', 'workshop --only first --all', 'workshop stop --only first',
+    'workshop stop --all', 'workshop restart one two', 'workshop stop --yes',
+    'workshop new-session first --dry-run --recover', 'workshop switch-runtime first codex --model',
+    'workshop start --window --pane', 'workshop start first --only second', 'workshop peek first abc',
+    'workshop status --what', 'workshop unknown', 'workshop remove-mate --yes',
+    'cron disable demo --exec', 'cron run demo --dry-run',
+  ]) {
+    const r = call(...cmd.split(' '))
+    assert.equal(r.status, 2, cmd + ': ' + r.stderr)
+  }
+  assert.equal(call('workshop', 'stop', '').status, 2)
+  assert.equal(call('services', 'restart', '', '--execute').status, 2)
+  assert.equal(existsSync(join(root, 'state/service-deployment/pause-all')), false)
+  assert.equal(existsSync(journal), false)
+  for (const cmd of ['channel restart', 'kb restart', 'services status workshop', 'services restart kb --execute',
+    'services plan', 'services apply', 'services apply --execute', 'services restart --execute', 'services doctor']) {
+    assert.equal(call(...cmd.split(' ')).status, 0, cmd)
+  }
+  assert.equal(readFileSync(journal, 'utf8'), 'restart channel\nrestart kb\nstatus workshop\nrestart kb --execute\n' +
+    'plan\napply\napply --execute\nrestart --execute\ndoctor\n')
+})
+
+test('managed downtime points to the correct owner, manual holds are not missing defaults', t => {
+  const { root, put, call } = fixture(t)
+  mkdirSync(join(root, 'state/service-deployment'), { recursive: true })
+  put('state/service-deployment/pause-mate-first', '')
+  put('config/kb-disabled', '')
+  put('cron/ops/cron.sh', '#!/bin/sh\nexit 0\n')
+  for (const profile of ['systemd', 'launchd']) {
+    put('config/native-services', profile + ':v2\n')
+    const r = call('status')
+    assert.equal(r.status, 2, r.stdout + r.stderr)
+    assert.ok(r.stdout.includes(profile))
+    assert.match(r.stdout, /paused: first/)
+    assert.match(r.stdout, /ka services status workshop/)
+    assert.doesNotMatch(r.stdout, /not running: first/)
+    const doctor = call('doctor')
+    assert.match(doctor.stdout, /ka services status channel/)
+    assert.doesNotMatch(doctor.stdout, /daemon\/start\.sh|ka channel start/)
+  }
+})
+
+for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
+  const { put, call } = fixture(t, kind)
+  put('config/kb-disabled', '')
+  put('settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'echo private-canary' }] }] } }))
+  put('bin/tmux', '#!/bin/sh\ncase "$*" in\n' +
+    'has-session*) exit 0;;\n*" -F #S") echo isolated;;\n' +
+    '*" -F #{pane_current_path}|"*) echo "$KA_HOME|main";;\n' +
+    '*" -F #{@ka_channel}|"*) echo "main|$KA_HOME";;\n*) echo main;;\nesac\n')
+  for (const health of ['healthy', 'stale', 'starting']) {
+    const body = { ok: true, inbound_health: health, channels_online: { main: 1 }, channel_alive: { main: true } }
+    put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")
+    const channel = call('channel', 'status', '--json')
+    assert.deepEqual(JSON.parse(channel.stdout), body)
+    const status = call('status')
+    for (const r of [channel, status]) assert.equal(r.status, Number(health !== 'healthy'), r.stderr + r.stdout)
+    assert.match(status.stdout, /overall:/)
+    assert.match(status.stdout, /defaults: 1 configured/)
+    assert.match(status.stdout, /kb: disabled/)
+    assert.match(status.stdout, new RegExp('inbound ' + health))
+    const doctor = call('doctor')
+    assert.match(doctor.stdout, new RegExp('inbound ' + health))
+    assert.doesNotMatch(doctor.stdout, /private-canary|not running: first|ensures the daemon/)
+  }
+})

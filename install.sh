@@ -50,12 +50,16 @@ Usage: ./install.sh [options]
   --without-kb               Persist the no-KB profile (skip KB service, distill and capture)
   --only kb-mcp              Deploy only KB MCP + retrieval (requires a KB profile)
   --dry-run                  Print actions without changing runtime files
-  --only <component>         Deploy one component (daemon, telegram-daemon, or lark-daemon for channels)
+  --only <component>         ka, config, core-cli, node-mcp, kb-mcp, python-mcp,
+                             daemon, telegram-daemon, lark-daemon, hooks, skills
+                             or cron (standalone --switch only)
   --skill <name>             With --only skills, deploy/switch only this skill
   --switch                   Switch live registrations after deployment
   --cleanup-old              Remove obsolete deployed artifacts
   --channel-kind <kind>      Select telegram or lark
   -h, --help                 Show this help and exit
+Managed services: inspect ka services plan after deployment. Definition
+changes need separate host approval; --switch does not apply managed units.
 EOF
 }
 while [ "$#" -gt 0 ]; do
@@ -95,6 +99,11 @@ while [ "$#" -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+case "$ONLY" in
+  ''|ka|config|core-cli|node-mcp|kb-mcp|python-mcp|daemon|telegram-daemon|lark-daemon|hooks|skills|cron) ;;
+  *) echo 'Unknown component; see ./install.sh --help' >&2; exit 2 ;;
+esac
 
 if [ -n "$SKILL_FILTER" ]; then
   [[ "$SKILL_FILTER" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "Invalid --skill name: $SKILL_FILTER" >&2; exit 2; }
@@ -175,10 +184,11 @@ resolve_active_kind() {
     telegram|lark) ACTIVE_KIND="$k" ;;
     *) log "✖ channel-kind='$k' is invalid (expected telegram|lark)"; exit 2 ;;
   esac
-  local selection="both channel daemons"
+  local selection="no channel deployment"
+  if want daemon; then selection="both channel daemons"; fi
   [ "$ONLY" = "telegram-daemon" ] && selection="telegram daemon only"
   [ "$ONLY" = "lark-daemon" ] && selection="lark daemon only"
-  log "active channel daemon = ${ACTIVE_KIND} (deployment selection: ${selection})"
+  log "channel selection = ${ACTIVE_KIND} (${selection})"
 }
 resolve_active_kind
 
@@ -1164,7 +1174,6 @@ main() {
   log "RUNTIME     = $RUNTIME"
   [ "$DRY_RUN" = 1 ] && log "mode: DRY-RUN (print only, no changes)"
   [ -n "$ONLY" ] && log "deploy only: $ONLY"
-  log "channel kind  = ${ACTIVE_KIND} (only the selected active daemon is started; persisted to config.yaml)"
   echo "----"
   precheck_deps
   echo "----"
@@ -1188,7 +1197,7 @@ main() {
   register_mcp
   switch_ka_link
   if grep -Eq '^(systemd|launchd):v2$' "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" 2>/dev/null; then
-    log "managed deployment: scheduler and service changes require ka services apply"
+    log "managed deployment: no automatic service activation; inspect ka services plan for changes"
   else
     switch_cron
   fi

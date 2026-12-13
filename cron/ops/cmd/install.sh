@@ -14,7 +14,9 @@ ONLY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
-        --only)    ONLY="$2"; shift 2 ;;
+        --only)
+            [[ -n "${2:-}" && "$2" != -* && -z "$ONLY" ]] || ka_usage_error cron
+            ONLY="$2"; shift 2 ;;
         -h|--help) echo "ka cron install [--dry-run] [--only <name>]"; exit 0 ;;
         *) echo "ka cron install: unknown flag '$1'" >&2; exit 2 ;;
     esac

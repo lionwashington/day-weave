@@ -32,7 +32,7 @@ def parse_dt(s):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Summarize reply-safety hook activity per pane.")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Summarize reply-safety hook activity per pane.")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--hours", type=float, help="window = last N hours (default 24)")
     g.add_argument("--since", type=str, help='window start, "YYYY-MM-DD HH:MM" (local)')

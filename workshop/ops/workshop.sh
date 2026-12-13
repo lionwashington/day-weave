@@ -54,44 +54,7 @@ unset KA_CODEX_UPGRADE_ON_RESTART
 
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 source "$KA_HOME/shared/ops/common.sh"
-# Handle help before config resolution, the managed socket check or any
-# dispatch. In particular, an ignored flag must not fall through to start.
-if [ "${1:-}" = help ]; then exec "$KA_SHARED_DIR/help.sh" workshop; fi
-for arg in "$@"; do
-    case "$arg" in
-        -h|--help) exec "$KA_SHARED_DIR/help.sh" workshop ;;
-    esac
-done
-if [ "${1:-}" = attach ] && [ "$#" -ne 1 ]; then
-    log_err "usage: ka workshop attach"
-    exit 2
-fi
-# shellcheck source=tmux-helpers.sh
-source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
-# shellcheck source=runtimes/dispatch.sh
-source "$KA_RUNTIMES_DIR/dispatch.sh"
-
-YAML_PARSE="$KA_WORKSHOP_DIR/yaml-parse.sh"
-START_PANE="$KA_WORKSHOP_DIR/start-pane.sh"
-# Channel kind + port = single source of truth: config.yaml channel_kind +
-# channels.<kind>.port (resolved in common.sh). Daemon dir is
-# <kind>-daemon. Workshop passes kind+port to each pane's runtime via env
-# (the start-pane launch below) — that internal hand-off is the only place a
-# channel env var is set, and its values originate from config.
-CHANNEL_KIND="$(ka_channel_kind)" || exit 2
-PORT="$(ka_channel_port)"
-DAEMON_DIR="$(ka_daemon_dir)"
-DAEMON_START="$DAEMON_DIR/start.sh"
-if ka_managed_v2 && [ "${1:-}" != startup-plan ]; then
-    managed_socket="$TMUX_TMPDIR/tmux-$(id -u)/default"
-    if [ ! -S "$managed_socket" ] || { [ -n "${TMUX:-}" ] && [ "${TMUX%%,*}" != "$managed_socket" ]; }; then
-        log_err "Workshop is not running here; use a host terminal and ka services status"
-        exit 1
-    fi
-fi
-if [ "${1:-}" = attach ]; then
-    exec "$TMUX_BIN" attach-session -t "=$(workshop_session_name "$(resolve_workshop_config)")"
-fi
+ka_help_if_requested workshop "$@"
 
 # ---- verb + flags -----------------------------------------------------------
 DRY_RUN="${DRY_RUN:-0}"
@@ -106,47 +69,96 @@ LAYOUT="pane"     # default (P2): all CCs as split-panes in ONE window (one scre
 
 VERB="start"
 case "${1:-}" in
-    start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session|switch-runtime|runtime-status|startup-plan|restore-defaults|check-defaults) VERB="$1"; shift ;;
+    attach|start|stop|restart|status|spawn-mates|peek|poke|remove-mate|remove|new-session|switch-runtime|runtime-status|startup-plan|restore-defaults|check-defaults)
+        VERB="$1"; shift ;;
+    -*|'') ;; # bare invocation or start flags
+    *) ka_usage_error workshop ;;
 esac
 
+# Validate before opening a managed socket or changing any pause marker.
+declare -a POSITIONAL=()
+layout_flag=""
+while [ "$#" -gt 0 ]; do
+    arg="$1"; shift
+    case "$VERB:$arg" in
+        start:--all) INCLUDE_OPTIONAL=1 ;;
+        start:--only|start:--only=*|switch-runtime:--model|switch-runtime:--model=*)
+            case "$arg" in
+                *=*) value="${arg#*=}" ;;
+                *) [ "$#" -gt 0 ] || ka_usage_error workshop
+                   value="$1"; shift ;;
+            esac
+            [[ -n "$value" && "$value" != -* ]] || ka_usage_error workshop
+            if [ "$VERB" = start ]; then
+                [[ -z "$ONLY" && "$value" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*(,[a-zA-Z0-9_][a-zA-Z0-9_-]*)*$ ]] || ka_usage_error workshop
+                ONLY="$value"
+            else
+                [ -z "$SWITCH_MODEL" ] || ka_usage_error workshop
+                SWITCH_MODEL="$value"
+            fi ;;
+        start:--pane|restart:--pane|spawn-mates:--pane|start:--window|restart:--window|spawn-mates:--window)
+            [ -z "$layout_flag" ] || ka_usage_error workshop
+            layout_flag="$arg"; LAYOUT="${arg#--}" ;;
+        start:--skip-daemon|stop:--skip-daemon|restart:--skip-daemon|spawn-mates:--skip-daemon) SKIP_DAEMON=1 ;;
+        start:--dry-run|stop:--dry-run|restart:--dry-run|spawn-mates:--dry-run|new-session:--dry-run|switch-runtime:--dry-run|remove:--dry-run|remove-mate:--dry-run)
+            DRY_RUN=1 ;;
+        remove:--yes|remove:-y|remove-mate:--yes|remove-mate:-y) ASSUME_YES=1 ;;
+        new-session:--recover|switch-runtime:--recover) RECOVER_SESSION=1 ;;
+        *) [[ -n "$arg" && "$arg" != -* ]] || ka_usage_error workshop
+           POSITIONAL+=("$arg") ;;
+    esac
+done
+TARGET="${POSITIONAL[0]:-}"
+WORKDIR_ARG="${POSITIONAL[1]:-}"
+count="${#POSITIONAL[@]}"
+case "$VERB" in
+    start)
+        [ "$count" -le 1 ] || ka_usage_error workshop
+        if [ -n "$ONLY" ] || [ "$INCLUDE_OPTIONAL" = 1 ]; then
+            [ -z "$TARGET" ] || ka_usage_error workshop
+            [ -z "$ONLY" ] || [ "$INCLUDE_OPTIONAL" = 0 ] || ka_usage_error workshop
+        fi ;;
+    stop|restart) [ "$count" -le 1 ] || ka_usage_error workshop ;;
+    spawn-mates|peek)
+        [[ "$count" = 1 || "$count" = 2 ]] || ka_usage_error workshop
+        if [ "$VERB" = peek ] && [ "$count" = 2 ]; then
+            [[ "$WORKDIR_ARG" =~ ^[1-9][0-9]*$ ]] || ka_usage_error workshop
+        fi ;;
+    poke) [ "$count" -ge 2 ] || ka_usage_error workshop ;;
+    switch-runtime) [[ "$count" = 2 && ( "$WORKDIR_ARG" = codex || "$WORKDIR_ARG" = antigravity ) ]] || ka_usage_error workshop ;;
+    runtime-status|new-session|remove|remove-mate) [ "$count" = 1 ] || ka_usage_error workshop ;;
+    *) [ "$count" = 0 ] || ka_usage_error workshop ;;
+esac
+[ "$DRY_RUN" != 1 ] || [ "$RECOVER_SESSION" != 1 ] || ka_usage_error workshop
 case "$VERB" in
     startup-plan|restore-defaults|check-defaults)
-        [ "$#" = 0 ] || { log_err "$VERB accepts no mate or flags"; exit 2; }
-        [ -z "${OPS_CONFIG:-}" ] || [ -f "$OPS_CONFIG" ] || { log_err 'explicit Workshop configuration missing'; exit 2; }
-        ;;
+        [ -z "${OPS_CONFIG:-}" ] || [ -f "$OPS_CONFIG" ] || { log_err 'explicit Workshop configuration missing'; exit 2; } ;;
+    status) exec "$KA_SHARED_DIR/status.sh" ;;
 esac
+# shellcheck source=tmux-helpers.sh
+source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
+# shellcheck source=runtimes/dispatch.sh
+source "$KA_RUNTIMES_DIR/dispatch.sh"
 
-if [ "$VERB" = "status" ]; then
-    exec "$KA_SHARED_DIR/status.sh" "$@"
+YAML_PARSE="$KA_WORKSHOP_DIR/yaml-parse.sh"
+START_PANE="$KA_WORKSHOP_DIR/start-pane.sh"
+# Channel kind + port = single source of truth: config.yaml channel_kind +
+# channels.<kind>.port (resolved in common.sh). Daemon dir is
+# <kind>-daemon. Workshop passes kind+port to each pane's runtime via env
+# (the start-pane launch below) — that internal hand-off is the only place a
+# channel env var is set, and its values originate from config.
+CHANNEL_KIND="$(ka_channel_kind)" || exit 2
+PORT="$(ka_channel_port)"
+if ka_managed_v2 && [ "$VERB" != startup-plan ]; then
+    managed_socket="$TMUX_TMPDIR/tmux-$(id -u)/default"
+    if [ ! -S "$managed_socket" ] || { [ -n "${TMUX:-}" ] && [ "${TMUX%%,*}" != "$managed_socket" ]; }; then
+        log_err "Workshop is not running here; use a host terminal and ka services status"
+        exit 1
+    fi
 fi
-
-declare -a POSITIONAL
-prev_arg=""
-for arg in "$@"; do
-    case "$arg" in
-        --dry-run)        DRY_RUN=1 ;;
-        --all)            INCLUDE_OPTIONAL=1 ;;
-        --only=*)         ONLY="${arg#--only=}" ;;
-        --only)           : ;;  # value picked up below
-        --skip-daemon)    SKIP_DAEMON=1 ;;
-        --yes|-y)         ASSUME_YES=1 ;;
-        --recover)        RECOVER_SESSION=1 ;;
-        --model=*)        SWITCH_MODEL="${arg#--model=}" ;;
-        --model)          : ;;
-        --pane)           LAYOUT="pane" ;;
-        --window)         LAYOUT="window" ;;
-        -*)               log_err "unknown flag: $arg (try: ka workshop --help)"; exit 2 ;;
-        *)
-            if [ "$prev_arg" = "--model" ]; then SWITCH_MODEL="$arg"
-            elif [ "$prev_arg" = "--only" ]; then ONLY="$arg"
-            else POSITIONAL+=("$arg"); fi
-            ;;
-    esac
-    prev_arg="$arg"
-done
-TARGET="${POSITIONAL[0]:-}"      # <name> for start/stop/spawn-mates/peek/poke
-WORKDIR_ARG="${POSITIONAL[1]:-}" # <workdir> for spawn-mates
-
+if [ "$VERB" = attach ]; then
+    exec "$TMUX_BIN" attach-session -t "=$(workshop_session_name "$(resolve_workshop_config)")"
+fi
 # ---- peek / poke: out-of-band tmux inspection + recovery of a CC pane ---------
 # Out-of-band path for when the channel can't reach a pane (a hung/unresponsive CC).
 #   ka workshop peek <name> [lines]   capture-pane → see the pane's live screen (READ; always safe)
@@ -174,7 +186,7 @@ if [ "$VERB" = "peek" ] || [ "$VERB" = "poke" ]; then
     # `Escape`, or literal text all work, e.g. `poke main Enter`, `poke main /clear Enter`).
     POKE_KEYS=("${POSITIONAL[@]:1}")
     [ ${#POKE_KEYS[@]} -gt 0 ] || { log_err "usage: ka workshop poke <name> <keys…>   e.g. poke main Enter"; exit 2; }
-    log_info "poke ${TARGET} (${PEEK_PANE}): send-keys ${POKE_KEYS[*]}"
+    log_info "poke ${TARGET} (${PEEK_PANE}): sending ${#POKE_KEYS[@]} key argument(s)"
     "$TMUX_BIN" send-keys -t "$PEEK_PANE" "${POKE_KEYS[@]}"
     exit 0
 fi
@@ -272,12 +284,16 @@ if [ -z "$SESSION" ] || [ "${#MATE_NAMES[@]}" -eq 0 ]; then
     exit 1
 fi
 
-in_only_list() {
-    [ -z "$ONLY" ] && return 1
-    local want="$1" item; IFS=',' read -ra items <<<"$ONLY"
-    for item in "${items[@]}"; do [ "$item" = "$want" ] && return 0; done
-    return 1
-}
+if [ -n "$ONLY" ]; then
+    IFS=',' read -ra requested <<<"$ONLY"
+    for item in "${requested[@]}"; do
+        found=0
+        for mate in "${MATE_NAMES[@]}"; do
+            if [ "$item" = "$mate" ]; then found=1; break; fi
+        done
+        [ "$found" = 1 ] || { log_err "unknown mate in --only; nothing started"; exit 2; }
+    done
+fi
 
 # Build the launch list (panes + filtered mates) into ENTRY_* parallel arrays.
 # When TARGET is set, only that single mate/pane is kept (and forced in even if
@@ -346,10 +362,10 @@ cmd_start() {
     # starts / stops / restarts it. (--skip-daemon suppresses even the check.)
     if [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" != "1" ]; then
         if ! curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
-            log_warn "${CHANNEL_KIND} daemon not running (port $PORT) — channels won't connect until it's up. Start it: ka channel start"
+            log_warn "${CHANNEL_KIND} daemon not running (port $PORT) — $(ka_recovery_hint channel)"
         fi
     elif [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" = "1" ]; then
-        echo "[dry-run] check ${CHANNEL_KIND} daemon on port $PORT; warn (only) if down — workshop does not start it (use: ka channel start)"
+        echo "[dry-run] check ${CHANNEL_KIND} daemon on port $PORT; warn only — Workshop does not start it"
     fi
 
     # ---- cwd existence check ------------------------------------------------
@@ -504,7 +520,7 @@ cmd_start() {
         echo ""
         echo "── ka workshop start: dry-run summary (layout=$LAYOUT) ──"
         printf '  session: %s\n' "$SESSION"
-        printf '  daemon : %s (port %s)\n' "$DAEMON_START" "$PORT"
+        printf '  channel: %s (port %s; managed separately)\n' "$CHANNEL_KIND" "$PORT"
         for i in "${!ENTRY_NAMES[@]}"; do
             printf '  [%s] %-14s runtime=%s  cwd=%s  channel=%s  args=[%s]\n' \
                 "$i" "${ENTRY_NAMES[$i]}" "${ENTRY_RUNTIMES[$i]}" "${ENTRY_CWDS[$i]}" "${ENTRY_CHANNELS[$i]}" \
@@ -515,7 +531,7 @@ cmd_start() {
 
     if [ "$made_any" = "0" ]; then
         if [ -n "$TARGET" ]; then log_ok "'$TARGET' already running in session '$SESSION'"
-        else log_ok "ka workshop: all CCs already running in session '$SESSION'"; fi
+        else log_ok "ka workshop: all selected mates already running in session '$SESSION'"; fi
     else
         echo ""
         log_ok "ka workshop start: launched (attach: ka workshop attach)"
@@ -670,6 +686,7 @@ cmd_spawn_mates() {
     fi
     # 3. delegate to a fresh `start <name>` so it re-reads the edited yaml.
     local fwd=(start "$TARGET")
+    [ "$SKIP_DAEMON" = 1 ] && fwd+=(--skip-daemon)
     if [ "$LAYOUT" = "window" ]; then fwd+=(--window); else fwd+=(--pane); fi
     exec bash "$0" "${fwd[@]}"
 }

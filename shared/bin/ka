@@ -27,10 +27,33 @@ CMD="${1:-help}"
 [ $# -gt 0 ] && shift || true
 
 case "$CMD" in
+    -h|--help|help) exec "$KA_SHARED_DIR/help.sh" "$@" ;;
+    *) ka_help_if_requested "$CMD" "$@" ;;
+esac
+
+case "$CMD" in
     services)
+        # Check the public grammar before any lock or authorization. Never
+        # interpret an explicitly empty role as "operate on every job".
+        check_service_args() {
+            local verb="${1-status}"
+            [ "$#" = 0 ] || shift
+            case "$verb" in
+                render|export) [[ $# = 1 && -n "$1" && "$1" != -* ]]; return ;;
+                plan) [ "$#" = 0 ]; return ;;
+                status|doctor) [[ $# = 0 || ( $# = 1 && -n "$1" && "$1" != -* ) ]]; return ;;
+                start|stop|restart)
+                    if [[ $# -gt 0 && -n "$1" && "$1" != -* ]]; then shift; fi ;;
+                install|apply|uninstall) ;;
+                *) return 1 ;;
+            esac
+            [[ $# = 0 || ( $# = 1 && "$1" = --execute ) ]]
+        }
+        check_service_args "$@" || ka_usage_error services
         exec python3 -I "$KA_SHARED_DIR/native-services.py" "$@"
         ;;
     status|doctor)
+        [ "$#" = 0 ] || ka_usage_error "$CMD"
         exec "$KA_SHARED_DIR/${CMD}.sh" "$@"
         ;;
     workshop)        # tmux panes / CCs (no daemon ops)
@@ -42,7 +65,8 @@ case "$CMD" in
     kb)              # knowledge-base ops cluster: kb daemon verbs | kb reindex | kb distill
         if ! ka_kb_enabled; then
             case "${1:-}" in
-                status) echo 'kb: disabled by host profile'; exit 0 ;;
+                status) [ "$#" = 1 ] || ka_usage_error kb
+                        echo 'kb: disabled by host profile'; exit 0 ;;
                 stop) ;; # Allow draining an old unmanaged installation.
                 *) echo 'KB disabled by host profile (config/kb-disabled)' >&2; exit 2 ;;
             esac
@@ -51,9 +75,6 @@ case "$CMD" in
         ;;
     cron)
         exec "$KA_CRON_OPS_DIR/cron.sh" "$@"
-        ;;
-    -h|--help|help|'')
-        exec "$KA_SHARED_DIR/help.sh" "$@"
         ;;
     *)
         echo "ka: unknown command '$CMD' (try 'ka help')" >&2

@@ -7,6 +7,12 @@
 set -euo pipefail
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 source "$KA_HOME/shared/ops/common.sh"
+ka_help_if_requested channel "$@"
+case "${1:-status}" in
+    hook-report) ;;
+    status) [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --json ]; } || ka_usage_error channel ;;
+    *) [ "$#" -le 1 ] || ka_usage_error channel ;;
+esac
 
 KIND="$(ka_channel_kind)" || exit 2
 DIR="$(ka_daemon_dir)"
@@ -66,16 +72,16 @@ case "$VERB" in
     status)
         resp="$(curl -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)"
         if [ -z "$resp" ]; then
-            log_warn "$KIND daemon down (port $PORT) — start with: ka channel start"
+            log_warn "$KIND daemon down (port $PORT) — $(ka_recovery_hint channel)"
             exit 1
         fi
         health_rc=0
         if ! ka_inbox_ready "$resp"; then
-            log_warn "Attachments degraded; check ka services status and stale mate views."
+            log_warn "Attachments degraded; check inbox storage and stale mate views."
             health_rc=1
         fi
-        if [[ "$resp" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then
-            log_warn "$KIND daemon reachable but inbound ${BASH_REMATCH[1]} (port $PORT)"
+        if ! inbound="$(ka_inbound_health "$resp")"; then
+            log_warn "$KIND daemon reachable but inbound $inbound (port $PORT)"
             health_rc=1
         else
             log_ok "$KIND daemon up (port $PORT, dir $(basename "$DIR"))"
@@ -122,17 +128,6 @@ PY
         # reply-safety hook monitor — per-pane summary (re-sends/nudges/notices/errors)
         # over a time window. Pure read-only; reads $KA_HOME/reply-safety-hook.log.
         exec python3 "$KA_HOME/channels/ops/reply-safety-report.py" "$@"
-        ;;
-    -h|--help|help|'')
-        cat <<EOF
-ka channel — operate on the channel daemon ($KIND, from config.yaml channel_kind)
-  ka channel start        start the daemon
-  ka channel stop         stop the daemon
-  ka channel restart      restart it (CCs re-adopt automatically, ~2s blip)
-  ka channel status       health check (shows kind + port)
-  ka channel config       edit config.yaml + secrets.yaml (\$EDITOR), then: ka channel restart
-  ka channel hook-report  reply-safety hook activity per pane (--hours N | --since "Y-M-D H:M")
-EOF
         ;;
     *)
         log_err "unknown: ka channel '$VERB' (try: ka channel help)"; exit 2 ;;

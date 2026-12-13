@@ -1,5 +1,5 @@
 #!/bin/bash
-# ka status — <1s health summary. No side effects, no exit on missing things.
+# ka status — read-only health summary.
 #
 # Exit codes:
 #   0  healthy
@@ -19,6 +19,7 @@ degraded=0
 broken=0
 
 echo "── ka status ──"
+echo "  profile:   $(ka_profile)"
 
 # Config
 if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
@@ -58,56 +59,24 @@ else
     broken=1
 fi
 
-# mate list: compare declared (workshop.yaml) vs registered (via adapter)
-DECLARED_NAMES=()
-if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
-    while IFS= read -r rec; do
-        [ -z "$rec" ] && continue
-        IFS=$'\t' read -r kind a b c d <<<"$rec"
-        if [ "$kind" = "mate" ] && [ "$d" = "1" ]; then
-            DECLARED_NAMES+=("$a")
-        fi
-    done < <("$KA_WORKSHOP_DIR/yaml-parse.sh" "$CONFIG" 2>/dev/null)
-fi
-declared_n="${#DECLARED_NAMES[@]}"
-
-# Running agents = all CC panes tagged with @ka_channel (P2: no CC team registry
-# anymore; an agent is just a tmux pane). INCLUDES the main pane — main is the lead
-# (one of the agents), so the count reflects every running CC, not just non-lead mates.
+# Keep pane presence separate from default coverage and transport health.
 running_names=""
 if tmux_has_session "$SESSION" 2>/dev/null; then
-    running_names="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null \
-        | grep -v '^$' | sort -u)"
+    running_names="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null |
+        sed '/^$/d' | sort -u)" || degraded=1
 fi
-if [ -n "$running_names" ]; then
-    mate_count="$(printf '%s\n' "$running_names" | grep -c .)"
-    printf '  %s mates:     %s running (incl. main)\n' "$(glyph_ok)" "$mate_count"
-    # List the lead (main) first with a (lead) marker, then the rest in order.
-    if printf '%s\n' "$running_names" | grep -qx main; then
-        printf '             - %-13s(lead)\n' "main"
-    fi
-    printf '%s\n' "$running_names" | grep -vx main | sed 's/^/             - /'
-    # Flag declared-but-not-running mates.
-    if [ "$declared_n" -gt 0 ]; then
-        missing=""
-        for name in "${DECLARED_NAMES[@]}"; do
-            printf '%s\n' "$running_names" | grep -qx "$name" || missing="$missing $name"
-        done
-        if [ -n "$missing" ]; then
-            printf '             %s not running:%s (run: ka workshop start <name>)\n' "$(glyph_warn)" "$missing"
-            degraded=1
-        fi
-    fi
+printf '  mates:     %s tagged channel(s)\n' "$(printf '%s\n' "$running_names" | awk 'NF{n++} END{print n+0}')"
+printf '%s\n' "$running_names" | sed '/^$/d;s/^/             - /'
+if coverage="$(ka_default_coverage "$running_names")"; then
+    printf '  %s %s\n' "$(glyph_ok)" "$coverage"
 else
-    printf '  %s mates:     none running' "$(glyph_warn)"
-    [ "$declared_n" -gt 0 ] && printf ' (%s declared — run: ka workshop)' "$declared_n"
-    printf '\n'
-    [ "$declared_n" -gt 0 ] && degraded=1
+    printf '  %s %s\n' "$(glyph_warn)" "$coverage"
+    degraded=1
 fi
 
 # channel daemon health. Kind + port come from config.yaml channel_kind +
 # channels.<kind>.port (resolved in common.sh) — telegram→9877 / lark→9876.
-_dkind="$(ka_channel_kind)" || _dkind="telegram"
+_dkind="$(ka_channel_kind)" || exit 2
 _dport="$(ka_channel_port)"
 _daemon_json=""
 if _daemon_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_dport/api/status" 2>/dev/null)"; then
@@ -115,11 +84,11 @@ if _daemon_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_dport/api/status" 2
         printf '  %s inbox:      degraded or unknown (ka channel status for details)\n' "$(glyph_warn)"
         degraded=1
     fi
-    if [[ "$_daemon_json" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then
-        printf '  %s %s:  daemon reachable, inbound %s (port %s)\n' "$(glyph_warn)" "$_dkind" "${BASH_REMATCH[1]}" "$_dport"
+    if ! inbound="$(ka_inbound_health "$_daemon_json")"; then
+        printf '  %s %s:  daemon reachable, inbound %s (port %s)\n' "$(glyph_warn)" "$_dkind" "$inbound" "$_dport"
         degraded=1
     else
-        printf '  %s %s:  daemon up (port %s)\n' "$(glyph_ok)" "$_dkind" "$_dport"
+        printf '  %s %s:  daemon up (port %s, inbound %s)\n' "$(glyph_ok)" "$_dkind" "$_dport" "$inbound"
     fi
 else
     printf '  %s %s:  daemon down (port %s — channels offline)\n' "$(glyph_warn)" "$_dkind" "$_dport"
@@ -138,10 +107,14 @@ if ! ka_kb_enabled; then
 elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
     _kb_ready="$(printf '%s' "$_kb_json" | sed -n 's/.*"ready":[[:space:]]*\([a-z]*\).*/\1/p')"
     _kb_pid="$(printf '%s' "$_kb_json" | sed -n 's/.*"pid":[[:space:]]*\([0-9]*\).*/\1/p')"
-    if [ "$_kb_ready" = "true" ]; then
+    if [[ "$_kb_json" =~ \"warm_error\"[[:space:]]*:[[:space:]]*\"[^\"] ]]; then
+        printf '  %s kb:        warm_error (check ka kb status)\n' "$(glyph_warn)"
+        degraded=1
+    elif [ "$_kb_ready" = "true" ]; then
         printf '  %s kb:        daemon up (port %s, pid %s, ready)\n' "$(glyph_ok)" "$_kbport" "${_kb_pid:-?}"
     else
         printf '  %s kb:        daemon up (port %s, pid %s — WARMING, not ready)\n' "$(glyph_warn)" "$_kbport" "${_kb_pid:-?}"
+        degraded=1
     fi
 else
     printf '  %s kb:        daemon down (port %s — kb_search offline)\n' "$(glyph_warn)" "$_kbport"
@@ -220,7 +193,7 @@ print(f"    engine:     {d.get('engine','?')}   ready: {'yes' if ready else 'no 
 print(f"    sessions:   {d.get('mcp_sessions','?')} mcp (raw, incl. not-yet-reaped)")
 we = d.get("warm_error")
 if we:
-    print(f"    warm_error: {we}")
+    print("    warm_error: present (inspect the local KB log)")
 PY
     # Per-pane kb stream: map each kb client socket's cwd → pane @ka_channel (mcp_sessions
     # is anonymous + zombie-inflated, so lsof held streams are the real signal). NOTE: a
@@ -237,7 +210,7 @@ PY
             [ -n "$_pch" ] && _kb_conn="$_kb_conn $_pch"
         done
         printf '    %-14s %s\n' "CHANNEL" "STREAM"
-        "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null | grep -v '^$' | sort -u | while IFS= read -r _p; do
+        "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null | sed '/^$/d' | sort -u | while IFS= read -r _p; do
             if printf '%s\n' $_kb_conn | grep -qx "$_p"; then _st="live"; else _st="idle"; fi
             printf '    %-14s %s\n' "$_p" "$_st"
         done
@@ -276,14 +249,17 @@ if ka_managed_v2; then
     printf '%s── native services ──%s\n' "$C_DIM" "$C_RST"
     python3 -I "$KA_SHARED_DIR/native-services.py" status || degraded=1
 elif [ -x "$_cron_list" ]; then
-    "$_cron_list" 2>/dev/null | sed 's/^/    /'
+    if ! "$_cron_list" 2>/dev/null | sed 's/^/    /'; then
+        printf '    (scheduler check failed; inspect ka cron list)\n'
+        degraded=1
+    fi
 else
     printf '  %s(cron list unavailable)%s\n' "$C_DIM" "$C_RST"
 fi
 
 echo ""
 if [ "$broken" -eq 1 ]; then
-    printf '%s overall: ❌ broken%s (session down; run: ka workshop)\n' "$C_RED" "$C_RST"
+    printf '%s overall: ❌ broken%s (session down; %s)\n' "$C_RED" "$C_RST" "$(ka_recovery_hint workshop)"
     exit 2
 elif [ "$degraded" -eq 1 ]; then
     printf '%s overall: ⚠️  degraded%s (workshop runs but some checks failed)\n' "$C_YEL" "$C_RST"

@@ -12,6 +12,10 @@ declare -a ENVS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --name|--schedule|--kind|--command|--description|--env)
+            [[ $# -ge 2 && "$2" != -* ]] || ka_usage_error cron ;;
+    esac
+    case "$1" in
         --name)         NAME="$2"; shift 2 ;;
         --schedule)     SCHEDULE="$2"; shift 2 ;;
         --kind)         KIND="$2"; shift 2 ;;

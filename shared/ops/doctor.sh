@@ -18,7 +18,6 @@ SESSION="$(workshop_session_name "$CONFIG")"
 # Channel kind + port = single source of truth: config.yaml channel_kind +
 # channels.<kind>.port (resolved in common.sh). Daemon dir is <kind>-daemon.
 DKIND="$(ka_channel_kind)" || exit 2
-_daemon_sub="${DKIND}-daemon"
 PORT="$(ka_channel_port)"
 issues=0
 
@@ -28,6 +27,7 @@ note_err()  { printf '  %s %s\n' "$(glyph_err)" "$*"; issues=$((issues + 1)); }
 hint()      { printf '       %s↳ %s%s\n' "$C_DIM" "$*" "$C_RST"; }
 
 echo "── ka doctor ──"
+echo "  profile: $(ka_profile)"
 
 # 1. config present
 if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
@@ -46,7 +46,7 @@ if runtime_load "$rt_default" 2>/dev/null; then
     note_ok "runtime: $rt_default"
 else
     note_warn "runtime: $rt_default — adapter unavailable"
-    hint "set runtime to cc or codex in workshop.yaml"
+    hint "check the configured adapter (cc, codex or antigravity) in workshop.yaml"
 fi
 
 # 3. channel daemon health (daemon kind = KA_CHANNEL_KIND: lark→9876 / telegram→9877)
@@ -54,15 +54,19 @@ fi
 # cross-check which panes actually hold a channel connection.
 _chan_json="$(curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" 2>/dev/null)"
 if [ -n "$_chan_json" ]; then
-    note_ok "$DKIND daemon: up (port $PORT)"
+    if inbound="$(ka_inbound_health "$_chan_json")"; then
+        note_ok "$DKIND daemon: up (port $PORT, inbound $inbound)"
+    else
+        note_err "$DKIND daemon: reachable but inbound $inbound (port $PORT)"
+        hint "inspect ka channel status; check the transport before restarting mates"
+    fi
     if ! ka_inbox_ready "$_chan_json"; then
         note_err "attachment inbox: degraded or unknown"
         hint "ka channel status; check service readiness on the host and relaunch only stale mates when idle"
     fi
 else
     note_err "$DKIND daemon: down (port $PORT) — channels offline"
-    _ds="$KA_HOME/channels/$_daemon_sub/start.sh"
-    hint "start: $_ds   (or just run ka workshop, which ensures the daemon is up)"
+    hint "$(ka_recovery_hint channel)"
 fi
 
 # 3b. kb retrieval daemon health — the 2nd resident daemon (LanceDB kb_search
@@ -76,8 +80,8 @@ elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/
     if printf '%s' "$_kb_json" | grep -q '"ready"[[:space:]]*:[[:space:]]*true'; then
         note_ok "kb daemon: up (port $KBPORT, ready)"
     else
-        note_warn "kb daemon: up but not ready (model still warming, port $KBPORT)"
-        hint "wait ~10-50s for warmup, then re-check: ka kb status"
+        note_warn "kb daemon: up but not ready (port $KBPORT)"
+        hint "check ka kb status; embedding cold starts may require model warmup"
     fi
     if printf '%s' "$_kb_json" | grep -qE '"warm_error"[[:space:]]*:[[:space:]]*"'; then
         note_err "kb daemon: warm_error set — retrieval degraded"
@@ -85,7 +89,7 @@ elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/
     fi
 else
     note_err "kb daemon: down (port $KBPORT) — kb_search offline"
-    hint "start: ka kb start   (cold start warms the model ~10-50s)"
+    hint "$(ka_recovery_hint kb)"
 fi
 
 # 4. workshop session + per-pane invariants
@@ -115,7 +119,7 @@ if tmux_has_session "$SESSION" 2>/dev/null; then
     [ "$bad_cwd" = 0 ] && note_ok "pane cwds all exist"
 else
     note_err "session: $SESSION not running"
-    hint "bring the workshop up: ka workshop"
+    hint "$(ka_recovery_hint workshop)"
 fi
 
 # 4c. daemon connection coverage.
@@ -138,12 +142,13 @@ if tmux_has_session "$SESSION" 2>/dev/null; then
         _conn_ch="$(printf '%s' "$_chan_json" | python3 -c 'import sys,json
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(0)
-print("\n".join((d.get("channels_online") or {}).keys()))' 2>/dev/null)"
+print("\n".join(k for k,v in (d.get("channels_online") or {}).items()
+                if v and (d.get("channel_alive") or {}).get(k)))' 2>/dev/null)"
         _miss_ch=""
         for _p in "${PANES[@]}"; do printf '%s\n' "$_conn_ch" | grep -qx "$_p" || _miss_ch="$_miss_ch $_p"; done
         if [ -n "$_miss_ch" ]; then
             note_err "channel coverage: $_npanes panes online, but NO channel connection from:$_miss_ch"
-            hint "those panes' inbound channel is dead (can't receive messages) — restart them"
+            hint "check ka channel status and ka workshop check-defaults before restarting any mate"
         else
             note_ok "channel coverage: all $_npanes online panes connected"
         fi
@@ -176,30 +181,14 @@ print("\n".join((d.get("channels_online") or {}).keys()))' 2>/dev/null)"
     fi
 fi
 
-# 5. declared mates (yaml default=true) vs running (tmux panes)
-# NB: assign empty () not bare `declare -a` — under `set -u`, referencing
-# ${#DECLARED[@]} on a declared-but-unassigned array errors "unbound variable"
-# on bash < 4.4 (the case when there are no default mates).
-declare -a DECLARED=()
-if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
-    while IFS= read -r rec; do
-        [ -z "$rec" ] && continue
-        rec_safe="${rec//$'\t'/$'\x1f'}"
-        IFS=$'\x1f' read -r kind a b c d <<<"$rec_safe"
-        [ "$kind" = "mate" ] && [ "$d" = "1" ] && DECLARED+=("$a")
-    done < <("$KA_WORKSHOP_DIR/yaml-parse.sh" "$CONFIG" 2>/dev/null)
-fi
-if [ "${#DECLARED[@]}" -gt 0 ] && tmux_has_session "$SESSION" 2>/dev/null; then
-    running="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null | grep -vx main | grep -v '^$')"
-    missing=""
-    for name in "${DECLARED[@]}"; do
-        printf '%s\n' "$running" | grep -qx "$name" || missing="$missing $name"
-    done
-    if [ -n "$missing" ]; then
-        note_warn "declared mates not running:$missing"
-        hint "start them: ka workshop start <name>  (or ka workshop to bring all up)"
+# 5. Compare the same default plan and pause state as Workshop.
+if tmux_has_session "$SESSION" 2>/dev/null; then
+    running="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null)"
+    if coverage="$(ka_default_coverage "$running")"; then
+        note_ok "$coverage"
     else
-        note_ok "all ${#DECLARED[@]} default mates running"
+        note_warn "$coverage"
+        hint "inspect ka workshop startup-plan; use ka workshop start <name> for a missing mate"
     fi
 fi
 
@@ -256,7 +245,7 @@ if [ -f "$cfgcli" ] && [ -x "$node_bin" ]; then
         check_channel_names capture "$cap"
     fi
     if [ -z "$inj" ]; then
-        note_warn "channels.inject not configured → scheduled distill/daily-brief won't inject"
+        note_warn "channels.inject not configured — scheduled inject-prompt jobs cannot deliver"
         hint "to inject: set channels.inject: [main] in config.yaml"
     else
         note_ok "channels.inject: $(echo $inj | tr '\n' ' ')"
@@ -288,23 +277,7 @@ if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
     printf '  session: %s\n' "$SESSION"
     printf '  runtime: %s\n' "$rt_default"
 
-    # panes
-    have_pane=0
-    while IFS= read -r rec; do
-        [ -z "$rec" ] && continue
-        rec_safe="${rec//$'\t'/$'\x1f'}"
-        IFS=$'\x1f' read -r kind a b c _ <<<"$rec_safe"
-        [ "$kind" = "pane" ] || continue
-        if [ "$have_pane" = 0 ]; then
-            printf '  panes:\n'
-            printf '    %-14s %-4s %s\n' "NAME" "MAIN" "CWD"
-            have_pane=1
-        fi
-        mflag="no"; [ "$c" = "1" ] && mflag="yes"
-        printf '    %-14s %-4s %s\n' "$a" "$mflag" "$b"
-    done < <("$KA_WORKSHOP_DIR/yaml-parse.sh" "$CONFIG" 2>/dev/null)
-    [ "$have_pane" = 0 ] && printf '  panes:  (none declared)\n'
-
+    # Workshop has a single mates list, including any main alias.
     # mates
     have_mate=0
     while IFS= read -r rec; do
@@ -328,7 +301,7 @@ fi
 # d. hooks — settings.json hook events → command paths, runtime vs repo origin
 echo ""
 printf '%s── hooks (settings.json) ──%s\n' "$C_DIM" "$C_RST"
-SETTINGS="$HOME/.claude/settings.json"
+SETTINGS="${KA_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 if [ -f "$SETTINGS" ] && command -v python3 >/dev/null 2>&1; then
     hook_rows="$(python3 - "$SETTINGS" "$KA_HOME" <<'PY' 2>/dev/null
 import json, sys
@@ -347,20 +320,20 @@ for event in sorted(hooks):
             # — NOT just kb/hooks (hooks also live in channels/ops, etc.). external = it points
             # outside $KA_HOME (a repo checkout / hand-wired path) → redeploy via install.sh.
             origin = "runtime" if rt_root and rt_root in cmd else "external"
-            rows.append(f"{event}\t{origin}\t{cmd}")
+            rows.append(f"{event}\t{origin}")
 print("\n".join(rows))
 PY
 )"
     if [ -n "$hook_rows" ]; then
-        printf '    %-14s %-8s %s\n' "EVENT" "ORIGIN" "COMMAND"
+        printf '    %-14s %-8s\n' "EVENT" "ORIGIN"
         ext_warned=0
-        while IFS=$'\t' read -r ev origin cmd; do
+        while IFS=$'\t' read -r ev origin; do
             [ -z "$ev" ] && continue
-            printf '    %-14s %-8s %s\n' "$ev" "$origin" "$cmd"
+            printf '    %-14s %-8s\n' "$ev" "$origin"
             [ "$origin" = "external" ] && ext_warned=1
         done <<<"$hook_rows"
         if [ "$ext_warned" = 1 ]; then
-            printf '    %s↳ a hook points outside the runtime root — likely a repo checkout; run ./install.sh to deploy%s\n' "$C_DIM" "$C_RST"
+            printf '    %s↳ External hooks may be intentional. Review them locally; command arguments are hidden.%s\n' "$C_DIM" "$C_RST"
         fi
     else
         printf '  (no hooks configured in settings.json)\n'

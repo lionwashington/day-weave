@@ -21,6 +21,13 @@ Follow the [install guide](INSTALL.md). Put the **installed**
 `~/.knowledge-assistant/shared/bin/ka` on PATH. Do not point a production
 symlink at a checkout. Use `ka help` to verify the CLI.
 
+Use `ka help GROUP [VERB]`, `ka GROUP help [VERB]` or append `-h` or
+`--help` to a command. Help never runs a probe, task, deployment or
+restart. Managed Cron uses its own argument parser for topic help.
+Unknown switches and missing required values are errors. Only use
+`--dry-run` where listed. Never paste raw diagnostic output into public
+reports: it may identify private workspaces, channels and schedules.
+
 ## Quick start
 
 From a normal terminal on the host, using the installation account:
@@ -55,7 +62,7 @@ For managed deployments [follow the native runbook](components/service-design.md
 | Stop a single mate | `ka workshop stop <name>` |
 | Restart a single stuck mate | `ka workshop restart <name>` |
 | Restart the whole workshop | `ka workshop restart` (run outside the session) |
-| Restart the channel daemon (CCs re-adopt) | `ka channel restart` |
+| Restart the channel daemon (drain active turns first) | `ka channel restart` |
 | Check / edit the channel daemon | `ka channel status` / `ka channel config` |
 | Check / restart the kb retrieval daemon | `ka kb status` / `ka kb restart` |
 | Check health | `ka status` |
@@ -105,6 +112,14 @@ ka workshop [<verb>] [<name> [<workdir>]] [flags]
 | `--skip-daemon` | don't even check the daemon (workshop never starts/stops it; this just suppresses the down-warning) |
 | `--pane` | **default**: arrange all mates as split-panes in **one window** (all on one screen) |
 | `--window` | one independent window per mate (switch with `Ctrl-b 0/1/2/w`) |
+
+Choose **one** scope: defaults, a named mate, `--all` or `--only`.
+Only start accepts the last two. Restart and spawn-mates accept the layout,
+`--skip-daemon` and `--dry-run` switches. Stop accepts `--dry-run`;
+`--skip-daemon` is tolerated for runtime hand-offs. In managed mode a stop
+pauses automatic recovery; start the same scope to resume it. Use
+`--recover` on new-session or switch-runtime to reconcile an interrupted
+transaction, never with `--dry-run`. Switch-runtime also accepts `--model ID`.
 
 ### Codex session selection and fresh startup
 
@@ -225,11 +240,32 @@ To restart the **whole** workshop use `ka workshop restart` (no name) — run it
 ## Managed service profile (opt-in)
 
 See [service lifecycle and migration](components/service-design.md).
-`ka services plan` previews the systemd or LaunchDaemon jobs; `status`
-reports actual readiness and `doctor` also checks deployment drift.
-`ka workshop attach` enters the managed tmux server. Do not run the
-legacy boot, scheduler installation or daemon keepalive instructions below
-on a v2 host. `ka cron run` remains an explicit manual execution.
+Linux uses systemd, macOS uses system LaunchDaemons. Do not add standalone
+cron installation or keepalives to a managed host.
+
+| Command | Effect |
+|---|---|
+| `ka services plan` | Preview the selected profile and definition changes as JSON |
+| `ka services export NEW_DIRECTORY` | Write a reviewable definition set; do not activate |
+| `ka services install` / `apply` / `uninstall` | Preview initial installation, reconciliation or removal. Append `--execute` **last** to perform it with host authorization |
+| `ka services status [ROLE]` | Check readiness, including Workshop defaults, or job registration |
+| `ka services doctor [ROLE]` | Also verify integrity and detect drift; drift is checked globally |
+| `ka services start\|stop\|restart [ROLE] [--execute]` | **Immediate**, not a preview. Optional `--execute` requests host administrator operation |
+
+Choose a key shown by `status`, e.g. `workshop`, `channel`, `kb`, `serve`
+or `mount`. No role selects **all** installed jobs. Drain active turns
+before lifecycle changes. For legacy v1 only, use `render NEW_DIRECTORY`;
+legacy controls require a role.
+
+- `ready` or `ready (host probe + channel)`: verified now or from fresh
+  matching host evidence plus live Channel. `scheduled` is registration,
+  **not** proof of a successful run; inspect `ka cron history NAME`.
+- `mates-degraded`: inspect `ka workshop check-defaults`. `starting`,
+  `warming` and `unverified` are not ready. For `stale` or `degraded`
+  check `ka channel status`. For `attachments-degraded` inspect storage.
+- `apply required`: review `ka services plan` and `ka services apply`
+  on the host; neither runs the deployment. Status/doctor exit nonzero
+  for failed checks. Do not infer a successful repair from a preview.
 
 ## Resident daemons (standalone)
 
@@ -258,13 +294,14 @@ Rebind affected panes and test a real message.
 | `ka channel start` | start the active daemon (idempotent) |
 | `ka channel stop` | stop it |
 | `ka channel restart` | restart the active daemon; verify registration and delivery afterwards |
-| `ka channel status` | health check; prints kind + port |
+| `ka channel status [--json]` | reachability, inbound and attachment readiness, connected mates; JSON on stdout, diagnostics on stderr |
+| `ka channel hook-report [--hours N \| --since "YYYY-MM-DD HH:MM"] [--log PATH]` | summarize local reply-safety activity |
 | `ka channel config` | open `config/config.yaml` + `config/secrets.yaml` in `$EDITOR` (bot token / webhook in secrets, port in config); apply with `ka channel restart` |
 
 ```bash
 ka channel status          # is the active daemon up?
 ka channel config          # edit credentials/port, then:
-ka channel restart         # reload (CCs re-adopt)
+ka channel restart         # after draining; then check readiness and delivery
 ```
 
 > Use `ka channel restart` after deploying new daemon code (`./install.sh --only daemon`).
@@ -295,11 +332,11 @@ backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
 | `ka kb status` | health check (`/api/status`: pid / ready / engine) |
 | `ka kb reindex [--full] [--mode embedding\|fts5\|all]` | rebuild the selected search index |
 | `ka kb benchmark <fixture> [embedding\|fts5\|both]` | compare quality, latency, CPU and daemon RSS |
-| `ka kb lint [--json / --fix]` | read-only KB structural self-check (dead wikilinks / orphan topics / bad frontmatter / raw↔topic back-refs / undistilled backlog) + full-picture stats; `--fix` only regenerates a catalog INDEX |
+| `ka kb lint [--kb PATH] [--config PATH] [--json] [--fix]` | structural self-check; only `--fix` writes a catalog INDEX |
 
 ```bash
 ka kb status               # is the kb retrieval daemon up & ready?
-ka kb restart              # reload it (warmup ~10-50s on cold start)
+ka kb restart              # reload it (embedding mode may require warmup)
 ```
 
 FTS5 does not warm an embedding model or run a startup vector reindex.
@@ -314,62 +351,45 @@ and [Lark](channels/lark/README.md) for routing and authorization.
 
 ## `ka status` — health summary
 
-Read-only, no side effects; each item is checked independently without fail-fast.
+Read-only, no options. The header identifies the host profile. The summary
+checks the configured Workshop session and adapter, tagged channels and the
+actual default startup plan. It resolves the `main` alias, excludes optional
+mates and lists intentionally paused managed defaults separately. An absent
+session is still reported, even after a deliberate whole-Workshop stop.
 
-```
-ka status
-```
+- Channel: use the configured kind and port (Telegram 9877 or Lark 9876
+  by default). HTTP reachability is separate from inbound polling / event
+  health and attachment readiness. `starting` is not yet healthy.
+- KB: use `retrieval.daemon.port` (default 7705). `disabled by host profile`
+  is intentional. Warming, failed warmup and unavailable retrieval are degraded.
+  Idle client streams alone are not failures.
+- Managed: includes business schedule status and native job readiness.
+  Standalone: lists local scheduler records. Recent distill results and
+  per-pane details are informational.
 
-| Check | Data source | Failure level |
+| Exit | Meaning | Next check |
 |---|---|---|
-| config | `resolve_workshop_config` | degraded |
-| runtime | the `runtime:` field of `workshop.yaml` (default cc) | informational only, doesn't change the exit code |
-| session | `tmux has-session` | broken |
-| mates | the `default=true` entries declared in `workshop.yaml` vs the actually-running `@ka_channel` panes | degraded |
-| telegram (channel daemon) | daemon liveness probe `http://127.0.0.1:9877/api/status` | degraded |
-| kb (retrieval daemon) | daemon liveness probe `http://127.0.0.1:7705/api/status` (ready/warming) | degraded |
-
-**Exit codes**:
-
-| Code | Meaning |
-|---|---|
-| `0` | healthy (all green) |
-| `1` | degraded (the session is running, but some items failed) |
-| `2` | broken (the session never started) |
-
-**Troubleshooting reference**:
-
-| Symptom | Next |
-|---|---|
-| `✖ session: workshop (not running)` | `ka workshop` |
-| `⚠ telegram: daemon down` | `ka channel status`; check the service owner before `ka channel start` |
-| `⚠ ... not running: <name>` | a declared mate isn't running → `ka workshop start <name>` |
-
----
+| 0 | No failed health checks | Verify actual delivery after a change |
+| 1 | Degraded | `ka channel status`, `ka kb status`, `ka cron status` or `ka workshop check-defaults` |
+| 2 | Session missing or invalid arguments / Channel configuration | Inspect the error; on managed hosts start with `ka services status workshop`, not a second tmux server |
 
 ## `ka doctor` — deep consistency diagnostics
 
-Read-only; touches no tmux / daemon / files. Adds cross-cutting invariant checks beyond `ka status` and gives fix hints.
+Read-only, no options. Checks the configured adapter (cc, codex or antigravity),
+Channel and inbox, enabled KB, session, unique channel bindings, pane working
+directories, live Channel coverage and default mates. It checks managed service
+integrity and schedule drift or the standalone scheduler as applicable. It also
+checks capture/inject configuration when available. The final configuration
+and hook summaries are informational; hook arguments are not printed.
 
-```
-ka doctor
-```
-
-Checks:
-
-1. **config** exists
-2. whether **runtime** is a supported adapter (`cc`, `codex` or `antigravity`)
-3. whether the **channel daemon** is up at its configured port
-3b. whether the enabled **kb retrieval daemon** is up on port 7705 (ready / warming / `warm_error`); down ⇒ error with a `ka kb start` hint
-4. **session + per-pane invariants**:
-   - **channel uniqueness** — two panes sharing one channel will cross-talk
-   - whether each pane's cwd exists
-5. **declared vs running**: are all `default=true` mates in the yaml actually running
-6. **cron**: managed services and schedules, or standalone scheduler checks
-
-**Exit codes**: `0` all passed; `1` there are issues (warning or error).
+Exit 0 means all checks passed, 1 means warnings/errors, 2 means invalid
+arguments or invalid Channel configuration. A reachable daemon can still
+have stale inbound delivery. On managed hosts use `ka services doctor` for
+details. On standalone hosts start each missing daemon with `ka channel start`
+or `ka kb start`. Workshop alone never starts these daemons.
 
 ---
+
 
 ## `ka cron` — declarative scheduled jobs
 
@@ -424,15 +444,16 @@ ka cron <subcommand> [args]
 |---|---|
 | `list` | list all jobs (schedule / kind / last-run / status) |
 | `add --name N --schedule S --kind K --command C [opts]` | add a job (also installs it unless `--disabled`) |
-| `remove <name>` | delete from yaml + uninstall the OS unit |
+| `remove <name> [--purge-logs]` | delete from yaml + uninstall the OS unit; keep logs unless explicitly purged |
 | `enable <name>` / `disable <name>` | mark enabled / disabled and install / uninstall (yaml kept) |
 | `run <name>` | trigger once in the foreground immediately (for debugging) |
-| `install [--dry-run]` | sync yaml → OS units (idempotent, repairs drift) |
+| `install [--dry-run] [--only NAME]` | sync yaml → OS units (idempotent, repairs drift) |
 | `uninstall` | remove all ka cron units (yaml untouched) |
 | `import` | import legacy `com.knowledge-assistant.ka.{kb-distill,daily-brief}.plist` |
 | `status` | a one-line summary used by `ka status` |
 
-`add` also supports `--description D` / `--env K=V` / `--disabled`.
+`add` also supports `--description D`, repeated `--env K=V` and
+`--disabled` or `--enabled`. The default kind is `shell`.
 
 ```bash
 ka cron list
@@ -451,7 +472,7 @@ No foreground mode is implied. Scheduled runs can resolve a configured session;
 supply an explicit transcript for controlled recovery.
 
 ```
-ka kb distill --jsonl <abs path> [--session-id <uuid>] [--dry-run]
+ka kb distill [--background] [--jsonl <abs path>] [--session-id <uuid>] [--dry-run]
 ```
 
 | Flag | Effect |
