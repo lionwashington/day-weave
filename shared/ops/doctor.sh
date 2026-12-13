@@ -55,6 +55,10 @@ fi
 _chan_json="$(curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" 2>/dev/null)"
 if [ -n "$_chan_json" ]; then
     note_ok "$DKIND daemon: up (port $PORT)"
+    if ! ka_inbox_ready "$_chan_json"; then
+        note_err "attachment inbox: degraded or unknown"
+        hint "ka channel status; check service readiness on the host and relaunch only stale mates when idle"
+    fi
 else
     note_err "$DKIND daemon: down (port $PORT) — channels offline"
     _ds="$KA_HOME/channels/$_daemon_sub/start.sh"

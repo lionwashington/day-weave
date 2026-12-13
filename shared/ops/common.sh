@@ -119,6 +119,13 @@ ka_daemon_dir() {
     printf '%s' "$KA_HOME/channels/${kind}-daemon"
 }
 
+# No local storage probe here: a mate sees a restricted mount namespace.
+ka_inbox_ready() {
+    [ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ] || return 0
+    printf '%s' "$1" | python3 -I -c 'import json,sys
+sys.exit(0 if json.load(sys.stdin).get("attachments", {}).get("ready") is True else 1)' 2>/dev/null
+}
+
 # _ka_yaml_channel_port <config.yaml> <kind> → the numeric port under
 # channels.<kind>.port, or empty if absent. Two-level indentation walk (channels:
 # → <kind>: → port:) — Bash 3.2 / BSD-awk compatible, no yaml dep in the shell.

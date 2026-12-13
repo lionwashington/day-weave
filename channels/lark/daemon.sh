@@ -26,6 +26,13 @@ export KA_HOME
 BUNDLE="${KA_DAEMON_BUNDLE:-$CODE_ROOT/daemon.mjs}"
 
 FLOCK_BIN="$(command -v flock || true)"
+if [ "${KA_NATIVE_CHANNEL:-}" = 1 ]; then
+  # Match the system manager's MainPID to /api/status. macOS uses port exclusion.
+  if [ "$(uname -s)" = Linux ] && [ -n "$FLOCK_BIN" ]; then
+    exec "$FLOCK_BIN" -F -n "$LOCK" node "$BUNDLE"
+  fi
+  exec node "$BUNDLE"
+fi
 if [ -n "$FLOCK_BIN" ]; then
   exec "$FLOCK_BIN" -n -E 0 "$LOCK" node "$BUNDLE"
 else

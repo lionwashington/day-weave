@@ -27,6 +27,9 @@ CMD="${1:-help}"
 [ $# -gt 0 ] && shift || true
 
 case "$CMD" in
+    services)
+        exec python3 -I "$KA_SHARED_DIR/native-services.py" "$@"
+        ;;
     status|doctor)
         exec "$KA_SHARED_DIR/${CMD}.sh" "$@"
         ;;

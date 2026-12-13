@@ -16,6 +16,23 @@ HOST="127.0.0.1"
 _up() { curl -sf --max-time 2 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; }
 
 VERB="${1:-status}"; [ $# -gt 0 ] && shift || true
+if [[ "$VERB" == foreground ]]; then
+    [[ -f "$KA_CONFIG_DIR/native-services" && "$PPID" == 1 ]] || exit 78
+    export KA_NATIVE_CHANNEL=1
+    exec /bin/bash "$DIR/daemon.sh"
+fi
+case "$VERB" in
+    start|stop|restart)
+        if [[ -e "$KA_CONFIG_DIR/native-services" || -L "$KA_CONFIG_DIR/native-services" ]]; then
+            exec python3 -I "$KA_SHARED_DIR/native-services.py" "$VERB" channel
+        fi
+        # Refuse before stop or ensure. setsid doesn't leave a mount namespace.
+        if [[ -n "${KA_INBOX_SCOPED:-}" ]] || { [[ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ]] &&
+           ! python3 -I "$KA_SHARED_DIR/copyparty-inbox.py" host; }; then
+            log_err "Use a host terminal outside Workshop or configure native services."
+            exit 78
+        fi ;;
+esac
 # The mount must outlive channel restarts and be ready before Workshop panes.
 # A storage fault must not keep text messaging offline.
 if [[ "$VERB" == start || "$VERB" == restart ]] && [[ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ]]; then
@@ -53,6 +70,10 @@ case "$VERB" in
             exit 1
         fi
         health_rc=0
+        if ! ka_inbox_ready "$resp"; then
+            log_warn "Attachments degraded; check ka services status and stale mate views."
+            health_rc=1
+        fi
         if [[ "$resp" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then
             log_warn "$KIND daemon reachable but inbound ${BASH_REMATCH[1]} (port $PORT)"
             health_rc=1
@@ -75,6 +96,8 @@ nums = d.get("channel_numbers", {}) or {}
 alive = d.get("channel_alive", {}) or {}
 runtime = {x.get("name"): x.get("runtime") for x in (d.get("runtime_targets", []) or [])}
 print(f"  pid {d.get('pid', '?')} · uptime {h}h{m}m · {len(on)} channel(s) online")
+if 'attachments' in d:
+    print("  attachments:", json.dumps(d['attachments'], separators=(',', ':')))
 if 'inbound_health' in d:
     print(f"  inbound {d['inbound_health']} · last poll {d.get('last_poll_at') or '-'} · errors {d.get('poll_errors_total', 0)}")
 names = sorted(on.keys(), key=lambda n: nums.get(n, 999))

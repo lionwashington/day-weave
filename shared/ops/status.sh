@@ -111,6 +111,10 @@ _dkind="$(ka_channel_kind)" || _dkind="telegram"
 _dport="$(ka_channel_port)"
 _daemon_json=""
 if _daemon_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_dport/api/status" 2>/dev/null)"; then
+    if ! ka_inbox_ready "$_daemon_json"; then
+        printf '  %s inbox:      degraded or unknown (ka channel status for details)\n' "$(glyph_warn)"
+        degraded=1
+    fi
     if [[ "$_daemon_json" =~ \"inbound_health\"[[:space:]]*:[[:space:]]*\"(degraded|stale)\" ]]; then
         printf '  %s %s:  daemon reachable, inbound %s (port %s)\n' "$(glyph_warn)" "$_dkind" "${BASH_REMATCH[1]}" "$_dport"
         degraded=1

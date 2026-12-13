@@ -974,6 +974,10 @@ switch_daemon() {        # switch ⑤: migrate secrets + (re)start the telegram 
     log "  (override runtime root — skipping daemon restart; not touching the real daemon)"
     return 0
   fi
+  if [ -e "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" ]; then
+    "$RUNTIME/shared/bin/ka" channel restart || return 1
+    return 0
+  fi
   log "  restart ${dest} (⚠️ telegram drops for a few seconds; CCs re-adopt)..."
   # Stop whatever is live: legacy standalone, the pre-rename runtime/daemon, AND dest.
   [ -x "$TELEGRAM_DIR/stop.sh" ] && "$TELEGRAM_DIR/stop.sh" >/dev/null 2>&1 || true
@@ -1010,6 +1014,10 @@ switch_lark_daemon() {   # switch ⑤b: start runtime/lark-daemon IFF lark is th
       [ -f "$LARK_DIR/$f" ] && [ ! -f "$dest/$f" ] && { cp "$LARK_DIR/$f" "$dest/$f"; migrated=$((migrated + 1)); }
     done
     [ "$migrated" -gt 0 ] && log "  OK migrated ${migrated} state file(s) from ${LARK_DIR} (secrets → secrets.yaml)"
+  fi
+  if [ -e "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" ]; then
+    "$RUNTIME/shared/bin/ka" channel restart || return 1
+    return 0
   fi
   log "  stop old + start runtime/lark-daemon..."
   [ -x "$LARK_DIR/stop.sh" ] && "$LARK_DIR/stop.sh" >/dev/null 2>&1 || true

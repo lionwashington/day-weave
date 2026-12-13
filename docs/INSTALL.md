@@ -194,14 +194,20 @@ curl -s 127.0.0.1:9877/api/status | python3 -m json.tool
 always sends back to the owner (a compromised CC can't redirect it); `secrets.yaml`
 should be `chmod 600` and is gitignored. CC processes never see the token.
 
-### Optional Linux attachment inbox (before starting Workshop)
+### Optional native services and attachment inbox (before starting Workshop)
+
+Use [native services](components/native-services.md) for unattended boot on
+Linux (systemd system units) or macOS (system-domain LaunchDaemons, **not**
+LaunchAgents). This is opt-in. The installer ships the renderer, never
+installs system jobs, enables privileged access or selects a manager.
 
 For deployments using Copyparty follow the [standard provisioning, boot and
 acceptance procedure](components/copyparty-inbox.md#standard-linux-deployment).
 Use [the shipping defaults](../config/copyparty-inbox.example.json) on each
 new host: 128 MiB/file, 4 GiB logical volume, 10,000 files, 1 GiB reserve,
-30 days retention, loopback port 39231. Run `ka channel start` before
-Workshop at boot; starting the daemon script directly skips inbox startup.
+30 days retention, loopback port 39231. For unmanaged Linux run `ka channel
+start` before Workshop at boot. For native jobs check `ka services status`
+on the host before starting Workshop; do not start a second supervisor.
 Do not transfer the old machine's service credentials.
 
 ## Step 5: First launch — `ka workshop`

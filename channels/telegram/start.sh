@@ -7,9 +7,6 @@
 #   - flock inside daemon.sh enforces singleton — race conditions handled by
 #     the OS-level lock, not by this script
 set -u
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"  # launchd/cron PATH lacks Homebrew/nvm → else `node: not found` on keepalive cold-start
 
 HOST="127.0.0.1"
 ROOT="${KA_COMPONENT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
@@ -20,6 +17,18 @@ export KA_DAEMON_DATA_DIR="${KA_DAEMON_DATA_DIR:-$ROOT}"
 # the daemon binds). Resolve KA_HOME from this dir (KA_HOME/channels/<kind>-daemon),
 # then read the shared config; fall back to 9877 only if the entry is absent.
 : "${KA_HOME:=$(cd "$ROOT/../.." && pwd)}"
+if [ -e "${KA_CONFIG_DIR:-$KA_HOME/config}/native-services" ] || [ -L "${KA_CONFIG_DIR:-$KA_HOME/config}/native-services" ]; then
+  export KA_HOME
+  exec python3 -I "$KA_HOME/shared/ops/native-services.py" start channel
+fi
+if [ -n "${KA_INBOX_SCOPED:-}" ] || { [ -f "${KA_CONFIG_DIR:-$KA_HOME/config}/copyparty-inbox.json" ] &&
+   ! KA_HOME="$KA_HOME" python3 -I "$KA_HOME/shared/ops/copyparty-inbox.py" host; }; then
+  echo "Use a host terminal outside Workshop or configure native services." >&2
+  exit 78
+fi
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 CONFIG_YAML="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
 PORT="$(awk -v kind=telegram '{match($0,/^ */);i=RLENGTH} i==0{k=$0;sub(/:.*/,"",k);gsub(/[ \t]/,"",k);c=(k=="channels")?1:0;s="";next} c&&i==2{k=$0;gsub(/^ +/,"",k);sub(/:.*/,"",k);gsub(/[ \t]/,"",k);s=k;next} c&&s==kind&&i>=4&&/port[ \t]*:/{v=$0;sub(/.*port[ \t]*:[ \t]*/,"",v);gsub(/[^0-9]/,"",v);if(v!=""){print v;exit}}' "$CONFIG_YAML" 2>/dev/null)"
 [ -n "$PORT" ] || PORT="9877"

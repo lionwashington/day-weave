@@ -28,6 +28,7 @@ import type { Platform } from './platform.ts'
 import type { CodexRuntimeManager } from './codex/runtime-manager.ts'
 import { DeliveryFailure, runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
 import { SwitchBuffer } from './codex/switch-buffer.ts'
+import { inboxHealth } from './copyparty.ts'
 
 export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeManager) {
   const app = express()
@@ -127,7 +128,8 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     await transport.handleRequest(req as any, res as any, req.body)
   })
 
-  app.get('/api/status', (_req, res) => {
+  app.get('/api/status', async (_req, res) => {
+    const attachments = await inboxHealth(targetNames())
     const sessionList = Array.from(sessionsById.values()).map(s => ({
       id: s.id, name: s.name, tools_only: s.toolsOnly === true,
       age_seconds: Math.floor((Date.now() - s.createdAt) / 1000),
@@ -149,6 +151,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       mcp_sessions: sessionsById.size,
       fifo_cap_per_name: PER_NAME_FIFO_CAP,
       channels_online: channelCounts,
+      attachments,
       active_owners: owners,
       channel_numbers: Object.fromEntries(
         targetNames()

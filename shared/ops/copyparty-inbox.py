@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux-only glue. Copyparty owns storage/index/expiry; rclone owns the shared read view."""
+"""Copyparty owns storage/index/expiry; rclone owns the shared read view."""
 import fcntl
 import hashlib
 import json
@@ -20,8 +20,10 @@ HOME = Path(os.environ.get("KA_HOME", Path.home() / ".knowledge-assistant"))
 CFG = Path(os.environ.get("KA_CONFIG_DIR", HOME / "config")) / "copyparty-inbox.json"
 ROOT = Path(os.environ.get("KA_STATE_DIR", HOME / "state")) / "copyparty-inbox"
 VAULT = ROOT / "private"
-MOUNT = VAULT / "mount"
 VIEW = ROOT / "view"
+MAC = sys.platform == "darwin"
+MOUNT = VIEW if MAC else VAULT / "mount"
+NATIVE = CFG.parent / "native-services"
 SPOOL = VAULT / "spool"
 BIN = HOME / "lib" / "copyparty"
 KEYS = VAULT / "accounts.conf"
@@ -61,6 +63,8 @@ def configuration():
 
 def init():
     for path in (ROOT, VAULT, SPOOL, VIEW, VAULT / "data", VAULT / "locks"):
+        if path == MOUNT and MOUNT.is_mount():
+            continue
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         private(path)
     if not MOUNT.is_mount():
@@ -73,14 +77,15 @@ def init():
 
 
 def minimal():
-    return dict(PATH="/usr/bin:/bin", HOME=str(VAULT), LANG="C.UTF-8")
+    path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" if MAC else "/usr/bin:/bin"
+    return dict(PATH=path, HOME=str(VAULT), LANG="en_US.UTF-8" if MAC else "C.UTF-8")
 
 
 def serve(c):
     options = [f"sz=1-{c['max_file_mib']}m", f"vmaxb={c['max_volume_mib']}m",
                f"vmaxn={c['max_files']}", f"df={c['reserve_mib']}m",
                f"lifetime={c['lifetime_seconds']}"]
-    os.execvpe("python3", ["python3", "-I", tool("copyparty.py"), "-c", str(KEYS),
+    os.execve(sys.executable, [sys.executable, "-I", tool("copyparty.py"), "-c", str(KEYS),
         "-i", "127.0.0.1", "-p", str(c["port"]), "--http-only", "--no-thumb", "--no-fastboot",
         "--dedup", "-e2dsa", "--no-idx", r"/\.inbox-anchor$", "-q", "-v", str(VAULT / "data") + "::rw,ingress:r,mount" +
         "".join(":c," + flag for flag in options)], minimal())
@@ -144,6 +149,41 @@ def profile_mounts(name, command):
             "--setenv", "KA_AGY_BIN", str(shared / "peer")]
 
 
+def mac_launch(name, command, fd):
+    # No bind mounts on Darwin. Deny the entire private tree and all views;
+    # grant only this pane's read-only subtree. Never interpolate SBPL strings.
+    profile = """(version 1)
+        (allow default)
+        (deny file-read* file-write* (subpath (param "PRIVATE")) (subpath (param "VIEWS")))
+        (allow file-read-metadata (literal (param "VIEWS")))"""
+    if fd is not None:
+        profile += '\n(allow file-read* (subpath (param "OWN")))'
+    else:
+        print("Inbox unavailable; text only. Restart this mate after remount.", file=sys.stderr)
+    os.execv("/usr/bin/sandbox-exec", ["sandbox-exec", "-D", f"PRIVATE={VAULT}",
+        "-D", f"VIEWS={VIEW}", "-D", f"OWN={VIEW / name}", "-p", profile,
+        sys.executable, "-I", __file__, "mac-check", name, str(fd or 0), *command])
+
+
+def mac_check(name, lease, *command):
+    # Fail closed if the host removed sandbox-exec or changed its semantics.
+    require(MAC and os.environ.get("KA_INBOX_SCOPED") == "1")
+    require(re.fullmatch("[a-z0-9_-]{1,64}", name) and name != "all")
+    for path in (VAULT, VIEW):
+        try:
+            with os.scandir(path):
+                raise RuntimeError("unscoped directory")
+        except PermissionError:
+            pass
+    if int(lease):
+        require(stat.S_ISREG(os.fstat(int(lease)).st_mode))
+        os.set_inheritable(int(lease), True)
+        require(os.statvfs(VIEW / name).f_flag & os.ST_RDONLY)
+        with os.scandir(VIEW / name):
+            pass
+    os.execvp(command[0], command)
+
+
 def launch(name, command):
     require(re.fullmatch("[a-z0-9_-]{1,64}", name) and name != "all")
     folder = VAULT / "data" / name
@@ -153,7 +193,8 @@ def launch(name, command):
     # root alive, excluded from both indexing and the read-only view.
     anchor = folder / ".inbox-anchor"
     os.close(os.open(anchor, os.O_RDONLY | os.O_NOFOLLOW | os.O_CREAT, 0o600))
-    private(VIEW)
+    if not MAC:
+        private(VIEW)
     lease = []
     path = VIEW
     for _ in range(30):
@@ -168,6 +209,10 @@ def launch(name, command):
             time.sleep(.1)
         except (OSError, ValueError):
             break
+    os.environ["KA_INBOX_SCOPED"] = "1"
+    if MAC:
+        require(not profile_mounts(name, command))  # Linux profile overlays are not portable.
+        mac_launch(name, command, fd if lease else None)
     if not lease:
         print("Inbox unavailable; text only. Restart this mate after remount.", file=sys.stderr)
         path = VIEW
@@ -217,7 +262,7 @@ def publish(name, c, url, writer):
         fcntl.flock(f, fcntl.LOCK_EX)
         env = minimal()
         env["U2C_PW"] = writer
-        subprocess.run(["python3", "-I", tool("u2c.py"), "-j", "1", "--t-hs", "1",
+        subprocess.run([sys.executable, "-I", tool("u2c.py"), "-j", "1", "--t-hs", "1",
                         url + name + "/", *map(str, sources)], env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        stdin=subprocess.DEVNULL, timeout=45, check=True)
@@ -237,6 +282,15 @@ def publish(name, c, url, writer):
 # Called from "ka channel start" at boot, outside all mate namespaces.
 # No root, background supervisor or dependency on the caller's environment.
 def identity(pid):
+    if MAC:
+        proc = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "uid=", "-o", "lstart="],
+                              capture_output=True, text=True, env={"LC_ALL": "C"}, timeout=2)
+        if proc.returncode == 1 and not proc.stdout.strip():
+            return None
+        require(proc.returncode == 0)
+        user, born = proc.stdout.strip().split(None, 1)
+        require(int(user) == os.getuid())
+        return born
     proc = Path(f"/proc/{pid}")
     try:
         require(proc.stat().st_uid == os.getuid())
@@ -257,6 +311,11 @@ def owned(role):
 
 def listening(pid, port):
     # Only allow the mount/client to authenticate to our own loopback listener.
+    if MAC:
+        found = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid),
+            f"-i4TCP:{port}", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=2)
+        lines = found.stdout.splitlines()
+        return found.returncode == 0 and f"p{pid}" in lines and f"n127.0.0.1:{port}" in lines
     address = f"0100007F:{port:04X}"
     for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
         row = line.split()
@@ -323,6 +382,7 @@ def service(role, action, port):
 
 
 def services(action, c):
+    require(action == "status" or (not MAC and not NATIVE.exists() and not NATIVE.is_symlink()))
     with (VAULT / "startup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         roles = ("mount", "serve") if action == "shutdown" else ("serve", "mount")
@@ -330,7 +390,68 @@ def services(action, c):
             service(role, action, c["port"])
 
 
+def serving(port):
+    pid = owned("serve")
+    return bool(pid and listening(pid, port) and owned("serve") == pid)
+
+
+def native(role, c, url, reader):
+    require(role in ("serve", "mount") and os.getppid() == 1)
+    require(NATIVE.read_text().strip() == ("launchd" if MAC else "systemd"))
+    # launchd makes no ordering guarantees. Authenticate only after verifying
+    # that our own Copyparty process owns the loopback socket.
+    if role == "mount":
+        for _ in range(50):
+            if serving(c["port"]):
+                break
+            time.sleep(.2)
+        else:
+            raise TimeoutError(role)
+    with (VAULT / "startup.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        require(not owned(role))
+        if role == "mount":
+            require(not MOUNT.is_mount())
+        record = VAULT / f"{role}.pid"
+        tmp = record.with_suffix("." + secrets.token_hex(8))
+        try:
+            born = identity(os.getpid())
+            require(born)
+            with tmp.open("x") as f:
+                json.dump([os.getpid(), born], f)
+            tmp.replace(record)
+        finally:
+            tmp.unlink(missing_ok=True)
+    if role == "serve":
+        serve(c)
+    else:
+        mount(url, reader)
+
+
+def health(names, c):
+    require(isinstance(names, list))
+    server = serving(c["port"])
+    mounted = bool(owned("mount") and ready("mount", None, c["port"]))
+    space = os.statvfs(SPOOL)
+    capacity = space.f_bavail * space.f_frsize > c["reserve_mib"] * 1048576
+    unavailable = []
+    for name in names:
+        try:
+            require(mounted)
+            active(name)
+        except (OSError, RuntimeError, ValueError):
+            unavailable.append(name)
+    print(json.dumps(dict(ready=server and mounted and capacity and not unavailable,
+                          server=server, mount=mounted, reserve_ok=capacity, unavailable=unavailable)))
+
+
 def main(action, *args):
+    if action == "mac-check":
+        return mac_check(*args)
+    require(not os.environ.get("KA_INBOX_SCOPED"))
+    require(not VAULT.is_mount() or KEYS.is_file())
+    if action == "host":
+        return
     c = configuration()
     if action == "init":
         init()
@@ -338,18 +459,31 @@ def main(action, *args):
     for path in (ROOT, VAULT, SPOOL):
         private(path)
     private(KEYS, False)
+    if action == "health":
+        return health(json.load(sys.stdin), c)
+    if action == "check":
+        role, pid = args
+        require(role in ("serve", "mount") and owned(role) == int(pid))
+        require(ready(role, int(pid), c["port"]))
+        return
     writer, reader = re.fullmatch(r"\[accounts\]\n  ingress: ([a-f0-9]+)\n  mount: ([a-f0-9]+)\n", KEYS.read_text()).groups()
     require(writer != reader and all(re.fullmatch("[a-f0-9]{64}", p) for p in (writer, reader)))
     url = f"http://127.0.0.1:{c['port']}/"
-    if action in ("ensure", "status", "shutdown"):
+    if action == "native":
+        native(args[0], c, url, reader)
+    elif action in ("ensure", "status", "shutdown"):
         services(action, c)
     elif action == "serve":
+        require(not NATIVE.exists() and not MAC)
         serve(c)
     elif action == "mount":
+        require(not NATIVE.exists() and not MAC)
         mount(url, reader)
     elif action == "run":
         launch(args[0], args[1:])
     elif action == "put":
+        if NATIVE.exists() or MAC:
+            require(serving(c["port"]) and owned("mount"))
         publish(args[0], c, url, writer)
     else:
         raise ValueError("command")

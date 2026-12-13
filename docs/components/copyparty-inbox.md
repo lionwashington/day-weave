@@ -1,4 +1,8 @@
-# Shared read-only attachment inbox (opt-in, Linux)
+# Shared read-only attachment inbox (opt-in)
+
+[Native services](native-services.md) handles unattended Linux and macOS
+boot. On macOS use a system LaunchDaemon and macFUSE, not Linux's standalone
+process manager. Complete the host acceptance checks before enabling ingress.
 
 The presence of `$KA_CONFIG_DIR/copyparty-inbox.json` selects this mode at Channel
 and Workshop startup. Without it the original Telegram workspace and Lark
@@ -26,7 +30,9 @@ point a test at a running installation.
 4. Workshop wraps the entire pane, including the Codex App Server, in a Linux
    mount namespace. Only its channel subdirectory appears at
    `$KA_STATE_DIR/copyparty-inbox/view`. Use the **exact absolute path** in the
-   incoming message. Antigravity inline previews read from the daemon view;
+   incoming message. On macOS this is instead an explicitly scoped
+   `view/<channel>/<filename>` path beneath the same read-only mount.
+   Antigravity inline previews read from the daemon view;
    Codex localImage paths resolve inside the pane. Images can have previews;
    original PDF/Office/audio/opaque files are not converted. Sharing a cwd
    does not share an inbox. A mate can explicitly copy a file elsewhere for
@@ -85,7 +91,7 @@ accounts separate. This feature is **not enabled by installation**.
   ka workshop start
   ```
 
-- Standard boot contract: run `ka channel start` before Workshop as the same
+- Standalone Linux boot contract (no native-services marker): run `ka channel start` before Workshop as the same
   account from a persistent service that allows child processes to survive.
   It calls `ensure` on start/restart: serialize starts, verify the Copyparty
   loopback listener belongs to the recorded process, then start the read-only
