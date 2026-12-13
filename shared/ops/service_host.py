@@ -181,13 +181,14 @@ class Manager:
     def verify(self, role, files):
         for name, expected in files.items():
             path = self.file(role, name)
-            if (
-                path.is_symlink()
-                or not path.is_file()
-                or path.stat().st_uid != 0
-                or path.stat().st_mode & 0o022
-                or digest(path) != expected
-            ):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("foreign or modified job: " + role)
+            info = path.stat()
+            if info.st_uid != 0:
+                # A confined user namespace can map host root to the overflow
+                # UID. It cannot establish host ownership, even for a matching hash.
+                raise ValueError("cannot verify root ownership: " + role + "; check on the host outside Workshop")
+            if info.st_mode & 0o022 or digest(path) != expected:
                 raise ValueError("foreign or modified job: " + role)
             if self.linux:
                 if self.command(self.ctl, "show", name, "-p", "FragmentPath", "--value") != str(path):

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from service_host import Manager
 from service_plan import ROLES, Plan, digest
-from service_runtime import atomic, foreground, status
+from service_runtime import INBOX_READY, atomic, foreground, inbox_report, status
 
 
 def describe(plan):
@@ -305,12 +305,16 @@ def dispatch(backend, args, stack):
         if execute:
             raise ValueError("read-only command")
         bad = False
-        for key in [role] if role else current:
-            verdict = (
-                status(p, key, m.pid(key), retry=10)
-                if key in ROLES
-                else ("scheduled" if m.active(key) else "stopped")
-            )
+        selected = [role] if role else list(current)
+        storage = [key for key in selected if key in ("serve", "mount")]
+        inbox = inbox_report(p, m, storage) if storage else {}
+        for key in selected:
+            if key in inbox:
+                verdict = inbox[key]
+            elif key in ROLES:
+                verdict = status(p, key, m.pid(key), retry=10)
+            else:
+                verdict = "scheduled" if m.active(key) else "stopped"
             if key == "workshop" and verdict == "ready":
                 result = sp.run(
                     [p.root / "shared/bin/ka", "workshop", "check-defaults"],
@@ -321,7 +325,7 @@ def dispatch(backend, args, stack):
                 if result.returncode:
                     verdict = "mates-degraded"
             print(f"{backend} {key}: {verdict}")
-            bad |= verdict not in ("ready", "scheduled")
+            bad |= verdict not in ("ready", "scheduled", INBOX_READY)
             if action == "doctor":
                 m.verify(key, current[key]["files"])
         if action == "doctor":

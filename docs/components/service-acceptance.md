@@ -38,7 +38,10 @@ the Codex adapter and the FIT skill dependency first. Use an isolated temporary
 directory, private tmux socket and a clean environment. No test needs a real
 provider account.
 
-1. Run `python3 -IB tests/service-deployment.py`. The matrix checks both
+1. Run `python3 -IB tests/scoped-health.py` for the confined-pane health path:
+   synthetic host probes, a real loopback Channel, expired evidence, owner
+   turnover, missing mounts, malformed responses and independent inbound health.
+   Run `python3 -IB tests/service-deployment.py`. The matrix checks both
    adapters on both backends, manifest identity, strict input validation,
    deployment compensation at each activation step, timer drift, overlapping
    activations, initial storage delay, PID-based probe decisions, control

@@ -110,6 +110,27 @@ verify pre-login storage, keychain and TCC access without relaxing permissions.
    manifest hashes and native manager. Restore the matching prior generation
    under host review. Never delete the journal as a way to bypass verification.
 
+### Checking attachment health from a mate
+
+On the host, `ka services status` and `doctor` check the service owners
+directly. A confined mate cannot read the private PID records. The existing
+minute probe now records successful storage checks in the private
+`service-deployment/last-probe.json` alongside the Channel/KB results. A mate
+can report `ready (host probe + channel)` only with a matching PID and service
+generation, a probe no older than 150 seconds and a live manager-matched
+Channel reporting attachment readiness. Linux also requires the pane's
+read-only rclone view. Inbound polling health is reported separately.
+
+After a reboot or storage restart, allow a fresh probe before interpreting
+`unverified (host probe)`. If it persists, compare the host command, probe
+timer, and Channel attachment health. Never expose the private directory
+to a mate. These diagnostics do not grant lifecycle authority, replace
+unit integrity checks, or trigger storage restarts. Run the full `doctor`
+on the host: a user namespace may hide root ownership, in which case file
+verification must still fail even when the service is healthy.
+
+### Schedule constraints
+
 Only supported single-line cron catalog fields are compiled. Use `jobs: []`
 for intentional removal of all business schedules. Reject unsupported or
 unbounded calendars; use the same host timezone for both backends. Neither
