@@ -1,5 +1,13 @@
 # Native infrastructure services
 
+**New installations:** the [unified v2 design and operator guide](service-design.md)
+includes Workshop, KB and scheduling. Review the [release gates](service-acceptance.md)
+before activating it. The instructions below are **v1** and do not apply to
+v2. Do not combine a hand-written marker, external keepalive, or the two sets
+of units. Installing newer CLI code alone does not migrate an existing site.
+
+## Legacy v1
+
 One host, one service user, one owner for each process. `ka services render NEW_DIR`
 generates **system** jobs for this account and installation, never installs them.
 The service user must not be root. No background KA supervisor, sudo rules, access

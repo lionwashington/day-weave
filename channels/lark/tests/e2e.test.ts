@@ -5,6 +5,8 @@
 // Run: node --experimental-strip-types --test tests/e2e.test.ts
 import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   startMockWebhook, startDaemon, connectClient, ownerMsg, waitFor,
   type MockWebhook, type Daemon, type ChannelClient,
@@ -50,6 +52,30 @@ test('status exposes the pending attachment batch count', async () => {
   const status: any = await fetch(`${daemon.baseUrl}/api/status`).then(response => response.json())
   assert.equal(status.ok, true)
   assert.equal(status.pending_attachment_batches, 0)
+})
+
+test('CLI errors are not successful polls; a later valid empty page recovers', async () => {
+  const probe = await startDaemon({ webhookUrl: webhook.url, chatId: CHAT, pollIntervalSeconds: 1 })
+  try {
+    const read = async () => (await fetch(probe.baseUrl + '/api/status')).json() as Promise<any>
+    writeFileSync(join(probe.mockDir, CHAT+'.json'), '{"ok":false}')
+    const until = async (health: string) => {
+      const deadline = Date.now()+15000
+      while (Date.now()<deadline) {
+        const d = await read()
+        if (d.inbound_health===health) return d
+        await new Promise(r=>setTimeout(r,150))
+      }
+      throw Error('health transition timed out')
+    }
+    const bad = await until('degraded')
+    assert.equal(bad.ok,false)
+    assert.ok(bad.poll_errors_total>=3)
+    probe.pushMessages(CHAT,[])
+    const recovered = await until('healthy')
+    assert.equal(recovered.ok,true)
+    assert.notEqual(recovered.last_poll_at,bad.last_poll_at)
+  } finally { await probe.stop() }
 })
 
 describe('inbound (lark-cli poll → dispatch)', () => {

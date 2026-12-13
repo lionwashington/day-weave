@@ -397,14 +397,18 @@ def serving(port):
 
 def native(role, c, url, reader):
     require(role in ("serve", "mount") and os.getppid() == 1)
-    require(NATIVE.read_text().strip() == ("launchd" if MAC else "systemd"))
+    manager = "launchd" if MAC else "systemd"
+    marker = NATIVE.read_text().strip()
+    require(marker in (manager, manager + ":v2"))
     # launchd makes no ordering guarantees. Authenticate only after verifying
     # that our own Copyparty process owns the loopback socket.
     if role == "mount":
-        for _ in range(50):
+        # Cold extraction may take longer than the v1 startup budget.
+        # Never bypass the owner check, even when boot is very slow.
+        for attempt in range(130 if marker.endswith(":v2") else 50):
             if serving(c["port"]):
                 break
-            time.sleep(.2)
+            time.sleep(.2 if attempt < 50 else 1)
         else:
             raise TimeoutError(role)
     with (VAULT / "startup.lock").open("a") as lock:

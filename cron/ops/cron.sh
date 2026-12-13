@@ -21,6 +21,13 @@ source "$KA_HOME/shared/ops/common.sh"
 
 SUB="${1:-help}"
 [ $# -gt 0 ] && shift || true
+if ka_managed_v2; then
+    case "$SUB" in
+        list|status) exec python3 -I "$KA_SHARED_DIR/native-services.py" status ;;
+        run|help|-h|--help) ;;
+        *) log_err "Managed schedules: edit cron.yaml, then ka services plan / apply"; exit 78 ;;
+    esac
+fi
 
 case "$SUB" in
     list|add|remove|enable|disable|run|install|uninstall|import|status)

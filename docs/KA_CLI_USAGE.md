@@ -210,7 +210,16 @@ To restart the **whole** workshop use `ka workshop restart` (no name) — run it
 
 ---
 
-## Two resident daemons
+## Managed service profile (opt-in)
+
+See [service lifecycle and migration](components/service-design.md).
+`ka services plan` previews the systemd or LaunchDaemon jobs; `status`
+reports actual readiness and `doctor` also checks deployment drift.
+`ka workshop attach` enters the managed tmux server. Do not run the
+legacy boot, scheduler installation or daemon keepalive instructions below
+on a v2 host. `ka cron run` remains an explicit manual execution.
+
+## Two resident daemons (standalone)
 
 The system runs **two** long-lived daemons, each addressed as `ka <subsystem> start|stop|restart|status`:
 
@@ -396,6 +405,10 @@ Checks:
 ---
 
 ## `ka cron` — declarative scheduled jobs
+
+On managed v2 hosts, edit the private catalog and review `ka services apply`;
+list/status report the native jobs. Other scheduler mutations listed below are
+for standalone installations only.
 
 Declare scheduled jobs in `~/.knowledge-assistant/config/cron.yaml`, synced to the OS (macOS launchd).
 

@@ -38,8 +38,10 @@ COMMANDS
                           `start <name>`. Already running → left untouched.
                     Flags: --dry-run, --all, --only NAME[,...], --skip-daemon
     services        Native systemd / macOS LaunchDaemon jobs (opt-in)
-                      ka services render NEW_DIRECTORY | status
-                      ka services start|stop|restart channel|serve|mount
+                      ka services plan | export NEW_DIRECTORY | status | doctor
+                      ka services install|apply|uninstall [--execute] (preview by default)
+                      ka services start|stop|restart [channel|serve|mount|kb|workshop]
+                      ka services render NEW_DIRECTORY (legacy v1 only)
     channel         Operate on the channel daemon (telegram|lark, from config.yaml
                     channel_kind; port from channels.<kind>.port). Verbs:
                       ka channel start | stop | restart | status | config

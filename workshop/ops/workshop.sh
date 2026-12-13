@@ -71,6 +71,16 @@ CHANNEL_KIND="$(ka_channel_kind)" || exit 2
 PORT="$(ka_channel_port)"
 DAEMON_DIR="$(ka_daemon_dir)"
 DAEMON_START="$DAEMON_DIR/start.sh"
+if ka_managed_v2 && [ "${1:-}" != startup-plan ]; then
+    managed_socket="$TMUX_TMPDIR/tmux-$(id -u)/default"
+    if [ ! -S "$managed_socket" ] || { [ -n "${TMUX:-}" ] && [ "${TMUX%%,*}" != "$managed_socket" ]; }; then
+        log_err "Workshop is not running here; use a host terminal and ka services status"
+        exit 1
+    fi
+fi
+if [ "${1:-}" = attach ]; then
+    exec "$TMUX_BIN" attach-session -t "=$(workshop_session_name "$(resolve_workshop_config)")"
+fi
 
 # ---- verb + flags -----------------------------------------------------------
 DRY_RUN="${DRY_RUN:-0}"
@@ -838,8 +848,26 @@ case "$VERB" in
         exec python3 "$KA_WORKSHOP_DIR/default-recovery.py" "$VERB" "$SESSION" "$PORT" "$TMUX_BIN" "${rows[@]}"
         ;;
     switch-runtime|runtime-status) cmd_runtime_control ;;
-    start)              cmd_start ;;
-    stop)               cmd_stop ;;
+    start|stop)
+        if ka_managed_v2 && [ "$DRY_RUN" != 1 ]; then
+            # Do not let tmux create a second, detached server when the
+            # manager is deliberately stopped. Keep user stops across probes.
+            "$TMUX_BIN" display-message -p '#{pid}' >/dev/null 2>&1 ||
+                { log_err 'managed Workshop server is not ready'; exit 1; }
+            [[ "$TARGET" =~ ^[a-zA-Z0-9_-]*$ ]] || exit 2
+            pause_dir="$KA_STATE_DIR/service-deployment"
+            pause="$pause_dir/pause-mate-$TARGET"
+            [ -n "$TARGET" ] || pause="$pause_dir/pause-all"
+            if [ "$VERB" = stop ]; then
+                mkdir -p "$pause_dir"
+                touch "$pause"
+            elif [ "${KA_DEFAULT_RECOVERY:-0}" != 1 ]; then
+                rm -f -- "$pause"
+            elif [ -e "$pause" ] || [ -e "$pause_dir/pause-all" ]; then
+                exit 1
+            fi
+        fi
+        if [ "$VERB" = start ]; then cmd_start; else cmd_stop; fi ;;
     restart)            cmd_restart ;;
     new-session)        cmd_new_session ;;
     spawn-mates)        cmd_spawn_mates ;;

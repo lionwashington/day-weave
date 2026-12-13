@@ -23,21 +23,21 @@ const helperEnv={
 
 // One bounded, read-only probe on demand. No polling loop, no private paths
 // in status, and no synchronous FUSE operation on the HTTP event loop.
-type Health={ready:boolean,server?:boolean,mount?:boolean,reserve_ok?:boolean,unavailable?:string[]}
+type Health={ready:boolean,checking?:boolean,server?:boolean,mount?:boolean,reserve_ok?:boolean,unavailable?:string[]}
 let sample:{key:string,expires:number,value:Promise<Health>}|undefined
 let probing=false
 export function inboxHealth(names:string[]){
   if(!useInbox)return undefined
   const key=JSON.stringify([...names].sort())
   if(sample && sample.key===key && sample.expires>Date.now())return sample.value
-  if(probing)return {ready:false}
+  if(probing)return {ready:false,checking:true}
   const value=new Promise<Health>(resolve=>{
     // A failed FUSE request can stay in kernel wait even after SIGKILL.
     // Bound HTTP latency separately, and never spawn a backlog of probes.
-    const deadline=setTimeout(()=>resolve({ready:false}),700)
+    const deadline=setTimeout(()=>resolve({ready:false,checking:true}),700)
     probing=true
     const child=execFile(python,['-I',helper,'health'],{
-      env:helperEnv,timeout:650,killSignal:'SIGKILL',maxBuffer:65536,
+      env:helperEnv,timeout:6000,killSignal:'SIGKILL',maxBuffer:65536,
     },(error,stdout)=>{
       clearTimeout(deadline)
       probing=false
@@ -46,11 +46,16 @@ export function inboxHealth(names:string[]){
           const {ready,server,mount,reserve_ok,unavailable}=JSON.parse(stdout)
           if([ready,server,mount,reserve_ok].every(v=>typeof v==='boolean') &&
               Array.isArray(unavailable) && unavailable.every(n=>names.includes(n))){
-            resolve({ready:ready && server && mount && reserve_ok && !unavailable.length,server,mount,reserve_ok,unavailable})
+            const result={ready:ready && server && mount && reserve_ok && !unavailable.length,server,mount,reserve_ok,unavailable}
+            // A slow cold start need not block HTTP or poison the next
+            // probe. Publish only validated results for this target set.
+            if(sample?.key===key)sample={key,expires:Date.now()+3000,value:Promise.resolve(result)}
+            resolve(result)
             return
           }
         }catch{/* stale mount or invalid result */}
       }
+      if(sample?.key===key)sample=undefined
       resolve({ready:false})
     })
     child.stdin?.on('error',()=>resolve({ready:false}))

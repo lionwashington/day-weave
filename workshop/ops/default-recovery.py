@@ -15,6 +15,14 @@ def panes(tmux, session):
                        text=True, capture_output=True, env={**os.environ, "LC_ALL": "C"})
     if p.returncode:
         msg = p.stderr.strip()
+        if msg == "no current target":
+            # An empty foreground (-D) server has a socket but no default
+            # target. Never infer absence from an ambiguous selection error.
+            sessions = subprocess.run([tmux, "list-sessions", "-F", "#{session_name}"],
+                                      text=True, capture_output=True, timeout=5,
+                                      env={**os.environ, "LC_ALL": "C"})
+            if not sessions.returncode and not sessions.stdout.strip():
+                return []
         if (msg == "can't find session: " + session or msg == "no sessions" or
             msg.startswith("no server running on ") or
             (msg.startswith("error connecting to ") and msg.endswith("(No such file or directory)"))):
@@ -68,15 +76,22 @@ def main(mode, session, port, tmux, *fields):
         print(json.dumps(dict(session=session, mates=[dict(name=n, channel=c, runtime=r) for n,c,r in mates])))
         return 0
     state = Path(os.environ["KA_STATE_DIR"])
+    marker = Path(os.environ.get("KA_CONFIG_DIR", state.parent / "config")) / "native-services"
+    managed = marker.is_file() and marker.read_text().strip().endswith(":v2")
     failed = False
     for mate in mates:
         name = mate[0]
         inspect = lambda: probe(mate, session, int(port), tmux, state)
         result = inspect()
+        if managed and result == "missing" and any(
+                (state/"service-deployment"/f"pause-{part}").exists() for part in ("all", "mate-"+name)):
+            print(f"{name} [{mate[2]}]: paused", flush=True)
+            continue
         if result == "missing" and mode == "restore-defaults":
             if os.environ.get("DRY_RUN") == "1":
                 raise ValueError("use startup-plan to preview recovery")
-            subprocess.run([str(Path(__file__).with_name("workshop.sh")), "start", name], check=True)
+            subprocess.run([str(Path(__file__).with_name("workshop.sh")), "start", name],
+                           check=True, env={**os.environ, "KA_DEFAULT_RECOVERY":"1"})
             deadline = time.monotonic() + 1200
             while (result := inspect()) != "ready" and time.monotonic() < deadline:
                 time.sleep(5)

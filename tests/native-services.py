@@ -172,6 +172,16 @@ class Services(unittest.TestCase):
         cp.mount.assert_not_called()
         self.assertIsNone(cp.owned("mount"))
 
+    def test_managed_mount_cold_start(self):
+        cp=self.cp
+        cp.init()
+        self.jobs.MARKER.write_text(self.jobs.MANAGER+":v2")
+        cp.serving=Mock(side_effect=[False]*65+[True])
+        cp.mount=Mock()
+        with patch.object(os, "getppid", return_value=1), patch.object(cp.time, "sleep"):
+            cp.native("mount", cp.configuration(), "loopback", "synthetic")
+        cp.mount.assert_called_once_with("loopback", "synthetic")
+
     def test_mac_process_and_socket_contract(self):
         cp = self.cp
         cp.MAC = True

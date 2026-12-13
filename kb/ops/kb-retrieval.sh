@@ -15,6 +15,12 @@ DIR="$KA_HOME/kb/mcp/kb"
 
 VERB="${1:-status}"; [ $# -gt 0 ] && shift || true
 case "$VERB" in
+    start|stop|restart)
+        if ka_managed_v2; then
+            exec python3 -I "$KA_SHARED_DIR/native-services.py" "$VERB" kb
+        fi ;;
+esac
+case "$VERB" in
     start)
         [ -x "$DIR/start.sh" ] || { log_err "kb-retrieval not deployed at $DIR (run ./install.sh --only node-mcp)"; exit 1; }
         log_info "starting kb-retrieval daemon (FTS5 starts quickly; embedding cold start may take ~10-50s)…"

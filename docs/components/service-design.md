@@ -1,0 +1,112 @@
+# Managed deployment v2
+
+See the [acceptance contract](service-acceptance.md) first. This is an opt-in
+profile, not a new process supervisor. The installer ships code only. The
+service account selects a published release, inspects a plan, then authorizes
+a host-side activation. No install-time calls out of a pane. No host-specific
+boot scripts, paths, accounts or credentials belong in the release.
+
+## Invariants
+
+* One native owner per long-lived role. A stable account + canonical installation
+  digest namespaces jobs. One Channel from config (Telegram or Lark). Optional
+  inbox server and read-only mount as separate jobs. Optional KB foreground
+  process and dedicated foreground tmux server for Workshop. The latter preserves
+  existing Workshop session and runtime bindings; it is not an always-successful
+  boot shell. No system job per mate. No deployment of unrelated cloud mounts.
+* System units (Linux), system-domain LaunchDaemons (macOS). A non-root user
+  runs every job. Fixed binaries and argv, no shell interpolation of user
+  commands. No root execution of KA application code. Installation uses only
+  explicit host administrator operations on reviewed, enumerated targets.
+  No privilege policy changes. No sudo in background jobs.
+* A short scheduled check reconciles missing defaults via existing serial
+  recovery and probes the real service owners. No unconditional minute starts.
+  Failed checks never rotate a session or replay a message. Avoid restoring
+  deliberately stopped mates. Storage outage degrades attachments, not text.
+  Supervisor tracks exits, probe handles sustained loss of responsiveness.
+  Healthy poll, application readiness and PID ownership are separate signals.
+* cron.yaml stays the task catalog. Compile enabled jobs into systemd timers
+  and paired oneshots or launchd calendar jobs, never duplicate an existing
+  scheduler. Pass only a validated job key to cron-run; commands and env remain
+  private. The job spans the actual foreground work. No catch-up replay is
+  requested. Local wall-clock semantics; test DST, login and wake on target OS.
+* V1 renderer / marker and unmarked development installs remain supported.
+  No mixed lifecycle control in v2. Migration requires retiring the old boot
+  entries and schedules and draining existing owners **before** activation.
+  Do not infer authority to edit third-party units, private gate scripts or
+  arbitrary user crontabs. Preserve custom prerequisites via host configuration.
+* Desired state is derived from the same config, release files and enabled
+  capabilities; receipts record hashes and identities, not secrets. Serialize
+  changes, verify installed ownership and contents, publish marker before
+  starting jobs, change only affected jobs, disable in reverse order. Refuse
+  foreign files or unverified owners. Journal before mutation; compensate
+  failed changes; fail closed when compensation is incomplete. Do not roll
+  back business data. Service definitions and binaries have separate rollback
+  boundaries; restore the retained code release for binary rollback.
+* Host administrator interaction, real manager boot, native macOS sandbox and
+  FUSE testing are explicit release gates. A Linux run of the macOS backend
+  exercises its contract, not a Mac boot. No production migration in this change.
+
+## Host contract
+
+| Component | Activation | Readiness / failure boundary |
+|---|---|---|
+| serve, mount | private inbox config present, tools provisioned and initialized by host | PID + owned listener; verified read-only mount. If unavailable, do not make private fallback copies |
+| kb | deployed KB launcher | PID + API ready; allow long index warmup. No index build or mode switch initiated by deployment |
+| channel | exactly one supported kind, private config + corresponding installed bundle | PID + inbound health. Attachment availability is reported separately |
+| workshop | workshop config present | tmux runs in foreground on a dedicated socket; verify default mate liveness separately |
+| probe, recover | short OS jobs, roughly every minute; recover only with Workshop | same-owner unresponsive probes vs provider errors. Initial storage grace 120 s; existing panes never killed to remount |
+| job.NAME | enabled business entry in cron.yaml | timer registered is **not** delivery or execution success; inspect task exit and private runner logs |
+
+The CLI uses a non-root local service account, Python 3.11+, current Node and
+tmux with `-D`, and canonical local code, config and state directories. Use a
+short path for the tmux socket. Resolve provider CLIs via the host PATH before
+generation. No interactive shell profile or inherited shell secrets in a unit.
+Use a systemd host with systemctl, systemd-analyze, pidfd support, C.UTF-8
+and (for attachments) FUSE and user namespaces. On Darwin, provision launchd,
+plutil, en_US.UTF-8, and the approved read-only mount / sandbox per the
+[inbox guide](copyparty-inbox.md). A system LaunchDaemon is not a GUI session;
+verify pre-login storage, keychain and TCC access without relaxing permissions.
+
+## Runbook (host terminal, never a mate)
+
+1. Stage a tested published release using the existing component installer
+   without switching. Retain the previous release and private config separately.
+   Provision optional tools and credentials locally; no secrets in commands.
+2. Inspect `ka services plan` and optionally `ka services export NEW_DIRECTORY`.
+   Export is for local inspection only. Job identity depends on UID and code
+   root. Do not rename that root under a deployment. Use the same install PATH
+   for future plans. A changed scheduler definition should touch only its job.
+3. Review all local boot entries and dependencies. Drain old Workshop panes
+   intentionally, retire old boot jobs plus their schedulers and verify ports
+   and mounts are free. V1 must first be removed by its own host procedure,
+   including its marker. Do not merely erase a marker. The installer detects
+   known conflicts, not every possible host customization. Preserve host
+   preconditions (e.g. encrypted volumes); stop if any are unresolved.
+4. Preview `ka services install`. Only with explicit host approval and existing
+   administrator authorization use `ka services install --execute`. Do not run
+   KA as root. Use `status` for live health and `doctor` for integrity and
+   desired-state comparison. `ka workshop attach` selects the managed server.
+   The first successful recovery tick starts missing defaults serially; a
+   deliberately stopped mate stays paused until manually started.
+5. After a release/config change: `ka services apply`, review, then append
+   `--execute`. A credential-only rotation may need an explicit scoped restart.
+   `ka services start|stop|restart [ROLE]` controls installed jobs directly;
+   append `--execute` for host administrator operation. Without a role these
+   commands affect the whole catalog. Stop is for the current boot; use
+   `ka workshop stop` to pause defaults across recovery. Drain Workshop before
+   changing its server or storage. Recheck sessions after any remount.
+6. To retire, preview `ka services uninstall` and review before appending
+   `--execute`. This removes managed definitions, not code, data or credentials.
+   Restore the previous release/config and only one previous owner if needed.
+   If a transaction is interrupted, stop further changes and compare
+   `service-deployment/pending.json` under private state against the installed
+   manifest hashes and native manager. Restore the matching prior generation
+   under host review. Never delete the journal as a way to bypass verification.
+
+Only supported single-line cron catalog fields are compiled. Use `jobs: []`
+for intentional removal of all business schedules. Reject unsupported or
+unbounded calendars; use the same host timezone for both backends. Neither
+backend promises replay of missed work, and sleep/wake coalescing differs.
+Do not use the scheduler for operations that require exactly-once semantics
+without an application-level idempotency key.

@@ -1,0 +1,468 @@
+"""Synthetic root only. No live credentials, scheduler or administrative calls."""
+
+import os
+import plistlib
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC / "shared/ops"))
+import service_plan as plan  # noqa: E402
+from service_deploy import Deployment, changes, describe  # noqa: E402
+from service_host import Manager  # noqa: E402
+from service_runtime import strike  # noqa: E402
+
+
+class FakeOS(Manager):
+    def __init__(self, p):
+        super().__init__(p)
+        self.directory = p.root / "fake-os"
+        self.directory.mkdir(exist_ok=True)
+        self.running = set()
+        self.events = []
+        self.fail = None
+
+    def command(self, *a, **kw):
+        raise AssertionError("real OS operation forbidden")
+
+    def check_legacy(self):
+        pass
+
+    def validate(self):
+        pass
+
+    def reload(self):
+        pass
+
+    def enable(self, *a):
+        pass
+
+    def pid(self, k):
+        return None
+
+    def active(self, k):
+        return k in self.running
+
+    def control(self, action, k):
+        self.events.append((action, k))
+        if self.fail == (action, k):
+            self.fail = None
+            raise ValueError("simulated control failure")
+        if action == "stop":
+            self.running.discard(k)
+        else:
+            self.running.add(k)
+
+    def install(self, r, n, text):
+        with self.file(r, n).open("x") as f:
+            f.write(text)
+
+    def remove(self, r, n):
+        self.file(r, n).unlink()
+
+    def verify(self, r, files):
+        for n, h in files.items():
+            if plan.digest(self.file(r, n)) != h:
+                raise ValueError("foreign unit")
+
+    def absent(self, r, files):
+        if any(self.file(r, n).exists() for n in files):
+            raise ValueError("foreign unit")
+
+
+TASKS = """version: 1
+jobs:
+  - name: sample
+    schedule: "daily 07:03"
+    kind: shell
+    command: "echo private-canary"
+  - name: weekly
+    schedule: "15 1 * * 7"
+    kind: shell
+    command: "true"
+  - name: channel-daemon-keepalive
+    schedule: "every 1m"
+    kind: ka-cli
+    command: "channel start"
+  - name: disabled
+    enabled: false
+    schedule: "every 1m"
+    kind: shell
+    command: "true"
+"""
+
+
+class Lab(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(
+            prefix="test % ", dir="/tmp" if sys.platform == "darwin" else None
+        )
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name).resolve()
+        self.cfg = root / "config"
+        self.cfg.mkdir()
+        for folder in ["shared", "workshop", "cron"]:
+            (root / folder).symlink_to(SRC / folder)
+        (root / "kb/mcp/kb").mkdir(parents=True)
+        (root / "kb/mcp/kb/daemon.sh").touch(mode=0o700)
+        for k in ("telegram", "lark"):
+            folder = root / "channels" / (k + "-daemon")
+            folder.mkdir(parents=True)
+            (folder / "daemon.sh").touch(mode=0o700)
+        (self.cfg / "cron.yaml").write_text(TASKS)
+        (self.cfg / "workshop.yaml").write_text("session: lab\n")
+        (self.cfg / "copyparty-inbox.json").write_text("{}")
+        self.env = dict(
+            PATH=os.environ["PATH"],
+            KA_HOME=str(root),
+            KA_CONFIG_DIR=str(self.cfg),
+            KA_STATE_DIR=str(root / "state"),
+            SYNTHETIC="private-canary",
+        )
+        ctx = patch.dict(os.environ, self.env, clear=True)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.channel("telegram")
+
+    def channel(self, kind):
+        (self.cfg / "config.yaml").write_text("channel_kind: " + kind + "\n")
+
+    def test_matrix(self):
+        for backend in ["systemd", "launchd"]:
+            for kind in ["telegram", "lark"]:
+                self.channel(kind)
+                p = plan.Plan(backend)
+                self.assertEqual(p.kind, kind)
+                self.assertEqual(
+                    set(p.jobs),
+                    {
+                        "serve",
+                        "mount",
+                        "kb",
+                        "workshop",
+                        "channel",
+                        "probe",
+                        "recover",
+                        "job.sample",
+                        "job.weekly",
+                    },
+                )
+                out = self.root / (backend + kind)
+                p.export(out)
+                files = list(out.iterdir())
+                for path in files:
+                    raw = path.read_bytes()
+                    self.assertNotIn(b"private-canary", raw)
+                    if backend == "launchd":
+                        data = plistlib.loads(raw)
+                        self.assertEqual(path.name, data["Label"] + ".plist")
+                        self.assertNotEqual(data["UserName"], "root")
+                        self.assertEqual(
+                            bool(data.get("KeepAlive")),
+                            not any(k in data for k in ["StartInterval", "StartCalendarInterval"]),
+                        )
+                        if ".job.weekly." in path.name:
+                            self.assertEqual(
+                                data["StartCalendarInterval"], [dict(Weekday=0, Hour=1, Minute=15)]
+                            )
+                        if sys.platform == "darwin":
+                            sp.run(["plutil", "-lint", path], check=True)
+                    elif ".job.weekly.timer" in path.name:
+                        self.assertIn(b"OnCalendar=Sun *-*-* 01:15:00", raw)
+                if backend == "systemd" and shutil.which("systemd-analyze"):
+                    sp.run(["systemd-analyze", "verify", *files], check=True, capture_output=True)
+                self.assertFalse((self.cfg / "native-services").exists())
+
+    def test_bad_inputs(self):
+        for value in ["every 0m", "*/0 * * * *", "0 2 1 * 2", "61 5 * * *", "1 2 3 4 6-1", "not a time"]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                plan.intervals(self.root, value)
+        for text in (TASKS.replace("weekly", "sample"), TASKS.replace("weekly", "../x")):
+            (self.cfg / "cron.yaml").write_text(text)
+            with self.assertRaises(ValueError):
+                plan.Plan("systemd")
+        (self.cfg / "cron.yaml").unlink()
+        self.channel("unknown")
+        with self.assertRaises(ValueError):
+            plan.Plan("systemd")
+
+    def test_minimal(self):
+        for f in ("cron.yaml", "workshop.yaml", "copyparty-inbox.json"):
+            (self.cfg / f).unlink()
+        (self.root / "kb/mcp/kb/daemon.sh").unlink()
+        self.assertEqual(set(plan.Plan("launchd").jobs), {"channel", "probe"})
+
+    def test_health_counter(self):
+        last = {}
+        for t in (1, 60, 120, 3601, 3661, 3721):
+            last, act = strike(last, 44, "unresponsive", t, 3600)
+            self.assertEqual(act, t == 3721)
+        for state in ["ready", "stopped", "foreign", "degraded", "stale", "attachments-degraded"]:
+            self.assertFalse(strike(last, 44, state, 3800, 0)[1])
+        self.assertFalse(strike(last, 45, "unresponsive", 3800, 0)[1])
+
+    def test_deploy_rollback_and_selective_update(self):
+        for system in ["systemd", "launchd"]:
+            self.channel("telegram")
+            p = plan.Plan(system)
+            m = FakeOS(p)
+            d = Deployment(p, m)
+            base = describe(p)
+            d.execute({}, base)
+            self.assertEqual(m.running, set(base))
+            self.assertEqual(d.current(), base)
+            self.assertNotIn("private-canary", d.receipt.read_text())
+            m.events.clear()
+            d.execute(d.current(), base)
+            self.assertFalse(m.events)
+            self.channel("lark")
+            p = plan.Plan(system)
+            d = Deployment(p, m)
+            update = describe(p)
+            self.assertEqual(changes(base, update), ["channel"])
+            m.fail = ("start", "channel")
+            with self.assertRaisesRegex(ValueError, "restored"):
+                d.execute(base, update)
+            self.assertEqual(m.running, set(base))
+            self.assertEqual(d.current(), base)
+            self.assertFalse(d.journal.exists())
+            m.events.clear()
+            d.execute(base, update)
+            self.assertEqual(m.events, [("stop", "channel"), ("start", "channel")])
+            self.assertEqual(d.current(), update)
+            d.execute(update, {})
+            self.assertFalse(m.running or p.marker.exists() or list(m.directory.iterdir()))
+            self.assertTrue((self.cfg / "cron.yaml").exists())
+
+    def test_failure_during_first_install(self):
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        for key in p.jobs:
+            m.fail = ("start", key)
+            with self.assertRaisesRegex(ValueError, "restored"):
+                d.execute({}, describe(p))
+            self.assertFalse(m.running or list(m.directory.iterdir()) or p.marker.exists())
+        d.journal.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "unfinished"):
+            d.current()
+
+    def test_denied_first_write_does_not_request_privileged_rollback(self):
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        with patch.object(m, "install", side_effect=PermissionError), patch.object(m, "reload") as reload:
+            with self.assertRaisesRegex(ValueError, "no changes"):
+                d.execute({}, describe(p))
+            reload.assert_not_called()
+        self.assertFalse(m.events or d.journal.exists() or p.marker.exists())
+
+    def test_foreign_file_refusal(self):
+        p = plan.Plan("launchd")
+        m = FakeOS(p)
+        f = m.directory / next(iter(p.files("channel")))
+        f.write_text("foreign")
+        with self.assertRaisesRegex(ValueError, "foreign"):
+            Deployment(p, m).execute({}, describe(p))
+        self.assertEqual(f.read_text(), "foreign")
+        self.assertFalse(m.events)
+
+    def test_cli_preview_and_denial(self):
+        ka = self.root / "shared/bin/ka"
+
+        def call(*args):
+            return sp.run(
+                [ka, "services", *args], stdin=sp.DEVNULL, capture_output=True, text=True, timeout=12
+            )
+
+        preview = call("install")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn('"mode": "preview"', preview.stdout)
+        self.assertNotIn("private-canary", preview.stdout + preview.stderr)
+        self.assertNotEqual(call("install", "--execute").returncode, 0)
+        self.assertFalse((self.cfg / "native-services").exists())
+        out = self.root / "preview"
+        self.assertEqual(call("export", out).returncode, 0)
+        self.assertTrue(list(out.iterdir()))
+        (self.cfg / "native-services").write_text("invalid:v2")
+        self.assertNotEqual(call("start", "kb").returncode, 0)
+        self.assertNotEqual(call("start", "channel").returncode, 0)
+        self.assertNotEqual(call("run", "probe").returncode, 0)
+
+    def test_schedule_update_no_storage_churn(self):
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        d.execute({}, describe(p))
+        m.events.clear()
+        (self.cfg / "cron.yaml").write_text(TASKS.replace("07:03", "07:09").replace("weekly", "monthly"))
+        p = plan.Plan("systemd")
+        d = Deployment(p, m)
+        d.execute(d.current(), describe(p))
+        self.assertEqual(
+            m.events,
+            [
+                ("stop", "job.weekly"),
+                ("stop", "job.sample"),
+                ("start", "job.sample"),
+                ("start", "job.monthly"),
+            ],
+        )
+        self.assertFalse(any("weekly" in x.name for x in m.directory.iterdir()))
+
+    def test_foreground_entry_protected(self):
+        from service_runtime import foreground
+
+        p = plan.Plan("launchd")
+        m = FakeOS(p)
+        for key in p.jobs:
+            with self.assertRaisesRegex(ValueError, "registered job"):
+                foreground(p, m, key)
+
+    def test_noop_must_still_detect_drift(self):
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        snapshot = describe(p)
+        d.execute({}, snapshot)
+        m.events.clear()
+        m.file("channel", next(iter(p.files("channel")))).write_text("foreign")
+        with self.assertRaisesRegex(ValueError, "foreign"):
+            d.execute(d.current(), snapshot)
+        self.assertFalse(m.events)
+
+    def test_native_control_contract(self):
+        for backend in ("systemd", "launchd"):
+            p = plan.Plan(backend)
+            m = Manager(p)
+            with patch.object(m, "command") as ctl:
+                for role in ["channel", "job.sample"]:
+                    ctl.return_value = "215" if m.linux else "system/job = {\n\tpid = 215\n}"
+                    self.assertEqual(m.pid(role), 215)
+                    self.assertIn(
+                        p.label(role) + ".service" if m.linux else "system/" + p.label(role),
+                        ctl.call_args.args,
+                    )
+                with patch.object(m, "active", side_effect=[False, True]):
+                    m.control("start", "job.sample")
+                    if m.linux:
+                        ctl.assert_called_with(
+                            m.ctl, "--no-ask-password", "start", p.unit("job.sample"), change=True
+                        )
+                    else:
+                        ctl.assert_called_with(
+                            m.ctl,
+                            "bootstrap",
+                            "system",
+                            m.directory / (p.label("job.sample") + ".plist"),
+                            change=True,
+                        )
+                with (
+                    patch.object(m, "active", side_effect=[False] if m.linux else [True, False]),
+                    patch.object(m, "pid", return_value=None),
+                ):
+                    m.control("stop", "channel")
+                    self.assertIn("stop" if m.linux else "bootout", ctl.call_args.args)
+                ctl.reset_mock()
+                with self.assertRaises(ValueError):
+                    m.file("job.../escape", "forbidden")
+                ctl.assert_not_called()
+
+    def test_active_job_blocks_update(self):
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        old = describe(p)
+        d.execute({}, old)
+        m.events.clear()
+        with patch.object(m, "pid", side_effect=lambda role: 231 if role == "job.sample" else None):
+            with self.assertRaisesRegex(ValueError, "scheduled job"):
+                d.execute(old, {})
+        self.assertFalse(d.journal.exists() or m.events)
+
+    def test_slow_mount_defers_panes_not_text_forever(self):
+        from service_runtime import run_registered
+
+        p = plan.Plan("systemd")
+        m = FakeOS(p)
+        with (
+            patch("os.chdir"),
+            patch("os.execv") as launch,
+            patch("service_runtime.time.time") as clock,
+            patch(
+                "service_runtime.status",
+                side_effect=lambda p, r, pid: "ready" if r == "workshop" else "attachments-degraded",
+            ),
+        ):
+            for now in (0, 60, 119):
+                clock.return_value = now
+                run_registered(p, m, "recover")
+            launch.assert_not_called()
+            clock.return_value = 121
+            run_registered(p, m, "recover")
+            launch.assert_called_once()
+
+    def test_schedules_wait_during_transaction(self):
+        from service_runtime import foreground
+
+        p = plan.Plan("launchd")
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        d.directory.mkdir(parents=True)
+        d.journal.write_text("{}")
+        with (
+            patch("os.getppid", return_value=1),
+            patch.object(m, "pid", return_value=os.getpid()),
+            patch("os.execv") as launch,
+            patch("service_runtime.probe") as probe,
+            patch("os.chdir"),
+        ):
+            for key in ("probe", "recover", "job.sample"):
+                foreground(p, m, key)
+            launch.assert_not_called()
+            probe.assert_not_called()
+
+    def test_malformed_trigger_refused(self):
+        for bad in [
+            TASKS.replace("  - name: weekly", "   - name: weekly"),
+            TASKS.replace("jobs:", "items:"),
+            TASKS.replace("weekly", ""),
+        ]:
+            (self.cfg / "cron.yaml").write_text(bad)
+            with self.assertRaises(ValueError):
+                plan.Plan("systemd")
+
+    def test_stale_scheduler_does_not_dispatch(self):
+        from service_runtime import foreground
+
+        p = plan.Plan("launchd")
+        key = "job.sample"
+        m = FakeOS(p)
+        d = Deployment(p, m)
+        d.directory.mkdir(parents=True)
+        env = plistlib.loads(next(iter(p.files(key).values())).encode())["EnvironmentVariables"]
+        (self.cfg / "cron.yaml").write_text(TASKS.replace("07:03", "08:30"))
+        newer = plan.Plan("launchd")
+        with (
+            patch.dict(os.environ, env),
+            patch("os.getppid", return_value=1),
+            patch.object(m, "pid", return_value=os.getpid()),
+            patch("service_runtime.run_registered") as dispatch,
+        ):
+            with self.assertRaisesRegex(ValueError, "stale timer"):
+                foreground(newer, m, key)
+            dispatch.assert_not_called()
+            foreground(p, m, key)
+            dispatch.assert_called_once()
+        (self.cfg / "cron.yaml").write_text(TASKS.replace("weekly", "SAMPLE"))
+        with self.assertRaises(ValueError):
+            plan.Plan("launchd")
+
+
+if __name__ == "__main__":
+    unittest.main()

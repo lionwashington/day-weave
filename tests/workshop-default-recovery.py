@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +124,36 @@ printf '%s' "$rt" > "$KA_HOME/registry/$channel"
         self.call("check-defaults")
         self.assertEqual((self.root/"launches").read_text().splitlines(), ["editor","analyst","spare","renamed"])
         self.assertTrue((self.root/"registry/analyst").is_file())  # extra live mate left alone
+
+    def test_managed_foreground_socket_and_intentional_pauses(self):
+        # Real managed socket layout, deliberately no interactive login.
+        backend = "launchd" if sys.platform == "darwin" else "systemd"
+        (self.root/"config/native-services").write_text(backend+":v2")
+        state = self.root/"state/service-deployment"
+        state.mkdir()
+        socket = self.root/"state/service-tmux"/f"tmux-{os.getuid()}"/"default"
+        socket.parent.mkdir(mode=0o700, parents=True)
+        self.env.update(TMUX_BIN=shutil.which("tmux"),
+                        LANG="en_US.UTF-8" if sys.platform=="darwin" else "C.UTF-8")
+        self.call("restore-defaults",ok=False)
+        self.assertFalse(socket.exists())
+        server = subprocess.Popen([self.env["TMUX_BIN"],"-D","-f","/dev/null","-S",str(socket)],env=self.env)
+        self.addCleanup(server.wait,timeout=8)
+        self.addCleanup(server.terminate)
+        for _ in range(100):
+            if socket.is_socket():break
+            time.sleep(.03)
+        self.assertTrue(socket.is_socket())
+        paused = state/"pause-mate-editor"
+        paused.touch()
+        self.assertIn("paused",self.call("restore-defaults"))
+        self.assertEqual((self.root/"launches").read_text().splitlines(),["analyst"])
+        self.call("check-defaults")
+        paused.unlink()
+        self.call("restore-defaults")
+        self.call("restore-defaults")
+        self.assertEqual((self.root/"launches").read_text().splitlines(),["analyst","editor"])
+        self.assertIsNone(server.poll())
 
     def test_ambiguous_or_unhealthy(self):
         self.call("restore-defaults")

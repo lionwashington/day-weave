@@ -204,7 +204,13 @@ fi
 # Backend-aware to match detect_backend (Darwin→launchd, else→crontab); the old
 # launchd-only check always reported 0 on Linux/WSL even with jobs in crontab.
 cron_yaml="$KA_CONFIG_DIR/cron.yaml"
-if [ -f "$cron_yaml" ]; then
+if ka_managed_v2; then
+    if python3 -I "$KA_SHARED_DIR/native-services.py" doctor; then
+        note_ok "managed services and schedules verified"
+    else
+        note_warn "managed services unhealthy or apply required"
+    fi
+elif [ -f "$cron_yaml" ]; then
     if [ "$(uname)" = "Darwin" ]; then
         installed="$(ls "$HOME"/Library/LaunchAgents/com.knowledge-assistant.ka.cron.*.plist 2>/dev/null | wc -l | tr -d ' ')"
     else

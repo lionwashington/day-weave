@@ -196,6 +196,13 @@ should be `chmod 600` and is gitignored. CC processes never see the token.
 
 ### Optional native services and attachment inbox (before starting Workshop)
 
+For a unified host see [managed deployment v2](components/service-design.md).
+Stage the code and private configuration, provision the inbox if selected,
+then preview with `ka services plan`. Do **not** follow the standalone
+start/cron steps below or use `--switch` to stage a new managed host.
+The profile is opt-in; activation requires a separate, reviewed host action.
+An upgrade of a legacy installation never retires existing owners automatically.
+
 Use [native services](components/native-services.md) for unattended boot on
 Linux (systemd system units) or macOS (system-domain LaunchDaemons, **not**
 LaunchAgents). This is opt-in. The installer ships the renderer, never

@@ -7,6 +7,31 @@ import {execFileSync, spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 
+test('a slow, bounded inbox probe can finish after the HTTP deadline without cross-target cache hits', async t => {
+  const root=mkdtempSync(join(tmpdir(),'slow-probe-'))
+  const previous={...process.env}
+  t.after(()=>{process.env=previous;rmSync(root,{recursive:true,force:true})})
+  mkdirSync(join(root,'config'))
+  mkdirSync(join(root,'shared','ops'),{recursive:true})
+  writeFileSync(join(root,'config','copyparty-inbox.json'),'{}')
+  writeFileSync(join(root,'shared','ops','copyparty-inbox.py'),`
+import json,sys,time
+names=json.load(sys.stdin)
+time.sleep(1.2)
+print(json.dumps(dict(ready=True,server=True,mount=True,reserve_ok=True,unavailable=[])))
+`)
+  Object.assign(process.env,{KA_HOME:root,KA_CONFIG_DIR:join(root,'config'),KA_NATIVE_PYTHON:'python3'})
+  const {inboxHealth}=await import(new URL('../../channels/core/src/copyparty.ts?slow',import.meta.url).href)
+  const slow=inboxHealth(['a'])
+  assert.equal(inboxHealth(['a']),slow)
+  assert.equal((await slow).ready,false)
+  assert.equal((await inboxHealth(['b'])).ready,false)
+  await new Promise(done=>setTimeout(done,1050))
+  assert.equal((await inboxHealth(['a'])).ready,true)
+  assert.equal((await inboxHealth(['b'])).ready,false)
+  await new Promise(done=>setTimeout(done,900))
+})
+
 test('missing storage is a separate fault, text and polling remain available', async t => {
   const sandbox = mkdtempSync(join(tmpdir(), 'inbox-health-'))
   const previous = {...process.env}

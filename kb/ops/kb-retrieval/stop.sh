@@ -7,6 +7,11 @@ CODE_ROOT="${KA_COMPONENT_CODE_ROOT:-$ROOT}"
 export KA_COMPONENT_ROOT="$ROOT" KA_COMPONENT_CODE_ROOT="$CODE_ROOT"
 export KA_DAEMON_DATA_DIR="${KA_DAEMON_DATA_DIR:-$ROOT}"
 : "${KA_HOME:=$(cd "$ROOT/../../.." && pwd)}"
+marker="${KA_CONFIG_DIR:-$KA_HOME/config}/native-services"
+if [ -L "$marker" ] || { [ -e "$marker" ] && ! grep -Eq '^(systemd|launchd)$' "$marker"; }; then
+  export KA_HOME
+  exec python3 -I "$KA_HOME/shared/ops/native-services.py" stop kb
+fi
 CONFIG_YAML="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
 PORT="$(awk '
   { match($0,/^ */); i=RLENGTH }

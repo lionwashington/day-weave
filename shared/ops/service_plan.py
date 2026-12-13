@@ -1,0 +1,212 @@
+"""Compile one host-local service catalog; never export a job body or inherited env."""
+
+import hashlib
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import subprocess as sp
+import sys
+from pathlib import Path
+
+ROLES = ("serve", "mount", "kb", "channel", "workshop")
+KEEPALIVES = {"kb-retrieval-keepalive", "channel-daemon-keepalive"}
+JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+WEEK = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+
+def read_command(*args, env=None):
+    result = sp.run(args, capture_output=True, text=True, timeout=10, env=env)
+    if result.returncode:
+        raise ValueError("configuration or schedule rejected")
+    return result.stdout.strip()
+
+
+def intervals(root, schedule):
+    parts = schedule.split()
+    if len(parts) == 5 and parts[2] != "*" and parts[4] != "*":
+        raise ValueError("split simultaneous day-of-month and weekday restrictions")
+    lines = read_command("/bin/bash", root / "cron/ops/internals/schedule-parser.sh", schedule)
+    if not lines:
+        raise ValueError("empty schedule")
+    return [
+        {k: int(v) for k, v in (f.split("=") for f in line.split(";"))} for line in lines.splitlines()
+    ]
+
+
+def tasks(root, path):
+    if not path.is_file():
+        return {}
+    rows = read_command("/bin/bash", root / "cron/ops/internals/parse-yaml.sh", path, "--schedule-only")
+    result = {}
+    seen = set()
+    for line in rows.splitlines():
+        key, enabled, when = line.split("\t")
+        if not JOB.fullmatch(key) or key.lower() in seen:
+            raise ValueError("invalid or repeated task")
+        seen.add(key.lower())
+        if enabled == "yes" and key not in KEEPALIVES:
+            result["job." + key] = intervals(root, when)
+    return result
+
+
+def calendar(item):
+    def num(k):
+        return format(item[k], "02d") if k in item else "*"
+
+    prefix = WEEK[item["Weekday"]] + " " if "Weekday" in item else ""
+    return prefix + f"*-{num('Month')}-{num('Day')} {num('Hour')}:{num('Minute')}:00"
+
+
+def quote(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+def digest(path):
+    with path.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest()
+
+
+class Plan:
+    def __init__(self, backend, *, schedules=True):
+        if backend not in ("launchd", "systemd") or not os.getuid():
+            raise ValueError("use the unprivileged service account on Linux or macOS")
+        self.backend = backend
+        self.root = root = Path(os.environ.get("KA_HOME", Path.home() / ".knowledge-assistant"))
+        self.config = cfg = Path(os.environ.get("KA_CONFIG_DIR", root / "config"))
+        self.state = Path(os.environ.get("KA_STATE_DIR", root / "state"))
+        self.marker = cfg / "native-services"
+        self.socket = self.state / "service-tmux" / f"tmux-{os.getuid()}" / "default"
+        self.ops = root / "shared/ops"
+        self.user = pwd.getpwuid(os.getuid()).pw_name
+        if not re.fullmatch("[A-Za-z_][A-Za-z0-9_.-]*", self.user):
+            raise ValueError("invalid service user")
+        for p in (root, cfg, self.state):
+            if not p.is_absolute() or p.resolve() != p or not str(p).isprintable():
+                raise ValueError("use printable canonical absolute directories")
+        self.prefix = "org.day-weave.u%d.%s." % (
+            os.getuid(),
+            hashlib.sha256(os.fsencode(root)).hexdigest()[:12],
+        )
+        bins = [str(Path(sys.executable).parent)]
+        for name in ("node", "tmux", "codex", "claude", "rclone", "lark-cli"):
+            path = shutil.which(name)
+            if path and Path(path).is_absolute():
+                bins.append(str(Path(path).parent))
+        bins.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+        self.env = dict(
+            HOME=pwd.getpwuid(os.getuid()).pw_dir,
+            PATH=":".join(dict.fromkeys(bins)),
+            KA_HOME=str(root),
+            KA_CONFIG_DIR=str(cfg),
+            KA_STATE_DIR=str(self.state),
+        )
+        if not all(v.isprintable() and v.startswith("/") for v in self.env.values()):
+            raise ValueError("invalid environment path")
+        self.env["LANG"] = "C.UTF-8" if backend == "systemd" else "en_US.UTF-8"
+        if os.environ.get("KA_CONFIG", str(cfg / "config.yaml")) != str(
+            cfg / "config.yaml"
+        ) or os.environ.get("KA_CRON_CONFIG", str(cfg / "cron.yaml")) != str(cfg / "cron.yaml"):
+            raise ValueError("use standard configuration filenames for managed deployment")
+        self.kind = self.setting("ka_channel_kind")
+        self.jobs = {}
+        if (cfg / "copyparty-inbox.json").is_file():
+            self.jobs.update(serve=None, mount=None)
+        if (root / "kb/mcp/kb/daemon.sh").is_file():
+            self.jobs["kb"] = None
+        self.jobs["channel"] = None
+        if (cfg / "workshop.yaml").is_file():
+            self.jobs["workshop"] = None
+            self.env["TMUX_TMPDIR"] = str(self.state / "service-tmux")
+            if len(os.fsencode(self.socket)) >= 104:
+                raise ValueError("managed tmux socket path too long")
+        self.jobs["probe"] = 60
+        if "workshop" in self.jobs:
+            self.jobs["recover"] = 60
+        if schedules:
+            self.jobs.update(tasks(root, cfg / "cron.yaml"))
+
+    def setting(self, function):
+        return read_command(
+            "/bin/bash", "-c", 'source "$KA_HOME/shared/ops/common.sh" && ' + function, env=self.env
+        )
+
+    def port(self, role):
+        return int(self.setting("ka_channel_port" if role == "channel" else "ka_kb_retrieval_port"))
+
+    def label(self, role):
+        return self.prefix + role
+
+    def unit(self, role):
+        return self.label(role) + (".service" if role in ROLES else ".timer")
+
+    def files(self, role):
+        name, schedule = self.label(role), self.jobs[role]
+        args = [sys.executable, "-I", str(self.ops / "native-services.py"), "run", role]
+        env = dict(self.env)
+        if role.startswith("job."):
+            env["KA_SCHEDULE_SIGNATURE"] = self.schedule_signature(role)
+        if self.backend == "launchd":
+            job = dict(
+                Label=name,
+                UserName=self.user,
+                ProgramArguments=args,
+                WorkingDirectory=str(self.root),
+                EnvironmentVariables=env,
+                Umask=0o077,
+                ThrottleInterval=10,
+                ExitTimeOut=30,
+            )
+            if not schedule:
+                job.update(RunAtLoad=True, KeepAlive=True)
+            elif isinstance(schedule, int):
+                job.update(StartInterval=schedule, RunAtLoad=True)
+            else:
+                job.update(StartCalendarInterval=schedule)
+            return {name + ".plist": plistlib.dumps(job).decode()}
+
+        deps = {"mount": ["serve"], "channel": ["mount"], "workshop": ["channel", "kb"]}
+        lines = ["[Unit]", "Description=Day Weave " + role, "After=network.target"]
+        for dep in deps.get(role, []):
+            if dep in self.jobs:
+                lines += ["Wants=" + self.unit(dep), "After=" + self.unit(dep)]
+        lines += [
+            "[Service]",
+            "User=" + self.user,
+            "UMask=0077",
+            "WorkingDirectory=" + str(self.root).replace("%", "%%"),
+            "StandardOutput=null",
+            "StandardError=null",
+        ]
+        lines += ["Environment=" + quote(k + "=" + v) for k, v in env.items()]
+        lines += ["ExecStart=:" + " ".join(map(quote, args))]
+        if not schedule:
+            lines += [
+                "Type=exec",
+                "Restart=always",
+                "RestartSec=10",
+                "TimeoutStopSec=30",
+                "[Install]",
+                "WantedBy=multi-user.target",
+            ]
+            return {name + ".service": "\n".join(lines) + "\n"}
+        lines += ["Type=oneshot", "TimeoutStartSec=infinity"]
+        timer = ["[Unit]", "Description=Day Weave schedule " + role, "[Timer]", "AccuracySec=1s"]
+        if isinstance(schedule, int):
+            timer += ["OnActiveSec=5s", "OnUnitInactiveSec=" + str(schedule) + "s"]
+        else:
+            timer += ["OnCalendar=" + calendar(i) for i in schedule]
+        timer += ["[Install]", "WantedBy=timers.target"]
+        return {name + ".service": "\n".join(lines) + "\n", name + ".timer": "\n".join(timer) + "\n"}
+
+    def schedule_signature(self, role):
+        # Keep stale timers from dispatching changed jobs before apply.
+        return hashlib.sha256(plistlib.dumps(self.jobs[role])).hexdigest()
+
+    def export(self, target):
+        target.mkdir(mode=0o700)
+        for role in self.jobs:
+            for name, content in self.files(role).items():
+                with (target / name).open("x") as f:
+                    f.write(content)

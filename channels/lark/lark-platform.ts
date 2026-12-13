@@ -146,6 +146,8 @@ let running = true
 let inboundDispatch: InboundDispatch
 // Per-group scheduler bookkeeping.
 const groupLastPolledMs: Record<string, number> = {}
+const groupSuccess = new Map<string, number>()
+const groupFailures = new Map<string, number>()
 const groupInFlight: Record<string, boolean> = {}
 // Attachment routing reuses the SAME sticky store as text (state.last_target_by_chat):
 // lark images carry no channel of their own, so each attachment goes wherever this
@@ -183,8 +185,9 @@ async function fetchChatMessages(chatId: string): Promise<any[]> {
     '--page-size', String(cfg.page_size),
     '--format', 'json',
   ])
-  if (!r.ok) return []
-  return r.data?.data?.messages ?? []
+  const messages = r.data?.data?.messages
+  if (!r.ok || !Array.isArray(messages)) throw new Error('invalid Lark poll response')
+  return messages
 }
 
 // ─────────────────────────── pure helpers (exported for unit tests) ─────────────
@@ -428,7 +431,6 @@ function downloadLarkAttachment(messageId: string, resType: string, key: string,
 // BEFORE delivery (crash/churn never re-dispatches), and DON'T advance it when
 // there are no MCP sessions (offline replay on reconnect).
 async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
-  lastPollAt = new Date().toISOString()
   // Watermark is OUR ISO string (set below via toISOString). First poll for a chat:
   // anchor at the START of the current minute and PERSIST it immediately.
   // 🔴 Lark create_time is MINUTE-precision ("2026-06-02 21:54" → 21:54:00). The old
@@ -447,11 +449,15 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
   const lastSeenMs = new Date(lastSeenIso).getTime()
   const recent = state.recent_msg_ids ?? (state.recent_msg_ids = {})
   const recentIds = recent[chatId] ?? []
+  // A failed fetch must not discard an existing attachment batch.
+  const msgs = await fetchChatMessages(chatId)
+  groupSuccess.set(chatId, Date.now())
+  groupFailures.delete(chatId)
+  lastPollAt = new Date().toISOString()
   const carried = state.pending_image_batches?.[chatId] ?? []
   const carriedIds = new Set(carried.map(item => item.mid))
   if (state.pending_image_batches) delete state.pending_image_batches[chatId]
 
-  const msgs = await fetchChatMessages(chatId)
   const queue: LarkQueueItem[] = []
   for (const m of msgs) {
     const sender = m?.sender ?? {}
@@ -600,7 +606,11 @@ function startPollScheduler(): void {
       groupLastPolledMs[chatId] = now
       groupInFlight[chatId] = true
       pollGroup(chatId, group)
-        .catch(e => { pollErrors++; log(`poll error (${group.name}): ${e?.message ?? e}`) })
+        .catch(() => {
+          groupFailures.set(chatId, (groupFailures.get(chatId) ?? 0) + 1)
+          pollErrors++
+          log('group poll failed')
+        })
         .finally(() => { groupInFlight[chatId] = false })
     }
   }
@@ -634,7 +644,18 @@ export const larkPlatform: Platform = {
       'For owner (Lark) messages a reply is normally expected; for cc messages, answer only if you have something to say.'
   },
   statusFields() {
+    const groups = Object.entries(cfg.groups)
+    const stale = groups.some(([id, group]) => {
+      const last = groupSuccess.get(id)
+      const interval = Math.max(1, group.poll_interval_seconds ?? 0, cfg.poll_interval_seconds)
+      return last !== undefined && Date.now() - last > Math.max(120_000, interval * 4000)
+    })
+    const degraded = !groups.length || [...groupFailures.values()].some(n => n >= 3)
+    const health = degraded ? 'degraded' : stale ? 'stale'
+      : groups.every(([id]) => groupSuccess.has(id)) ? 'healthy' : 'starting'
     return {
+      ok: health === 'healthy' || health === 'starting',
+      inbound_health: health,
       poll_errors_total: pollErrors,
       last_poll_at: lastPollAt,
       watermarks: state.last_seen_msg_time,

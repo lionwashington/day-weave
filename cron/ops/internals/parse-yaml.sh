@@ -14,7 +14,7 @@ set -euo pipefail
 
 CONFIG="${1:?cron.yaml path required}"
 
-python3 - "$CONFIG" <<'PY'
+python3 - "$CONFIG" "${2:-}" <<'PY'
 import sys, re, os
 
 path = sys.argv[1]
@@ -92,6 +92,27 @@ for raw in lines:
             cur[m.group(1)] = unquote(m.group(2)); continue
 
 flush()
+
+if sys.argv[2] == '--schedule-only':
+    # Never silently retire scheduled work on an unsupported YAML layout.
+    content = [strip_comment(line) for line in lines if strip_comment(line).strip()]
+    headers = [s for s in content if re.fullmatch(r'jobs:\s*(?:\[\])?', s)]
+    if (version != 1 or len(headers) != 1
+            or len(jobs) != sum(bool(re.match(r'^\s*-', s)) for s in content)
+            or (not jobs and not re.fullmatch(r'jobs:\s*\[\]', headers[0]))):
+        sys.exit(2)
+    for j in jobs:
+        name = j['name']
+        schedule = j.get('schedule', '')
+        enabled = j.get('enabled', defaults.get('enabled', 'true')).lower()
+        if (not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', name)
+                or not schedule.isprintable() or enabled not in ('true','false','yes','no','1','0')
+                or not j.get('command') or not schedule):
+            sys.exit(2)
+        if j.get('kind') == 'ka-cli' and j['command'].split() in (['kb','start'],['channel','start']):
+            enabled = 'false'
+        print(name, 'yes' if truthy(enabled) else 'no', schedule, sep='\t')
+    sys.exit(0)
 
 print(f"version\t{version}")
 for k, v in defaults.items():

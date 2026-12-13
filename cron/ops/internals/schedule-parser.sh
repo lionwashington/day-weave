@@ -52,7 +52,7 @@ def emit(h=None, mi=None, w=None, d=None, mon=None):
 m = re.fullmatch(r'every\s+(\d+)\s*m(?:in)?', s)
 if m:
     n = int(m.group(1))
-    if 60 % n != 0 or n < 1 or n > 30:
+    if n < 1 or n > 30 or 60 % n != 0:
         print(f"ERROR: every Nm requires N dividing 60 (1,5,10,15,20,30), got {n}", file=sys.stderr); sys.exit(2)
     for mi in range(0, 60, n):
         emit(mi=mi)
@@ -61,7 +61,7 @@ if m:
 m = re.fullmatch(r'every\s+(\d+)\s*h(?:our)?s?', s)
 if m:
     n = int(m.group(1))
-    if 24 % n != 0 or n < 1 or n > 24:
+    if n < 1 or n > 24 or 24 % n != 0:
         print(f"ERROR: every Nh requires N dividing 24, got {n}", file=sys.stderr); sys.exit(2)
     for h in range(0, 24, n):
         emit(h=h, mi=0)
@@ -105,6 +105,8 @@ if len(parts) == 5:
                 start, end = int(a), int(b)
             else:
                 start = end = int(base)
+            if step <= 0 or not (lo <= start <= end <= hi):
+                raise ValueError('range or step out of bounds')
             v = start
             while v <= end:
                 if lo <= v <= hi:

@@ -1,4 +1,4 @@
-"""Render and control native system jobs. Never install, elevate or detach."""
+"""V1 compatibility and explicit V2 service management entrypoint."""
 import hashlib
 import json
 import os
@@ -192,6 +192,16 @@ def main(action="status", arg=None):
 
 if __name__ == "__main__":
     try:
+        action = sys.argv[1] if len(sys.argv)>1 else "status"
+        if (action in ("plan","export","install","uninstall","apply","doctor") or
+                (MARKER.is_file() and MARKER.read_text().strip().endswith(":v2"))):
+            sys.path.insert(0,str(Path(__file__).resolve().parent))
+            from service_deploy import cli
+            try:
+                sys.exit(cli(MANAGER,sys.argv[1:]))
+            except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+                print("Services:",str(exc) if type(exc) is ValueError else type(exc).__name__,file=sys.stderr)
+                sys.exit(1)
         sys.exit(main(*sys.argv[1:]))
     except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         print("Native services:", str(exc) if type(exc) is ValueError else type(exc).__name__, file=sys.stderr)

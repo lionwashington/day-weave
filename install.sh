@@ -1157,10 +1157,16 @@ main() {
   persist_targeted_channel_kind
   register_mcp
   switch_ka_link
-  switch_cron
+  if grep -Eq '^(systemd|launchd):v2$' "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" 2>/dev/null; then
+    log "managed deployment: scheduler and service changes require ka services apply"
+  else
+    switch_cron
+  fi
   switch_hooks
-  switch_daemon
-  switch_lark_daemon
+  if ! grep -Eq '^(systemd|launchd):v2$' "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" 2>/dev/null; then
+    switch_daemon
+    switch_lark_daemon
+  fi
   switch_skills
   if [ "$INSTALL_FAILURES" -gt 0 ]; then
     log "installation failed during activation; inspect component errors before retrying"

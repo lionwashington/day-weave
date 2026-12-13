@@ -266,7 +266,9 @@ fi
 echo ""
 printf '%s── cron ──%s\n' "$C_DIM" "$C_RST"
 _cron_list="$KA_CRON_CMD_DIR/list.sh"
-if [ -x "$_cron_list" ]; then
+if ka_managed_v2; then
+    python3 -I "$KA_SHARED_DIR/native-services.py" status || degraded=1
+elif [ -x "$_cron_list" ]; then
     "$_cron_list" 2>/dev/null | sed 's/^/    /'
 else
     printf '  %s(cron list unavailable)%s\n' "$C_DIM" "$C_RST"

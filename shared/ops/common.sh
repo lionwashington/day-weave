@@ -32,6 +32,14 @@ KA_STATE_DIR="${KA_STATE_DIR:-$KA_HOME/state}"     # distill state / cron-locks 
 export KA_SHARED_DIR KA_WORKSHOP_DIR KA_CHANNELS_DIR KA_CRON_OPS_DIR KA_KB_DIR
 export KA_RUNTIMES_DIR KA_PANES_DIR KA_CRON_CMD_DIR KA_CRON_INTERNALS_DIR KA_CONFIG_DIR KA_STATE_DIR
 
+ka_managed_v2() {
+    local marker="$KA_CONFIG_DIR/native-services"
+    [ -L "$marker" ] || { [ -e "$marker" ] && ! grep -Eq '^(systemd|launchd)$' "$marker"; }
+}
+if ka_managed_v2; then
+    export TMUX_TMPDIR="$KA_STATE_DIR/service-tmux"
+fi
+
 # Colors (disabled when stdout is not a TTY or NO_COLOR is set).
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
     C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'

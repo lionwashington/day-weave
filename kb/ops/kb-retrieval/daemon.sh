@@ -46,6 +46,12 @@ ENTRY="${KA_KB_DAEMON_ENTRY:-$CODE_ROOT/dist/daemon.mjs}"
 CONFIG_YAML="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
 
 FLOCK_BIN="$(command -v flock || true)"
+if [ "${KA_NATIVE_KB:-}" = 1 ]; then
+  if [ "$(uname -s)" = Linux ] && [ -n "$FLOCK_BIN" ]; then
+    exec "$FLOCK_BIN" -F -n "$LOCK" node "$ENTRY" "$CONFIG_YAML"
+  fi
+  exec node "$ENTRY" "$CONFIG_YAML"
+fi
 if [ -n "$FLOCK_BIN" ]; then
   exec "$FLOCK_BIN" -n -E 0 "$LOCK" node "$ENTRY" "$CONFIG_YAML"
 else

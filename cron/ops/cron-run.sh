@@ -33,6 +33,10 @@ done
 export KA_HOME
 # shellcheck source=../cli/common.sh
 source "$KA_HOME/shared/ops/common.sh"
+if ka_managed_v2 && [ "$FOREGROUND" != 1 ] && [ "${KA_MANAGED_TASK:-}" != 1 ]; then
+    echo "Managed scheduler owns this trigger; stale legacy invocation refused" >&2
+    exit 78
+fi
 REPO_ROOT="$KA_HOME"   # back-compat alias used below
 
 CRON_YAML="${KA_CRON_CONFIG:-$KA_CONFIG_DIR/cron.yaml}"

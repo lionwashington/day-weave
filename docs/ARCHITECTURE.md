@@ -1,5 +1,11 @@
 # Knowledge Assistant Architecture Overview (v3.1 · ka-gen3 as-built)
 
+**Host lifecycle profiles:** [managed v2](components/service-design.md)
+uses one native owner for infrastructure, Workshop and scheduling. The older
+standalone or v1 boot/keepalive examples below are not additional v2 steps.
+The backend changes process ownership, not Channel routing, mate selection,
+provider accounts, data ownership or runtime/session identity.
+
 > **This document is KA's canonical architecture overview.** The four-layer model, the daemon + workshop
 > pillars, and the five design principles are unchanged since ka-gen2 (2026-05-31); the paths and the
 > deployed runtime layout below reflect the **ka-gen3 reorganization** (source organized by the four
