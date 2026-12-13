@@ -36,5 +36,5 @@ Templates: `config/config.example.yaml` + `config/secrets.example.yaml` (comment
 1. `pnpm install` (needed for the esbuild bundle step)
 2. `./install.sh --channel-kind=lark --only lark-daemon` → builds `daemon.mjs` + copies scripts into `~/.knowledge-assistant/channels/lark-daemon/`
 3. Fill `~/.knowledge-assistant/config/secrets.yaml` channels.lark (`self_open_id` + `groups`) and port/tuning in `config.yaml`
-4. `~/.knowledge-assistant/channels/lark-daemon/start.sh` (cron pulls it up every minute as a backstop); `status.sh | jq` to check health
+4. On standalone hosts use `ka channel start`. On managed hosts follow [service deployment](../../components/service-design.md). Check `ka channel status` and verify a round trip.
 </content>

@@ -1,5 +1,7 @@
 # Codex CLI 集成设计
 
+> 历史设计与分阶段验收记录。现行操作见 [CLI 手册](KA_CLI_USAGE.md)、[运行时接口](components/workshop-runtime-interface.md)和[会话切换](components/workshop-session-switch.md)。
+
 > 状态：已实现的架构与验收记录（2026-07-21）
 >
 > 范围：在保持 Claude Code 现有行为兼容的前提下，将 Codex 增加为 KA 的一等运行时。本文严格按 KA 的四个功能部分——Channel、Workshop、KB、Cron——分别描述，避免把通信、编排、知识能力和调度混成一个子系统。
@@ -213,7 +215,7 @@ Codex mate, connects the TUI to the same per-mate loopback WebSocket, and regist
 live endpoint plus the TUI's canonical thread ID with Channel's loopback control API.
 
 Existing-session startup selects the most recent thread whose recorded cwd exactly
-matches the mate cwd. `args: [resume, <thread-id>]` overrides that selection and must
+matches the mate cwd. a block `args:` list (`- resume`, then `- <thread-id>` on the next line) overrides that selection and must
 pass the same cwd check; `resume --last` and `resume latest` are normalized aliases.
 If no matching session exists, the selector does not manufacture a second App Server
 thread. Workshop starts the TUI without `resume` in the pane foreground. A

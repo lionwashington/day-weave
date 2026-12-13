@@ -54,7 +54,7 @@ runtime_load() {
     case "$rt" in
         cc|codex|antigravity) ;;
         gemini)
-            echo "runtime_load: '$rt' adapter not yet implemented (phase 3+); see docs/KA_CLI_RUNTIME_DESIGN.md" >&2
+            echo "runtime_load: '$rt' adapter not yet implemented (phase 3+); see docs/components/workshop-runtime-interface.md" >&2
             return 1
             ;;
         *) echo 'unknown runtime' >&2; return 1 ;;

@@ -26,7 +26,7 @@ commands.
 > `workshop/ops/runtimes/dispatch.sh` loads them. Codex uses a Workshop-owned App
 > Server sidecar, selects the most recent thread whose cwd exactly matches the
 > mate cwd, and connects both its TUI and Channel to that canonical thread;
-> `args: [resume, <thread-id>]` is the validated override. If no matching session
+> an `args:` block with `- resume` and `- <thread-id>` on separate lines is the validated override. If no matching session
 > exists, the TUI creates a fresh canonical thread and Workshop adopts it instead
 > of creating a separate Channel-only thread. [Antigravity](workshop-antigravity.md)
 > runs the official `agy acp` CLI. `gemini` is a reserved **runtime name**, not

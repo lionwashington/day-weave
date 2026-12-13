@@ -1,6 +1,6 @@
 # TODO / Backlog
 
-_No open items._
+_Historical fixes, not a live issue tracker._
 
 ## Recently resolved
 
@@ -12,6 +12,4 @@ _No open items._
 - **KB topic name resolution: display `title` ≠ callable filename stem** (deferred
   2026-06-03). Fixed: `KnowledgeStore.readTopic` (`kb/core/src/knowledge-store/store.ts`)
   resolves by filename stem first, then falls back to a frontmatter-`title`→stem lookup, so
-  the displayed name is also callable. (Note: the retrieval backend is now the LanceDB
-  hybrid engine — the original note's orama `.vectors/orama.json` is obsolete; the index now
-  lives at `.vectors/lancedb/`.)
+  the displayed name is also callable. See [retrieval modes](components/kb-retrieval.md) for FTS5 and optional LanceDB indexing.

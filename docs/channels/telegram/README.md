@@ -80,23 +80,16 @@ run it may configure `knowledge-assistant` independently in Codex.
 
 ## Start / Stop / Inspect the daemon
 
-```bash
-~/.knowledge-assistant/channels/telegram-daemon/start.sh     # idempotent launch (prints status and returns if already up)
-~/.knowledge-assistant/channels/telegram-daemon/status.sh    # health check: alive returns JSON + exit 0, dead exit 1
-~/.knowledge-assistant/channels/telegram-daemon/stop.sh      # graceful stop (POST /api/shutdown)
-curl -s 127.0.0.1:9877/api/status | python3 -m json.tool   # detailed status
-```
+`ka channel status` inspects the **active** adapter; verify its kind first.
+Use `ka channel start`, `ka channel stop` or `ka channel restart` only for
+an intended lifecycle change. Drain active turns first and use a host terminal.
+[Managed v2](../../components/service-design.md) owns recovery. Do not add a
+cron watchdog or run standalone scripts alongside it.
 
-**Self-heal (two layers)**:
-
-- **① Process level** (daemon crash) — recommended to wire a cron pull every minute (back up within ≤60s if it dies):
-
-```cron
-* * * * * ~/.knowledge-assistant/channels/telegram-daemon/start.sh >> ~/.knowledge-assistant/channels/telegram-daemon/supervisor.log 2>&1
-```
-
-- **② Connection level / half-open self-heal (M6, 2026-05-31)** — when network jitter causes the CC↔daemon SSE to go one-way half-open (process hasn't crashed, TCP hasn't dropped, but CC isn't receiving dispatches), the daemon's ping probe detects it and automatically `closeStandaloneSSEStream()` (closes the notification stream, keeps the session), triggering CC to reconnect with the same session-id and seamlessly resume, **no manual intervention, no restart** (see `ARCHITECTURE.md` A4/A5).
-  - A daemon **process restart** (code upgrade) drops the in-memory sessions, but the daemon **re-adopts** each idle CC's reconnecting consumer SSE — it never 404s a reconnect that carries `?name` — so idle channels resume automatically. This does **not** preserve an in-flight Codex runtime turn: the old daemon owns its stream/final state, so restarting from the pane currently answering a Channel message can truncate that answer. Wait until the turn completes and restart from a plain terminal. A full CC restart is needed only when a changed MCP tool set must be re-fetched.
+Compare inbound health, per-target registration and outbound delivery.
+Idle clients may reconnect; a restart cannot restore interrupted replies.
+Confirm with a round trip. Keep logs, IDs and raw status payloads private.
+`ka workshop attach` joins Workshop; detach with **Ctrl-b d**.
 
 **Singleton**: a second daemon hitting port 9877 → `EADDRINUSE` → clean exit (exit 0).
 (`daemon.sh` also uses `flock` when present; macOS has no flock, falling back to port-binding for the singleton.)
@@ -118,7 +111,7 @@ TG_CHANNEL_PORT=9999 channels/telegram/tg-ch main   # change daemon port (defaul
 >
 > **Concurrency test conclusions (2026-05-29)**:
 > - ✅ **No cross-talk**: a CC caches the MCP config from startup; on a disconnect 404 reconnect it **returns to its own original channel**, not reading the "latest registered value". Verified: in the same cwd, `tg-ch test1`→`tg-ch test2` in sequence (the shared registration changed to `?name=test2`), restarting the daemon forced the test1 CC to reconnect, and **test1 still came back to test1** (not test2). So concurrent multi-channels are each independent and don't cross-talk.
-> - ⚠️ ~~A daemon restart silently drops all dev-channels consumers; they don't auto-reconnect — you must trigger a 404 reconnect or restart the CC.~~ **Superseded (2026-07-08)**: the daemon now **re-adopts** reconnecting consumers (no 404), so a restart auto-recovers every CC within ~2s with no manual trigger. Restarting the daemon in daily use is safe; a full CC restart is only needed to pick up a *new MCP tool set* (the tool list is cached at CC init).
+
 > - ⚠️ **Startup race**: the registration is the shared value at "the moment tg-ch is called", so **start them sequentially** (wait for one channel to connect before starting the next); don't concurrently start multiple tg-ch at once (they'd contend for the same registration).
 > - True concurrent multi-channel steady-state management (one pane per channel) is carried by the later spawn/start-pane path.
 >
@@ -149,13 +142,13 @@ TG_CHANNEL_PORT=9999 channels/telegram/tg-ch main   # change daemon port (defaul
 
 | Symptom | Cause / Handling |
 |---|---|
-| **`409 Conflict`** (getUpdates errors, `poll_errors_total` spikes) | A single bot token allows only **one** getUpdates consumer. Most likely another process (old daemon / main telegram plugin / another polling source) is using the same token. `stop.sh` to kill the duplicate process, or give the daemon a **separate bot token** (use a separate test bot during rollout to avoid the main bot). |
-| **Port occupied** | `lsof -nP -iTCP:9877 -sTCP:LISTEN` to find the process; most likely the previous daemon is still alive (port-binding singleton makes the new process exit 0, which is normal). To restart, `stop.sh` first. |
+| **`409 Conflict`** (getUpdates errors, `poll_errors_total` spikes) | A single bot token allows only **one** getUpdates consumer. Most likely another process (old daemon / main telegram plugin / another polling source) is using the same token. identify and stop only the duplicate via its supervisor, or give the daemon a **separate bot token** (use a separate test bot during rollout to avoid the main bot). |
+| **Port occupied** | `lsof -nP -iTCP:9877 -sTCP:LISTEN` to find the process; most likely the previous daemon is still alive (port-binding singleton makes the new process exit 0, which is normal). Use the active service owner. |
 | **Message didn't reach CC** | ① `status.sh` to check whether the target channel is in `channels_online` and `channel_alive` is true; ② check `channel.log` for `dispatch → "<name>"`; ③ confirm the CC's pane shows `Listening for channel messages from: server:telegram-channel` at startup (if not, the registration didn't take effect, re-run `tg-ch`). |
-| **route-miss** (owner receives "channel X offline") | The target channel isn't online, or a no-prefix message was sent with no `main` channel. **This is expected feedback**, not a bug. The `route_miss_total` counter in `status.sh`. |
+| **route-miss** (owner receives "channel X offline") | The target channel isn't online, or a no-prefix message had no valid sticky target. **This is expected feedback**, not a bug. The `route_miss_total` counter in `status.sh`. |
 | **self filter swallowed the message** | Only the owner (`secrets.yaml` `owner_chat_id`) can reach. Messages from others are dropped + logged `drop non-owner`. Confirm `owner_chat_id` matches your own numeric id. |
 | **token / owner empty** | Fail-closed: the daemon refuses to start when `secrets.yaml channels.telegram.token` or `owner_chat_id` is empty/missing. Fill them in `~/.knowledge-assistant/config/secrets.yaml` (run `ka doctor` to surface it). |
-| **A CC stops receiving pushes after a daemon restart** | A daemon restart breaks the SSE notification stream, and the old CC's consumer may still be bound to a dead session. **Restart the corresponding CC** to rebind (not restarting the daemon in daily use avoids this). |
+| **A CC stops receiving pushes after a daemon restart** | A daemon restart breaks the SSE notification stream, and the old CC's consumer may still be bound to a dead session. Verify client registration and an actual round trip first. Restart only the affected mate if necessary. |
 | **A Codex answer stops midway during deploy** | The Channel daemon was restarted while it owned that active runtime turn. The new daemon can re-register the target but cannot recover the old stream/final callback. Let active turns finish; deploy/restart from a plain terminal, never from the responding workshop pane. |
 
 ## Logs

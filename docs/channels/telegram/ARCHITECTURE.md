@@ -22,7 +22,7 @@ An end-to-end illustration (user → CC → user):
 User Telegram DM
   │ ① getUpdates long-poll (offset cursor, daemon owns the token exclusively)
   ▼
-telegram-channel daemon  (node + express @ 127.0.0.1:9877, port-binding singleton, cron self-heal)
+telegram-channel daemon  (node + express @ 127.0.0.1:9877, port-binding singleton, host supervision)
   ├─ inbound: getUpdates → owner filter → parseRoutingPrefix → save offset → dispatch
   │ ② notifications/claude/channel (meta all String) over /mcp SSE
   ▼
@@ -50,7 +50,7 @@ the first chunk; finalization sends any remaining chunks as follow-up messages.
   - `POST/GET/DELETE /mcp` — MCP Streamable HTTP transport (CC connects as an MCP client).
   - `GET /api/status` — JSON health status (uptime, sessions, counters, channel_alive, offset).
   - `POST /api/shutdown` — graceful shutdown (loopback only).
-- **Supervision**: `cron` (`* * * * * start.sh`) provides idempotent self-healing — if the daemon dies it is relaunched within ≤60s by `start.sh` (`start.sh` first probes `/api/status`; if already up it just returns).
+- **Supervision**: [managed services](../../components/service-design.md) own recovery. Standalone keepalive jobs are not installed by Workshop.
 - **Configuration sources** (the daemon reads `~/.knowledge-assistant/config/` directly; no per-daemon `config.json` / `.env`):
   - `config/secrets.yaml` → `channels.telegram.{token, owner_chat_id}` — the bot token and the single allowed owner. The daemon **fails closed** on an empty token or owner (no fallback, no default).
   - `config/config.yaml` → `channels.telegram.{port, ...}` — non-secret host/port/poll tuning.
@@ -232,7 +232,7 @@ Historical lesson: the old version (which from c017006 copied lark's "404 any un
 
 ### 6d. Daemon-restart recovery (re-adopt, automatic) + the long-downtime boundary
 
-- **Fast restart / deploy (downtime < ~2.5s, the everyday case)**: process swaps → all in-memory sessions are lost → the tool client POST hits 404 and re-inits itself (outbound), the consumer GET bearing `?name` is re-adopted (inbound). **Fully automatic, no CC restart, no touch.** Verify via the `RE-ADOPT … consumer SSE reconnect, no 404` log + the CC actually receiving messages. `ka workshop --restart-daemon` is "restart only the daemon" — the restart is fast (downtime ~1.5–2s), each CC reconnects automatically via re-adopt, no more kill/relaunch of CCs.
+- **Fast restart / deploy (downtime < ~2.5s, the everyday case)**: process swaps → all in-memory sessions are lost → the tool client POST hits 404 and re-inits itself (outbound), the consumer GET bearing `?name` is re-adopted (inbound). **Fully automatic, no CC restart, no touch.** Verify via the `RE-ADOPT … consumer SSE reconnect, no 404` log + the CC actually receiving messages. Drain active turns before `ka channel restart` on the host.
   - This recovery covers connections, not an **in-flight Codex runtime turn**. Its stream handle and final-delivery callback live in the old daemon process. Restart only after the active response completes, from outside the workshop pane receiving that response.
 - **Long-downtime boundary (downtime ≫ 2.5s, e.g. a crash left unattended for an hour)**: the consumer SSE client retries only twice by default (SDK `maxRetries=2`, delays 1s→1.5s, ~2.5s window) before giving up. If the daemon comes back outside that window → the consumer has lain flat and won't reconnect → re-adopt has nothing to trigger on. At that point:
   - **touch (having the CC call a tool once) only saves outbound** (tool client POST→404→re-init), **it cannot save inbound** — the consumer is an independent connection that touch does not trigger (verified: the CC can keep calling tools to send and reply, but still never receives, until the CC is restarted).

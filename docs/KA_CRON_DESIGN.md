@@ -1,7 +1,10 @@
-# KA Cron Design v2 (full proposal)
+# Standalone scheduling: historical design proposal
 
-> **✅ as-built (closed out 2026-05-31)**: the CLI is implemented — `cron/ops/cmd/` (list/add/remove/enable/disable/run/install/uninstall/import/status) + `cron/ops/internals/` (parse-yaml/schedule-parser/plist-gen/backend-adapter) + `ka cron`. **Closed out**: `~/.knowledge-assistant/config/cron.yaml` is the single source of truth, and `ka cron install` generates the `com.knowledge-assistant.ka.cron.*` launchd plists from it (currently three jobs: kb-distill / daily-brief / workspace-backup); the old dual-track `scheduled-tasks/` has been ended. The rest of this document is the design proposal for reference; the running reality is governed by `ka cron` + `config/cron.yaml`.
->
+> Not a deployment guide. For current commands see the [cron manual](KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs).
+> Managed v2 uses systemd timers or system LaunchDaemons; it rejects standalone
+> scheduler installation. Use [service design](components/service-design.md).
+> The examples below predate runtime-specific Channel delivery.
+
 > **⚠️ Incremental update (2026-06)**: the `target_pane` field is retired. The target pane of an `inject-prompt` job is no longer specified per-job; instead it is uniformly determined by the `channels.inject` array in `~/.knowledge-assistant/config/config.yaml` — cron-run reads `channels.inject` and, for each channel name, resolves the corresponding tmux pane (`@ka_channel`) to inject into; empty/unconfigured → no injection (fail-closed). The `target_pane` left in the examples below is historical reference only and is in fact no longer effective.
 
 > Related: `docs/ARCHITECTURE.md` §8 (cron as a first-class citizen)
@@ -437,17 +440,9 @@ All three drifts prompt the user to run `ka cron install` to sync (idempotent).
 
 ### Rollback paths
 
-**Full rollback to hardcoded plists** (worst case):
-
-1. `ka cron uninstall` (clear OS units)
-2. `rm ~/.knowledge-assistant/config/cron.yaml`
-3. restore `scheduled-tasks/scripts/*.sh` from git (if deleted)
-4. manually install the old plists
-
-Cost: 10 minutes. **Extremely low destructiveness.**
-
-**Partial rollback** (disable a specific task):
-- `ka cron disable <name>` pauses with one command, yaml unchanged
+Use the [current host runbook](components/service-design.md). Preserve the
+catalog, review a single-job disable before applying it, and restore a verified
+prior generation if needed. Do not remove the catalog or reinstall old plists.
 
 ---
 
@@ -527,5 +522,3 @@ Cost: 10 minutes. **Extremely low destructiveness.**
 Q2/Q3 don't block Phase 1 — once these two are approved we can start.
 
 ---
-
-*Design produced as the ka-dev2 v2 version. The initial version is in git log 2026-04-14 `docs/KA_CRON_DESIGN.md`.*

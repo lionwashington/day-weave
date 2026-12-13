@@ -1,14 +1,23 @@
-# ka-toolkit
+# Day Weave
 
-A **local-first personal knowledge-assistant toolkit** built on top of an agent
-runtime (Claude Code today). It captures your LLM conversations, distills them into
-an Obsidian-compatible Markdown knowledge base, and ships a set of MCP servers and a
-chat-channel daemon so you can drive agent sessions from Telegram or Lark.
+Day Weave (`ka`) runs independent Claude Code, Codex and Antigravity
+mates in tmux. Route messages through Telegram or Lark. Mates can work on
+the same files without sharing a runtime session. The optional knowledge
+base captures conversations and distills them into local Markdown.
 
-> **Design principle — local-first & runtime-agnostic.** Your knowledge base is plain
-> Markdown on your own disk. The toolkit is hosted *on* an agent runtime (CC / Codex /
-> Gemini CLI) rather than replacing it, reuses your existing subscriptions, and never
-> trades local data sovereignty for a cloud service.
+## Using an existing installation
+
+From a regular terminal on the host, as the service account:
+
+```bash
+ka workshop --help
+ka status
+ka workshop attach
+```
+
+Detach with **Ctrl-b**, then **d**. Managed hosts use a dedicated tmux
+socket: an empty default tmux session list does not mean the mates stopped.
+Use `ka services doctor` on a managed host; do not start a second server.
 
 ---
 
@@ -24,21 +33,21 @@ orchestration / communication / scheduling) plus shared / config / tests:
 |---|---|
 | `kb/core` | **Capability.** The knowledge pipeline: capture, distill, retrieval, knowledge-store, daily-log / topic splitters (CJK-aware) |
 | `kb/mcp-server` | KB MCP server: `kb_search` / `kb_read_topic` / `kb_list_topics` / `kb_status` |
-| `kb/skill`, `kb/skills` | Agent skills: `/kb`, daily-brief, mail, calendar, and more |
+| `kb/skills` | Agent skills: `/kb`, daily-brief, mail, calendar, and more |
 | `kb/tools/*` | Domain MCP servers: `hkprop-mcp` (HK rentals · 28Hse + Centanet), `ibkr-mcp` (IBKR P&L), `market-mcp` (equity/crypto quotes), `mcp-opennutrition` (food lookup) |
 | `kb/adapter-cc` | Claude Code runtime adapter (capture hook, scheduler, install) |
 | `kb/ops` | Background distill worker scripts |
 | `channels/core` | **Communication.** Platform-independent MCP-over-HTTP daemon kernel (sessions, routing, dispatch, re-adopt self-heal) |
 | `channels/telegram`, `channels/lark` | Telegram / Lark platform adapters; `channels/ops/daemon.sh` is the `ka channel` CLI |
-| `workshop/ops` | **Orchestration.** `ka workshop` (tmux panes / CCs) + start-pane / wait-ready / tmux & yaml helpers |
-| `cron/ops` | **Scheduling.** `ka cron` + the run / plist / crontab backend |
+| `workshop/ops` | **Orchestration.** `ka workshop` (tmux panes / runtime adapters) + start-pane / wait-ready / tmux & yaml helpers |
+| `cron/ops` | **Scheduling.** `ka cron` business schedules; managed systemd/LaunchDaemon jobs or standalone crontab/LaunchAgents |
 | `shared/ops`, `shared/bin/ka` | Cross-cutting: the `ka` dispatcher + `common.sh` / `doctor` / `status` / `help` |
 | `config/`, `tests/` | Bundled config templates; the Docker test harness |
 
 ## How it fits together
 
 - **Capture → distill → KB.** Conversations are captured and distilled into
-  `~/.knowledge-assistant/` as Obsidian-compatible Markdown (daily logs auto-split when
+  the configured knowledge workspace as Obsidian-compatible Markdown (daily logs auto-split when
   they grow past a threshold; topics get hub + sub-topic files).
 - **MCP servers** expose the KB and the domain tools to any MCP-capable agent.
 - **Channel daemon** (`channel-core` + a platform adapter) runs as a standalone
@@ -58,12 +67,13 @@ pnpm rebuild esbuild   # pnpm 10+ gates native build scripts; daemon/MCP bundlin
 pnpm build
 ```
 
-- **macOS install:** see [`docs/INSTALL.md`](docs/INSTALL.md)
+- **Installation (Linux/macOS):** see [`docs/INSTALL.md`](docs/INSTALL.md)
 - **Ubuntu / WSL2 with a Lark daemon:** see [`docs/INSTALL_UBUNTU.md`](docs/INSTALL_UBUNTU.md)
+- **[中文安装指南](docs/zh/INSTALL.md)** · [Managed services](docs/components/service-design.md) · [Without KB](docs/components/service-design.md#optional-knowledge-services)
 - **Architecture overview:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **`ka` CLI usage:** [`docs/KA_CLI_USAGE.md`](docs/KA_CLI_USAGE.md)
 
-Configuration and secrets live in `~/.knowledge-assistant/` (e.g. `config.yaml`,
+Configuration and secrets live in `~/.knowledge-assistant/config/` (e.g. `config.yaml`,
 `secrets.yaml`) and are never committed — see `config/secrets.example.yaml` for the shape.
 
 ## Tests
@@ -75,9 +85,10 @@ cd kb/tools/hkprop-mcp && uv run pytest      # Python MCP
 
 ## Status & scope
 
-This started as a personal tool and is shared as-is. The Claude Code runtime adapter is
-the default runtime; Codex is also implemented, while Gemini CLI remains a reserved seam. Expect rough edges and
-opinions baked in — it is optimized for one person's workflow, not as a turnkey product.
+Workshop defaults to `cc` when no runtime is configured. Select `codex` or
+[`antigravity`](docs/components/workshop-antigravity.md) globally or per mate.
+A model must be available to the selected runtime. Keep personal workspaces,
+credentials and operational logs outside this source repository.
 
 ## License
 

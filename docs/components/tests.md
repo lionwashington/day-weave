@@ -1,4 +1,17 @@
-# tests/ — Docker integration tests
+# Workshop and deployment checks
+
+Run the installed CLI against synthetic fixtures without a live provider:
+
+```bash
+node --test tests/workshop-start.test.mjs tests/workshop-stop.test.mjs
+python3 -B tests/workshop-default-recovery.py
+```
+
+The startup suite checks help, attachment and the manual's Codex session
+example. For native service tests see the [acceptance contract](service-acceptance.md).
+Do not equate simulated manager tests with a real host boot.
+
+## Docker integration tests
 
 Docker-based integration tests for the ops layer. **Never** touches your live
 tmux session — everything runs in a throwaway container.
@@ -7,14 +20,14 @@ tmux session — everything runs in a throwaway container.
 
 ```bash
 tests/run.sh                  # the case suite inside the container
-tests/run-all-in-docker.sh    # build the image + run the whole suite (expect 17/17)
+tests/run-all-in-docker.sh    # build the image + run the whole suite
 ```
 
 Requires Docker. The image is built from `tests/Dockerfile`.
 
 ## What's covered
 
-The full suite lives in `tests/cases/<NN>-*.sh` (17 cases). A few examples:
+The full suite lives in `tests/cases/<NN>-*.sh`. A few examples:
 
 | Case                          | Exercises                                                 |
 | ----------------------------- | --------------------------------------------------------- |

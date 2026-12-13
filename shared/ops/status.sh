@@ -45,7 +45,7 @@ if runtime_load "$runtime_default" 2>/dev/null; then
 else
     # Field recognized but adapter not yet implemented. Warn, but do NOT
     # change exit code — status must not break when future runtimes appear.
-    printf '  %s runtime:   %s (no adapter; see docs/KA_CLI_RUNTIME_DESIGN.md)\n' \
+    printf '  %s runtime:   %s (no adapter; see docs/components/workshop-runtime-interface.md)\n' \
         "$(glyph_warn)" "$runtime_default"
 fi
 

@@ -92,7 +92,7 @@ channels:
 ## 4. Start the daemon
 
 ```bash
-~/.knowledge-assistant/channels/lark-daemon/start.sh
+ka channel start   # standalone, after selecting Lark; managed: check ka services status
 ```
 
 Verify it's alive + config took effect:
@@ -107,16 +107,11 @@ calls are failing (check auth / `lark_cli_bin` / chat_id).
 
 ---
 
-## 5. Cron self-heal supervisor
+## 5. Supervision
 
-```cron
-* * * * * ~/.knowledge-assistant/channels/lark-daemon/start.sh >> ~/.knowledge-assistant/channels/lark-daemon/supervisor.log 2>&1
-```
-
-Every minute `start.sh` is invoked: if the daemon is alive → no-op; if dead → re-launch via double-fork.
-Max ~60s outage after any death. (`ka cron` can manage this job for you.)
-
----
+Use [managed v2](../../components/service-design.md) for unattended startup.
+Never add a duplicate crontab entry. On standalone installations, inspect
+the chosen scheduler separately. Use `ka workshop attach` to inspect panes.
 
 ## 6. Connect a Claude Code session (cc)
 
@@ -141,8 +136,7 @@ claude-ch main --dangerously-skip-permissions --dangerously-load-development-cha
    with `**[#<number>-main]**` in its own paragraph above the response body.
 3. **Routing**: send `to <another channel name>: content` in the group → delivered to that channel. A bare message uses the most recently selected single target; if none exists, the bot asks you to choose.
 4. **Offline replay**: messages sent in the group while cc is disconnected are delivered after cc reconnects (the watermark doesn't advance).
-5. **Daemon-restart auto-recovery**: restart the daemon (`stop.sh` then `start.sh`); cc **needs no restart, no touch**,
-   the receive line is reconnected automatically via re-adopt (when downtime is short; see `docs/channels/telegram/ARCHITECTURE.md` §6c/§6d).
+5. After a planned, drained `ka channel restart`, confirm registration, arrival and reply separately.
 
 ---
 

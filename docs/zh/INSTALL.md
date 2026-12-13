@@ -2,7 +2,11 @@
 
 [English](../INSTALL.md)
 
-配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。本文是唯一权威、与实际部署一致的安装指南。
+配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。Lark 见 [Ubuntu 安装说明](../INSTALL_UBUNTU.md)。
+
+**先选一种服务管理方式。** 无人值守的 Linux（systemd）与 macOS（系统 LaunchDaemons）建议使用[托管 v2](../components/service-design.md)。先部署代码并设置私有配置，再按托管手册预览、授权和验收。跳过下文独立启动、整套 `--switch` 和 `ka cron install`，不要重复注册服务或调度。生产发布遵循[仓库流程](../../CONTRIBUTING.md)。
+
+不需要本地 KB 时先执行 `./install.sh --without-kb --dry-run` 预览，确认后去掉 `--dry-run`。安装器会保留 `config/kb-disabled` 标记，后续升级仍生效。不会主动删除旧数据、订阅或停止现有进程。已有部署请先读[转换与恢复](../components/service-design.md#optional-knowledge-services)。
 
 ## 安装如何运作（design ↔ runtime）
 
@@ -19,8 +23,8 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 
 ## 前置要求
 
-- **Claude CLI**（`claude`）—— KA 驱动的 agent 运行时。
-- **Node.js** >= 20 —— 运行 MCP 服务、hooks 和 telegram 守护进程。
+- **运行时**：按需安装 Claude Code、Codex 或 [Antigravity](../components/workshop-antigravity.md)，单独完成授权。
+- **Node.js** >= 22.5 —— 运行 MCP 服务、hooks 和 telegram 守护进程。
 - **pnpm** >= 9 —— 构建 TypeScript 包。
 - **uv** —— 构建 Python MCP 的虚拟环境（`hkprop`、`ibkr`）。仅在你使用这些 MCP 时才需要。
 - **tmux** —— workshop 会把每个 CC mate 布局到各自的 pane 里。
@@ -30,7 +34,7 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 ```bash
 git clone <repo-url> knowledge-assistant
 cd knowledge-assistant
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
@@ -52,7 +56,7 @@ pnpm build
 | 组件 | runtime 路径 | 如何构建 |
 |-----------|--------------|----------------|
 | `ka` CLI + ops 脚本 | `shared/bin/ka`、`{shared,workshop,channels,cron,kb}/ops/` | 直接拷贝（自定位；无仓库依赖） |
-| Node MCP：kb、market | `kb/mcp/{kb,market}/index.mjs` | esbuild `--bundle` 单文件 |
+| Node MCP：kb、market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` 单文件 |
 | Node MCP：opennutrition | `kb/mcp/opennutrition/` | 构建 + 拷贝（原生 sqlite + 数据集） |
 | Python MCP：ibkr、hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` 出 wheel → 安装进 venv |
 | Channel 守护进程（telegram + lark） | `channels/{telegram,lark}-daemon/` | esbuild `--bundle` + 脚本（不含密钥） |
@@ -73,7 +77,8 @@ pnpm build
 | 参数 | 作用 |
 |------|--------|
 | `--dry-run` | 打印每个动作；不做任何改动。 |
-| `--only <component>` | 只部署单个组件。有效值：`ka`、`node-mcp`、`python-mcp`、`daemon`、`telegram-daemon`、`lark-daemon`、`hooks`、`core-cli`、`skills`、`config`。 |
+| `--only <component>` | 只部署单个组件。有效值：`ka`、`node-mcp`、`kb-mcp`、`python-mcp`、`daemon`、`telegram-daemon`、`lark-daemon`、`hooks`、`core-cli`、`skills`、`config`。 |
+| `--without-kb` | 跳过 KB 检索服务、捕获和标准提炼任务，保留其他工具。 |
 | `--skill <name>` | 与 `--only skills` 配合，仅部署并切换指定 Skill，不触碰其他 Skill。 |
 | `--switch` | 部署后，把线上注册项切换到 runtime（MCP、ka 链接、cron、hooks、daemon、skills）。见第六步。 |
 | `--cleanup-old` | 在确认切换无误后，删除旧的独立守护进程目录和 `.pre-switch` 备份（不可逆）。 |
@@ -117,7 +122,7 @@ ka help
 
 ## 第四步：Telegram-channel 守护进程
 
-该守护进程是一个独立的后台进程，把你的 Telegram 私信与一个或多个 agent runtime 会话（Claude Code 或由 Workshop 管理的 Codex）桥接起来。它在单一出口持有 bot token —— **agent 进程永不接触 token**。（它取代了已停用的 Claude Code Telegram *插件*；不要使用 `/plugin install telegram` 或 `/telegram:configure`。）
+该守护进程是一个独立的后台进程，把你的 Telegram 私信与一个或多个 agent runtime 会话（Claude Code、Codex 或 Antigravity）桥接起来。它在单一出口持有 bot token —— **agent 进程永不接触 token**。（它取代了已停用的 Claude Code Telegram *插件*；不要使用 `/plugin install telegram` 或 `/telegram:configure`。）
 
 部署后的守护进程代码位于 `~/.knowledge-assistant/channels/telegram-daemon/`，但它**自身不持有任何配置或密钥** —— 它从共享的 `config/` 桶读取：端口（及轮询调优）来自 `config/config.yaml`（`channels.telegram.port`，默认 `9877`），token + owner id 来自 `config/secrets.yaml`（`channels.telegram.{token,owner_chat_id}`）。安装器可以初始化 `config.yaml` 并写入其顶层 `channel_kind`，但不会写入平台配置值，也绝不写入 `secrets.yaml`。
 
@@ -137,27 +142,23 @@ channels:
 
    端口是非密钥项，位于 `config/config.yaml` 的 `channels.telegram.port`（默认 `9877`）；仅在需要改端口时才在那里编辑。守护进程**fail-closed** —— token 或 owner id 为空/缺失则不启动（跑 `ka doctor` 暴露配置错误）。
 
-4. 守护进程通常由 `ka workshop`（第五步）替你启动。如需独立运行：
-
-```bash
-~/.knowledge-assistant/channels/telegram-daemon/start.sh    # 幂等
-~/.knowledge-assistant/channels/telegram-daemon/status.sh   # 健康检查
-curl -s 127.0.0.1:9877/api/status | python3 -m json.tool
-```
-
-**安全性：** 只有来自 `owner_chat_id` 的消息才会被处理；`reply` 工具总是回发给 owner（被攻陷的 CC 无法改变投递目标）；`secrets.yaml` 应为 `chmod 600` 且已 gitignore。CC 进程永不接触 token。
+4. **仅独立部署**：配置完成后先执行 `ka channel start` 和 `ka channel status`。Workshop 不负责启动 Channel。不要公开完整的状态输出。
 
 ## 第五步：首次启动 —— `ka workshop`
 
 ```bash
-ka workshop                 # 拉起 workshop（分屏 pane 布局）
+ka workshop                 # 仅独立部署：拉起 workshop（分屏 pane 布局）
 ka workshop --window        # 每个 CC 一个 tmux 窗口，而非 pane
 ka workshop --dry-run       # 预览布局，不实际启动
 ```
 
-`ka workshop` 会启动 `~/.knowledge-assistant/config/workshop.yaml`（首次安装时由 `config/workshop.example.yaml` 初始化播种 —— 编辑它来声明 pane/cwd）中所有标记为 `default: true` 的 mate。每个 mate 都是在独立 tmux pane + cwd 中运行的已配置运行时（`cc` 或 `codex`）。在 Telegram 里用 `to <name>: <message>` 把消息路由给某个 mate。
+`ka workshop` 会启动 `~/.knowledge-assistant/config/workshop.yaml`（首次安装时由 `config/workshop.example.yaml` 初始化播种 —— 编辑它来声明 pane/cwd）中所有标记为 `default: true` 的 mate。每个 mate 都是在独立 tmux pane + cwd 中运行的已配置运行时（`cc`、`codex` 或 `antigravity`）。在 Telegram 里用 `to <name>: <message>` 把消息路由给某个 mate。
 
 对于 Codex mate，Workshop 会管理每个 mate 独立的 loopback App Server，并恢复 cwd 精确匹配的最新会话（或显式指定且 cwd 匹配的 thread）。如果没有既有会话，TUI 会创建 canonical thread，Workshop 随即接管；rollout 可恢复后，Channel 在原连接上升级订阅，因此新会话与恢复会话具有相同的流式输出行为。
+
+用 `ka workshop --help` 查看帮助，用 `ka workshop startup-plan` 预览默认列表。托管模式等待自动恢复后用 `ka workshop check-defaults` 核验，不写死数量。不同 mate 可共享工作目录；同目录的 Codex mate 应分别绑定不同 thread。
+
+在宿主机普通终端运行 **`ka workshop attach`**，按 **Ctrl-b d** 分离。托管模式使用独立 socket，普通 tmux 显示 “no sessions” 不代表 Workshop 已停止。无法连接时先退出其他 tmux，再查 `ka services status` 和 `ka services doctor`。
 
 常用动作：
 
@@ -185,7 +186,7 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 ./install.sh --cleanup-old         # 删除旧守护进程目录 + .pre-switch 备份（不可逆）
 ```
 
-## 第七步：定时任务 —— `ka cron install`
+## 第七步（仅独立部署）：定时任务 —— `ka cron install`
 
 KA 的 cron 任务（如 `kb-distill`、`daily-brief`）在 `~/.knowledge-assistant/config/cron.yaml` 中声明，并实体化为操作系统级的 launchd/cron 单元。编辑该 yaml 后（或为修复漂移），同步它们：
 
@@ -218,7 +219,7 @@ ka doctor        # 更深入的诊断 + 修复提示；发现问题时退出码�
 ```bash
 brew install gogcli
 gogcli auth credentials set /path/to/client_secret.json   # 从 Google Cloud Console 下载的桌面应用客户端 JSON
-gogcli auth add your@gmail.com                            # 打开浏览器 OAuth；每个账户重复一次
+gogcli auth add user@example.invalid                            # 打开浏览器 OAuth；每个账户重复一次
 gogcli auth list                                          # 验证
 ```
 
@@ -241,15 +242,11 @@ gogcli auth list                                          # 验证
 某些 MCP 需要 key/凭据。它们存放在 `~/.knowledge-assistant/config/secrets.yaml`（已 gitignore —— 切勿提交）：
 
 ```bash
-cp config/secrets.example.yaml ~/.knowledge-assistant/config/secrets.yaml
+(umask 077; cp -n config/secrets.example.yaml ~/.knowledge-assistant/config/secrets.yaml)
+chmod 600 ~/.knowledge-assistant/config/secrets.yaml
 ```
 
-```yaml
-amap_api_key: your_amap_api_key   # https://lbs.amap.com/  （天气/地图/导航）
-coros:                            # 健身追踪器同步
-  email: your@email.com
-  password: your_password
-```
+只在本机编辑必要的键。COROS 健康数据使用官方 OAuth；不要在文档、日志或工作区保存授权令牌。
 
 如果某个 key 缺失，对应功能会被跳过。
 
@@ -300,15 +297,15 @@ memory/ = knowledge_base_path/    # 默认 ~/knowledge-base/
 ├── conversations/            # 每日摘要（提炼输出）
 ├── topics/                   # 带 frontmatter 的结构化知识
 ├── pending-topics/           # 待审批的主题建议
-└── .vectors/lancedb/         # LanceDB 混合检索索引（自动生成）
+└── .vectors/                 # fts5/kb.sqlite（默认）；lancedb/（按需启用）
 ```
 
 ## 自定义配置（可选）
 
-所有设置都有默认值 —— 启动时你**不需要**任何配置文件。如需自定义，拷贝并编辑：
+编辑已安装的配置。仅当文件不存在时从模板初始化，密钥单独配置：
 
 ```bash
-cp config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
+cp -n config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 ```
 
 | 设置项 | 默认值 |
@@ -322,16 +319,10 @@ cp config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 
 ## 迁移到新机器
 
-1. `git clone <repo> && cd knowledge-assistant && pnpm install && pnpm build`
-2. `./install.sh --dry-run` 然后 `./install.sh`
-3. 把 `ka` 加入 PATH（第三步）
-4. 从旧机器带过来这些：
-   - `~/.knowledge-assistant/config/secrets.yaml`（API key + `channels.<kind>` 守护进程 token/owner）
-   - `~/.knowledge-assistant/config/cron.yaml` 和 `config/workshop.yaml`
-   - 知识库仓库（`git clone`）
-   - Google OAuth 凭据（`~/Library/Application Support/gogcli/`）
-5. `ka workshop` → `ka cron install` → `ka doctor`
-6. `brew install gogcli && gogcli auth add your@gmail.com`，用于 `/mail` 和 `/calendar`
+1. 按前三步部署已发布版本。单独恢复工作区与经过审阅的配置，核对路径、权限、会话及 KB 模式。
+2. 凭据经私密渠道配置，按需重新授权。密钥文件、令牌和运行日志不入 Git。
+3. 切换前先排空旧部署，避免两台机器同时轮询或触发任务，私下保留回滚材料。
+4. 只激活一种管理方式，分别核验 `ka status`、`ka doctor`、`ka workshop attach`、实际收发和下一次定时任务的结果。
 
 ## 测试
 

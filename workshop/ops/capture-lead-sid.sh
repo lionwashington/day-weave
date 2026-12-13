@@ -1,6 +1,6 @@
 #!/bin/bash
 # capture-lead-sid.sh — pin lead's actual session id to disk so subsequent
-# `ka start` reliably resumes the SAME lead session, immune to mate jsonl
+# `ka workshop start` reliably resumes the SAME lead session, immune to mate jsonl
 # pollution from CC 2.1.126's Agent-tool cwd-inheritance bug (mates inherit
 # lead cwd, so their jsonls land in lead's project dir).
 #
@@ -50,7 +50,7 @@ fi
 # Empirically (5/4 21:03 boot RCA), at the moment we run, several mate
 # jsonls written under THIS proj_dir (CC 2.1.126 cwd-inheritance bug) can
 # have an mtime equal to or fresher than lead's own jsonl — CC's async
-# IO + simultaneous writes from mates spawned during the same `ka start`
+# IO + simultaneous writes from mates spawned during the same `ka workshop start`
 # don't preserve "lead writes first" ordering at the filesystem-mtime
 # level. Old leftover mate jsonls from prior boots are also pinned to the
 # wrong proj_dir for the same reason. A naive `ls -t | head -1` therefore
@@ -99,7 +99,7 @@ done
 
 if [ -z "$latest" ]; then
     echo "[capture-lead-sid] ERROR: no non-mate jsonl in $proj_dir (scanned ${#jsonls[@]} files, all start with <teammate-message)" >&2
-    echo "[capture-lead-sid] lead jsonl probably hasn't been created yet; retry on next ka start" >&2
+    echo "[capture-lead-sid] lead jsonl probably hasn't been created yet; retry on next ka workshop start" >&2
     exit 2
 fi
 

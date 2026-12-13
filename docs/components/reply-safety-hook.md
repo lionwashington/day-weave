@@ -88,8 +88,5 @@ never silent. If a nudge makes the model recover (a real reply appears), no noti
 
 - **Unit ladder** (`hook.test.ts` + a standalone harness): fabricated transcripts drive the
   real hook against a fake `/api/send`; the ladder is asserted for all four failure types,
-  plus answered / leak / cc-ignored / model-recovers-after-nudge. telegram 99/99, lark 33/33.
-- **Real-data replay**: 257 real owner messages (the live ka-dev2 + main transcripts) replayed
-  through the hook — 235 answered (no false positives), 10 leaks re-sent, and 12 genuine drops
-  (6 forgot / 3 silent / 3 parse-error) all caught. The parse-error cases were silent drops
-  under the previous hook (which excluded them and had no notice mechanism at all).
+  plus answered / leak / cc-ignored / model-recovers-after-nudge.
+- Keep replay traces, account-specific counts and message contents in private operational state.

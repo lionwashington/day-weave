@@ -34,7 +34,7 @@ if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
     note_ok "config: $CONFIG"
 else
     note_err "config: no workshop.yaml found"
-    hint "create ~/.knowledge-assistant/workshop.yaml (or set OPS_CONFIG)"
+    hint "create $KA_CONFIG_DIR/workshop.yaml (or set OPS_CONFIG)"
 fi
 
 # 2. default runtime has an installed adapter
@@ -250,7 +250,7 @@ if [ -f "$cfgcli" ] && [ -x "$node_bin" ]; then
         note_ok "KB capture disabled by host profile"
     elif [ -z "$cap" ]; then
         note_warn "channels.capture not configured → no conversations are being captured"
-        hint "to capture: set channels.capture: [main] in ~/.knowledge-assistant/config.yaml"
+        hint "to capture: set channels.capture: [main] in $KA_CONFIG_DIR/config.yaml"
     else
         note_ok "channels.capture: $(echo $cap | tr '\n' ' ')"
         check_channel_names capture "$cap"

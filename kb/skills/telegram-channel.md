@@ -7,11 +7,11 @@ user-invocable: true
 # Telegram-Channel Daemon Inspector
 
 The telegram-channel **daemon** is the single process that long-polls Telegram and
-routes each incoming message to the right CC or Codex runtime target.
+routes each incoming message to the right Claude Code, Codex or Antigravity target.
 It also serves the `reply` / `send_to_channel` MCP tools. One daemon, one port,
 many channels — each CC pane binds to a channel by name.
 
-- Default port: `9877` (override `KA_CHANNEL_PORT`; isolated test instances use 9878/9879).
+- Default port: `9877` (configured in `config/config.yaml` → `channels.telegram.port`; a pane may inherit `KA_CHANNEL_PORT`).
 - Runtime location: `~/.knowledge-assistant/channels/telegram-daemon/`
   with `start.sh` / `stop.sh` / `status.sh`.
 - Full health is exposed at `GET http://127.0.0.1:<port>/api/status` (JSON).
@@ -21,7 +21,9 @@ Parse the user's input after `/telegram-channel` (aliases: `/tc`, "channel statu
 
 ## `/tc` or `/tc status` — full daemon state
 
-Run this and show the formatted output:
+Verify the active kind with `ka channel status`. Outside a pane use the configured
+port instead of assuming the default. Report only the requested counters;
+do not share raw logs, session IDs, private paths or configuration.
 
 ```bash
 PORT="${KA_CHANNEL_PORT:-9877}"
@@ -93,7 +95,7 @@ if not d.get("ok") or d.get("inbound_health") in ("degraded", "stale"):
 elif d.get("inbound_health") == "starting":
     print("STARTING - waiting for the first successful poll")
 elif dead:
-    print("DEGRADED - half-open channel(s): " + ", ".join(dead) + "  -> restart daemon (stop.sh && start.sh)")
+    print("DEGRADED - half-open channel(s): " + ", ".join(dead) + "  -> check registration and client health")
 else:
     print("OK - " + str(len(alive)) + " channel(s) all alive, " + str(pf) + " probe failures total")
 ' 2>/dev/null || echo "DOWN - daemon not answering on $PORT"
@@ -101,8 +103,8 @@ else:
 
 ## `/tc restart` — restart the daemon
 
-A restart **drops every CC's channel for a few seconds**, then each live CC rebuilds
-its MCP connection cleanly — this is exactly what cures half-open sessions.
+Drain active turns first. Re-registration cannot restore interrupted replies.
+On a managed host, check `ka services doctor`; never run a second poller.
 
 > ⚠ Run from a **plain terminal, not from inside a workshop pane** — restarting kills
 > the channel of the CC you're typing in too. If you are a CC inside the workshop,

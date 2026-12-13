@@ -2,23 +2,20 @@
 # ka help — print usage.
 set -euo pipefail
 
-cat <<'EOF'
-ka — Knowledge Assistant CLI
-
-USAGE
-    ka <command> [args]
-
-COMMANDS
-    workshop        Manage the workshop — independent CC processes, each in its
-                    own tmux pane + cwd, talking to you via the channel daemon
-                    (route with 'to <name>:' in Telegram). Does NOT manage the
-                    daemon (that's `ka channel`); only warns if it's down. Verbs:
+workshop_help() {
+    cat <<'EOF'
+    workshop        Manage independent cc, codex or antigravity mates. Workdirs
+                    may be shared; use distinct sessions. Start Channel separately.
+                      ka workshop help | -h | --help
+                      ka workshop attach
+                          Join the configured session from a host terminal.
+                          Uses the managed socket when enabled. Ctrl-b d detaches.
                       ka workshop [--pane|--window]
                           Start every mate with default=true (default layout:
-                          pane / split-screen; --window = one window per CC).
+                          pane / split-screen; --window = one window per mate).
                       ka workshop start [<name>]
                           No name: start all default=true. <name>: start one
-                          declared mate (already running → just report).
+                          declared mate (existing panes are checked, not rebuilt).
                       ka workshop stop [<name>]
                           No name: stop the whole workshop. <name>: stop one pane.
                       ka workshop startup-plan | restore-defaults | check-defaults
@@ -26,7 +23,7 @@ COMMANDS
                           defaults serially, or check them without starting anything.
                       ka workshop restart [<name>]
                           No name: restart the WHOLE workshop (stop all → start
-                          all; run from a plain terminal). <name>: restart one pane.
+                          defaults; run from a plain terminal). <name>: restart one pane.
                       ka workshop new-session <name> [--dry-run|--recover]
                       ka workshop switch-runtime <name> <codex|antigravity> [--model ID] [--dry-run|--recover]
                           Keep this mate and workdir; save and resume each native session separately.
@@ -36,7 +33,29 @@ COMMANDS
                           With <workdir>: register the mate into workshop.yaml
                           (default=false) and launch it. Without: alias for
                           `start <name>`. Already running → left untouched.
-                    Flags: --dry-run, --all, --only NAME[,...], --skip-daemon
+                      ka workshop remove-mate <name> [--dry-run|--yes]
+                      ka workshop peek <name> [lines] | poke <name> <keys…>
+                          Read a pane or send keystrokes (recovery only).
+                      ka workshop status    Alias for ka status
+                    Start flags: --dry-run, --all, --only NAME[,...], --skip-daemon
+EOF
+}
+if [ "${1:-}" = workshop ]; then
+    echo "Usage: ka workshop [verb] [mate] [options]"
+    workshop_help
+    exit 0
+fi
+
+cat <<'EOF'
+ka — Day Weave · Knowledge Assistant CLI
+
+USAGE
+    ka <command> [args]
+
+COMMANDS
+EOF
+workshop_help
+cat <<'EOF'
     services        Native systemd / macOS LaunchDaemon jobs (opt-in)
                       ka services plan | export NEW_DIRECTORY | status | doctor
                       ka services install|apply|uninstall [--execute] (preview by default)
@@ -45,19 +64,19 @@ COMMANDS
     channel         Operate on the channel daemon (telegram|lark, from config.yaml
                     channel_kind; port from channels.<kind>.port). Verbs:
                       ka channel start | stop | restart | status | config
-                    `restart` re-adopts every CC automatically (~2s blip);
+                    Restart can interrupt active turns; verify recovery with ka status.
                     `config` opens config.yaml + secrets.yaml in $EDITOR.
-    kb              Knowledge-base subsystem. Verbs:
+    kb              Optional knowledge base (install.sh --without-kb opts out).
                       ka kb start | stop | restart | status
-                          The shared LanceDB retrieval daemon (kb_search backend,
-                          port 7705) — the 2nd resident daemon; shown by status/doctor.
-                      ka kb reindex [--full]
-                          (Re)build the kb_search index (incremental | full).
+                          Retrieval: FTS5 by default, embedding opt-in (port 7705).
+                      ka kb reindex [--full] [--mode embedding|fts5|all]
+                      ka kb benchmark <fixture> [embedding|fts5|both]
+                      ka kb lint [--json|--fix]
                       ka kb distill [status]
                           Spawn a background runtime-selected /kb distill worker; `status` shows
                           the last run. Full form:
                           ka kb distill --jsonl <abs path> [--session-id <uuid>] [--dry-run]
-    status          Print a <1s health summary (tmux / channel + kb daemons / mates).
+    status          Print health of the configured services, panes and mates.
     doctor          Deeper consistency diagnostics + fix hints (channel + kb daemons /
                     channel uniqueness / pane cwd / mates / cron). Exit 1 if issues found.
     cron            Business schedules (~/.knowledge-assistant/config/cron.yaml).
@@ -66,7 +85,8 @@ COMMANDS
     help, -h        Show this help.
 
 ENVIRONMENT
-    OPS_CONFIG       Override workshop.yaml path (default: ~/.knowledge-assistant/workshop.yaml)
+    KA_HOME          Installed root (default: ~/.knowledge-assistant)
+    OPS_CONFIG       Override workshop config (default: $KA_HOME/config/workshop.yaml)
     NO_COLOR=1       Disable ANSI colors in output.
 
     The daemon kind + port are NOT env vars — they come from config.yaml
@@ -79,11 +99,12 @@ DESIGN
 
 EXAMPLES
     ka workshop                            # bring the workshop up (split-pane)
+    ka workshop attach                     # join it; detach with Ctrl-b d
     ka workshop spawn-mates dev2 ~/work/x  # register + launch a new mate
     ka workshop stop dev2                  # stop one mate
     ka workshop restart                    # reset the whole workshop cleanly
     ka channel status                      # is the channel daemon up?
-    ka channel restart                     # reload the channel daemon (CCs re-adopt)
+    ka services doctor                     # verify managed deployment and health
     ka kb status                           # is the kb retrieval daemon up?
-    ka status                              # quick health check (both daemons)
+    ka status                              # overall health
 EOF

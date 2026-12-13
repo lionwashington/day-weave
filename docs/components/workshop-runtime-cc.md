@@ -13,7 +13,8 @@ implemented by one of the files there. The workshop ops scripts source
 
 ```
 cc/
-├── README.md           (this file)
+├── bin/start-pane.sh   # Claude pane entrypoint
+├── post-launch.sh     # runtime-specific startup convergence
 ├── launch.sh           # runtime::launch_pane_script + ::launch_binary + ::telegram_channel_args
 ├── ready-signals.sh    # runtime::ready_match
 └── send-prompt.sh      # runtime::inject_prompt
@@ -21,8 +22,8 @@ cc/
 
 ## Notes
 
-- `workshop/ops/start-pane.sh` (the pane entrypoint) stays under `workshop/ops/` — tmux
+- `workshop/ops/runtimes/cc/bin/start-pane.sh` is the Claude pane entrypoint — tmux
   invokes it directly as an executable. `cc/launch.sh` exposes its path via
   `runtime::launch_pane_script` so future adapters can ship their own.
 - Mates are independent CC processes in their own tmux panes (`ka workshop`),
-  not Agent-spawned team subagents. See `docs/P2_STARTUP_CONVERGENCE.md`.
+  not Agent-spawned team subagents. See [Workshop lifecycle](../KA_CLI_USAGE.md#ka-workshop--workshop-lifecycle).

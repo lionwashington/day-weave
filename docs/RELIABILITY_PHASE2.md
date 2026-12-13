@@ -6,8 +6,8 @@ For the subsequent real-native canary and primary-worktree reconciliation, see
 This document records development and isolated tests. Production installation
 was subsequently authorized and completed; see the
 [deployment record](RELIABILITY_PREFLIGHT.md#production-deployment-record).
-Git integration is a separately authorized step after deployment. Unrelated
-primary-worktree changes remain outside this change.
+This is a historical report, not release ordering. Production requires a
+verified, published main before installation; see [CONTRIBUTING](../CONTRIBUTING.md).
 
 ## Codex snapshots
 

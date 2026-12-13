@@ -222,7 +222,7 @@ Run: `rm -f ~/.knowledge-assistant/state/paused`
 Report: "Knowledge capture resumed. Conversations will be captured and distilled normally."
 
 ### `/kb config`
-Read and display the current configuration from `~/.knowledge-assistant/config.yaml`.
+Read and display the current configuration from `~/.knowledge-assistant/config/config.yaml`.
 
 ### `/kb` (no args)
 Show a brief help message listing all available subcommands.

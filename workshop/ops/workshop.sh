@@ -3,7 +3,7 @@
 # independent CC processes, each in its own tmux pane + cwd, talking to the
 # owner through the telegram-channel daemon).
 #
-# Verbs (P2 startup convergence, docs/P2_STARTUP_CONVERGENCE.md §6):
+# Verbs (P2 startup convergence, docs/KA_CLI_USAGE.md):
 #   ka workshop [--pane|--window]
 #       bare = `ka workshop start` (no name): launch every mate with default=true.
 #   (daemon lifecycle is NOT here — use `ka channel start|stop|restart|status`.)
@@ -44,7 +44,6 @@
 # each agent from a Channel with `to <name>: …`; bare messages use sticky routing.
 #
 # Env:
-#   KA_CHANNEL_PORT  telegram-channel daemon port (default 9877)
 #   OPS_CONFIG       override workshop.yaml path
 set -euo pipefail
 
@@ -55,7 +54,19 @@ unset KA_CODEX_UPGRADE_ON_RESTART
 
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 source "$KA_HOME/shared/ops/common.sh"
-# shellcheck source=../lib/tmux-helpers.sh
+# Handle help before config resolution, the managed socket check or any
+# dispatch. In particular, an ignored flag must not fall through to start.
+if [ "${1:-}" = help ]; then exec "$KA_SHARED_DIR/help.sh" workshop; fi
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) exec "$KA_SHARED_DIR/help.sh" workshop ;;
+    esac
+done
+if [ "${1:-}" = attach ] && [ "$#" -ne 1 ]; then
+    log_err "usage: ka workshop attach"
+    exit 2
+fi
+# shellcheck source=tmux-helpers.sh
 source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
 # shellcheck source=runtimes/dispatch.sh
 source "$KA_RUNTIMES_DIR/dispatch.sh"
@@ -124,7 +135,7 @@ for arg in "$@"; do
         --model)          : ;;
         --pane)           LAYOUT="pane" ;;
         --window)         LAYOUT="window" ;;
-        --*)              log_warn "unknown flag: $arg" ;;
+        -*)               log_err "unknown flag: $arg (try: ka workshop --help)"; exit 2 ;;
         *)
             if [ "$prev_arg" = "--model" ]; then SWITCH_MODEL="$arg"
             elif [ "$prev_arg" = "--only" ]; then ONLY="$arg"
@@ -211,12 +222,12 @@ build_channel_cmd() {
 # ---- parse config (shared by all verbs) -------------------------------------
 CONFIG="$(resolve_workshop_config)"
 if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
-    log_err "no workshop config found (set OPS_CONFIG or create ~/.knowledge-assistant/workshop.yaml)"
+    log_err "no workshop config found (set OPS_CONFIG or create $KA_CONFIG_DIR/workshop.yaml)"
     exit 3
 fi
 case "$CONFIG" in
     "$KA_CONFIG_DIR/workshop.example.yaml")
-        log_warn "using repo template $CONFIG — create ~/.knowledge-assistant/workshop.yaml for personal layout" ;;
+        log_warn "using example template $CONFIG — create $KA_CONFIG_DIR/workshop.yaml for personal layout" ;;
 esac
 
 tmux_require
@@ -313,8 +324,7 @@ find_pane_by_channel() {
     local channel="$1"
     # -s = all panes in THIS session (every window). NOT -a: that lists EVERY
     # session server-wide (ignoring -t) and would cross-match another session's
-    # channel — a dangerous mis-kill (e.g. killing the real `workshop` ka-dev2
-    # pane when targeting a same-named channel in another session).
+    # channel, potentially stopping a same-named pane in a different session.
     "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{pane_id} #{@ka_channel}' 2>/dev/null \
         | awk -v c="$channel" '$2==c{print $1; exit}'
 }
@@ -508,7 +518,7 @@ cmd_start() {
         else log_ok "ka workshop: all CCs already running in session '$SESSION'"; fi
     else
         echo ""
-        log_ok "ka workshop start: launched (attach: tmux attach -t $SESSION)"
+        log_ok "ka workshop start: launched (attach: ka workshop attach)"
         log_dim "owner routes via Channel: 'to <name>: …'  (bare messages use sticky routing)"
     fi
 }

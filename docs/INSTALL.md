@@ -3,7 +3,16 @@
 [中文版](zh/INSTALL.md)
 
 Set up automatic conversation capture, MCP tools, scheduled jobs, and the
-Telegram workshop. This is the single canonical, as-built install guide.
+Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md).
+
+**Choose one service owner before starting anything.** For unattended Linux
+(systemd) or macOS (system LaunchDaemons), use [managed v2](components/service-design.md).
+Stage code and private configuration only, then follow that runbook instead of
+standalone start, full `--switch` or `ka cron install`. For no local KB use
+`./install.sh --without-kb --dry-run`, then omit only `--dry-run`. This persists
+`config/kb-disabled`; it does not delete old data, subscriptions or running jobs.
+Follow [conversion steps](components/service-design.md#optional-knowledge-services)
+on existing hosts. Production releases must follow [CONTRIBUTING](../CONTRIBUTING.md).
 
 ## How install works (design ↔ runtime)
 
@@ -26,8 +35,8 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 
 ## Prerequisites
 
-- **Claude CLI** (`claude`) — the agent runtime KA drives.
-- **Node.js** >= 20 — runs the MCP servers, hooks, and the telegram daemon.
+- **Runtime**: install and authorize your choice of Claude Code, Codex or [Antigravity](components/workshop-antigravity.md).
+- **Node.js** >= 22.5 — runs the MCP servers, hooks, and the telegram daemon.
 - **pnpm** >= 9 — builds the TypeScript packages.
 - **uv** — builds the Python MCP venvs (`hkprop`, `ibkr`). Only needed if you
   use those MCPs.
@@ -38,7 +47,7 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 ```bash
 git clone <repo-url> knowledge-assistant
 cd knowledge-assistant
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
@@ -68,7 +77,7 @@ All paths below are relative to `KA_HOME` (`~/.knowledge-assistant`).
 | Component | Runtime path | How it's built |
 |-----------|--------------|----------------|
 | `ka` CLI + ops scripts | `shared/bin/ka`, `{shared,workshop,channels,cron,kb}/ops/` | plain copy (self-locating; no repo dep) |
-| Node MCP: kb, market | `kb/mcp/{kb,market}/index.mjs` | esbuild `--bundle` single file |
+| Node MCP: kb, market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` single file |
 | Node MCP: opennutrition | `kb/mcp/opennutrition/` | build + copy (native sqlite + dataset) |
 | Python MCP: ibkr, hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` wheel → install into venv |
 | Channel daemons (telegram + lark) | `channels/{telegram,lark}-daemon/` | esbuild `--bundle` + scripts (no secrets) |
@@ -146,7 +155,7 @@ ka help
 ## Step 4: Telegram-channel daemon
 
 The daemon is an independent background process that bridges your Telegram DMs
-with one or more agent-runtime sessions (Claude Code or Workshop-owned Codex).
+with one or more agent-runtime sessions (Claude Code, Codex or Antigravity).
 It holds the bot token at a single exit point — **agent processes never touch
 the token**. (This replaces the retired
 Claude Code Telegram *plugin*; do not use `/plugin install telegram` or
@@ -182,18 +191,9 @@ channels:
    port. The daemon **fails closed** — an empty/missing token or owner id means it
    will not start (run `ka doctor` to surface a misconfiguration).
 
-4. The daemon is normally started for you by `ka workshop` (Step 5). To run it
-   standalone:
-
-```bash
-~/.knowledge-assistant/channels/telegram-daemon/start.sh    # idempotent
-~/.knowledge-assistant/channels/telegram-daemon/status.sh   # health check
-curl -s 127.0.0.1:9877/api/status | python3 -m json.tool
-```
-
-**Security:** only messages from `owner_chat_id` are processed; the `reply` tool
-always sends back to the owner (a compromised CC can't redirect it); `secrets.yaml`
-should be `chmod 600` and is gitignored. CC processes never see the token.
+4. **Standalone only:** after configuring the active adapter, run
+   `ka channel start` and `ka channel status`. Workshop does not start it.
+   Keep credentials private (0600). Never share raw status dumps.
 
 ### Optional native services and attachment inbox (before starting Workshop)
 
@@ -204,10 +204,8 @@ start/cron steps below or use `--switch` to stage a new managed host.
 The profile is opt-in; activation requires a separate, reviewed host action.
 An upgrade of a legacy installation never retires existing owners automatically.
 
-Use [native services](components/native-services.md) for unattended boot on
-Linux (systemd system units) or macOS (system-domain LaunchDaemons, **not**
-LaunchAgents). This is opt-in. The installer ships the renderer, never
-installs system jobs, enables privileged access or selects a manager.
+The [legacy v1 renderer](components/native-services.md) is not the
+installation path for a new host.
 
 For deployments using Copyparty follow the [standard provisioning, boot and
 acceptance procedure](components/copyparty-inbox.md#standard-linux-deployment).
@@ -220,6 +218,10 @@ Do not transfer the old machine's service credentials.
 
 ## Step 5: First launch — `ka workshop`
 
+Check `ka workshop --help` and `ka workshop startup-plan`. For managed
+hosts wait for default recovery and run `ka workshop check-defaults`.
+For standalone hosts select **one** layout after starting Channel:
+
 ```bash
 ka workshop                 # bring the workshop up (split-pane layout)
 ka workshop --window        # one tmux window per CC instead of panes
@@ -229,8 +231,8 @@ ka workshop --dry-run       # preview the layout without launching
 `ka workshop` starts every mate declared with `default: true` in
 `~/.knowledge-assistant/config/workshop.yaml` (seeded from
 `config/workshop.example.yaml` on first install — edit it to declare your
-panes/cwds), each as an independent configured runtime (`cc` or `codex`) in its
-own tmux pane + cwd. Route to a mate from Telegram with
+panes/cwds), each as an independent configured runtime (`cc`, `codex` or `antigravity`) in a tmux pane. Workdirs may be shared;
+pin separate Codex threads when sharing a directory. Route to a mate from Telegram with
 `to <name>: <message>`.
 
 For a Codex mate, Workshop owns a per-mate loopback App Server. It resumes the
@@ -238,6 +240,9 @@ latest exact-cwd session (or an explicitly configured same-cwd thread). If no
 session exists, the TUI creates the canonical thread and Workshop adopts it;
 Channel registration is promoted after the rollout becomes resumable so a fresh
 session receives the same streaming behavior as a resumed one.
+
+From a plain host terminal run `ka workshop attach`. Detach with **Ctrl-b d**.
+Managed Workshop has a dedicated socket: plain tmux can report “no sessions”.
 
 Useful verbs:
 
@@ -278,7 +283,7 @@ After verifying the switch is healthy, optionally reclaim the old layout:
 ./install.sh --cleanup-old         # remove old daemon dir + .pre-switch backups (irreversible)
 ```
 
-## Step 7: Scheduled jobs — `ka cron install`
+## Step 7 (standalone only): Scheduled jobs — `ka cron install`
 
 KA's cron jobs (e.g. `kb-distill`, `daily-brief`) are declared in
 `~/.knowledge-assistant/config/cron.yaml` and materialized into OS-level
@@ -299,7 +304,7 @@ legacy `com.knowledge-assistant.ka.{kb-distill,daily-brief}` plists). See
 ## Step 8: Verify
 
 ```bash
-ka status        # <1s health summary: tmux / telegram daemon / mates / cron
+ka status        # health summary: tmux / telegram daemon / mates / cron
 ka doctor        # deeper diagnostics + fix hints; exit 1 if issues found
 ```
 
@@ -319,7 +324,7 @@ to access Google Workspace.
 ```bash
 brew install gogcli
 gogcli auth credentials set /path/to/client_secret.json   # Desktop-app client JSON from Google Cloud Console
-gogcli auth add your@gmail.com                            # opens browser OAuth; repeat per account
+gogcli auth add user@example.invalid                            # opens browser OAuth; repeat per account
 gogcli auth list                                          # verify
 ```
 
@@ -346,15 +351,11 @@ Some MCPs need keys/credentials. They live in
 `~/.knowledge-assistant/config/secrets.yaml` (gitignored — never commit):
 
 ```bash
-cp config/secrets.example.yaml ~/.knowledge-assistant/config/secrets.yaml
+(umask 077; cp -n config/secrets.example.yaml ~/.knowledge-assistant/config/secrets.yaml)
+chmod 600 ~/.knowledge-assistant/config/secrets.yaml
 ```
 
-```yaml
-amap_api_key: your_amap_api_key   # https://lbs.amap.com/  (weather/maps/navigation)
-coros:                            # fitness tracker sync
-  email: your@email.com
-  password: your_password
-```
+Edit only required keys on the host. COROS wellness uses official OAuth. Never paste tokens into reports, logs or workspaces.
 
 If a key is missing, the corresponding feature is skipped.
 
@@ -415,11 +416,10 @@ memory/ = knowledge_base_path/    # ~/knowledge-base/ by default
 
 ## Custom config (optional)
 
-All settings have defaults — you do **not** need a config file to start. To
-customize, copy and edit:
+Review the installed config. Only seed a missing file; configure private credentials separately:
 
 ```bash
-cp config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
+cp -n config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 ```
 
 | Setting | Default |
@@ -433,16 +433,14 @@ cp config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 
 ## Migrating to a new machine
 
-1. `git clone <repo> && cd knowledge-assistant && pnpm install && pnpm build`
-2. `./install.sh --dry-run` then `./install.sh`
-3. Put `ka` on PATH (Step 3)
-4. Bring these from the old machine:
-   - `~/.knowledge-assistant/config/secrets.yaml` (API keys + `channels.<kind>` daemon token/owner)
-   - `~/.knowledge-assistant/config/cron.yaml` and `config/workshop.yaml`
-   - Knowledge base repo (`git clone`)
-   - Google OAuth credentials (`~/Library/Application Support/gogcli/`)
-5. `ka workshop` → `ka cron install` → `ka doctor`
-6. `brew install gogcli && gogcli auth add your@gmail.com` for `/mail` and `/calendar`
+1. Build the published release and stage it on the new host (Steps 1–3).
+2. Restore reviewed settings and workspaces separately. Check ownership,
+   paths, model/session bindings and KB profile. Use private credential
+   provisioning and reauthorize clients as needed; never commit keyrings.
+3. Before activating, drain the old deployment and disable duplicate polling
+   and scheduling. Keep rollback material private.
+4. Start **one** profile. Verify `ka status`, `ka doctor`, `ka workshop attach`,
+   a real round trip and the next scheduled execution separately.
 
 ## Testing
 

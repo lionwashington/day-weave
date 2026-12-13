@@ -30,21 +30,17 @@ curl -LsSf https://astral.sh/uv/install.sh | sh                # uv (python MCP 
 
 `./install.sh` has a dependency precheck at the top that clearly warns about anything missing.
 
-### WSL2 note (cron daemon)
+### WSL2
 
-WSL doesn't auto-start cron by default. Pick one:
-- `sudo service cron start` (manually on each boot, or add it to your shell profile);
-- or write `[boot]\nsystemd=true` in `/etc/wsl.conf`, restart WSL, and let systemd launch cron.
-
-Without cron: the daemon self-heal patrol + scheduled tasks (daily-brief/distill) won't run, but manually sending/receiving Lark messages is unaffected.
-
----
+Managed mode requires working systemd as PID 1 and the other host
+prerequisites. Without systemd, choose standalone and ensure cron is running
+for scheduled work. Neither profile runs during a stopped WSL instance.
 
 ## 2. Get the Code + Build
 
 ```bash
 git clone <repo-url> knowledge-assistant && cd knowledge-assistant
-pnpm install
+pnpm install --frozen-lockfile
 # pnpm 10+ blocks native build scripts by default; rerun esbuild's (needed for the daemon/MCP bundling):
 pnpm rebuild esbuild
 pnpm build            # produces dist for hooks/core/opennutrition etc. (needed by install's deploy step)
@@ -62,97 +58,50 @@ pnpm build            # produces dist for hooks/core/opennutrition etc. (needed 
 
 ---
 
-## 4. Install (channel = lark)
+## 4. Stage one active adapter
 
 ```bash
-# --channel-kind=lark: make lark the ACTIVE daemon (persisted to config/config.yaml).
-# This full install deploys both daemons; only the active one starts. Use
-# --only lark-daemon for a Lark-only update.
-# --switch: point ka's symlink/cron/hooks/skills at runtime and start the daemon.
-./install.sh --channel-kind=lark --switch
+./install.sh --channel-kind=lark --dry-run
+./install.sh --channel-kind=lark
+export PATH="$HOME/.knowledge-assistant/shared/bin:$PATH"
+ka workshop --help
 ```
 
-This full install deploys ka+ops / the various MCPs / hooks / skills / **both channel daemons**;
-write `channel_kind: lark` into `~/.knowledge-assistant/config/config.yaml`; start **only** the lark daemon.
-(On Linux the cron switch goes through the crontab backend and doesn't touch launchd.)
+For a new [no-KB installation](components/service-design.md#optional-knowledge-services)
+add `--without-kb` to both commands. Edit the installed `config/workshop.yaml`
+and configure Lark privately as described in [Lark setup](channels/lark/SETUP.md).
+The installer never provisions real credentials. Keep `config/secrets.yaml` mode
+0600. Only one adapter should own polling; review the old owner before switching.
 
-Then **fill in the real Lark credentials** (the daemon fails closed until they are set):
+## 5. Choose one lifecycle
 
-```bash
-$EDITOR ~/.knowledge-assistant/config/secrets.yaml
-# under channels.lark: self_open_id, groups{ "oc_groupid": { "name":"…", "webhook_url":"…" } }
-# (non-secret port/tuning live in ~/.knowledge-assistant/config/config.yaml under channels.lark)
-~/.knowledge-assistant/channels/lark-daemon/stop.sh
-~/.knowledge-assistant/channels/lark-daemon/start.sh
-curl -s http://127.0.0.1:9876/api/status | python3 -m json.tool   # ok:true + lark statusFields
-```
+* **Managed systemd**: follow the [v2 runbook](components/service-design.md).
+  Preview `ka services plan` and review the proposed jobs before activating
+  them. The native recovery job starts defaults. Check `ka services doctor`.
+  Do not add a crontab watchdog or run standalone installation commands.
+* **Standalone**: after configuration, start `ka channel start`, optionally
+  `ka kb start`, then `ka workshop`. To register client hooks or skills,
+  review the appropriate [component switch](INSTALL.md) first.
 
----
+From a host terminal use `ka workshop check-defaults`, `ka channel status`
+and `ka workshop attach`. Detach with Ctrl-b d. The managed tmux server
+does not use your terminal's default socket.
 
-## 5. Start workshop (mates on lark)
+## 6. Scheduled tasks
 
-```bash
-ka workshop          # each mate pane connects to the active daemon (lark, from config/config.yaml)
-```
-
-The active daemon comes from `config/config.yaml channel_kind` (set above) — **no env var needed,
-on any command**. In the group, use `to <channel name>: …` to target. A bare message
-uses the most recently selected single target; if none exists, the daemon asks you to choose.
-
-> To switch the active daemon later: `./install.sh --channel-kind=telegram` (rewrites
-> `config/config.yaml`), then restart the workshop. Both daemons are already deployed, so no
-> redeploy is required.
-
-> To manually attach just one CC (without workshop):
-> ```bash
-> claude mcp add --transport http --scope local lark-channel "http://127.0.0.1:9876/mcp?name=main"
-> claude --dangerously-skip-permissions --dangerously-load-development-channels "server:lark-channel"
-> ```
-
----
-
-## 6. Scheduled Tasks (crontab backend)
-
-```bash
-# edit config/cron.yaml (daily-brief/distill etc.), then:
-ka cron install        # on Linux it automatically uses the crontab backend (detect_backend → crontab)
-ka cron list           # see installed jobs (marked # ka-cron:<name> in crontab)
-crontab -l             # view the crontab lines directly
-```
-
-Make sure the cron daemon is running (see §1's WSL note).
-
-### Lark daemon self-heal (recommended)
-
-The lark daemon needs a supervisor so it auto-revives if it ever dies (the old
-standalone setup had a `* * * * * start.sh` cron; the deployed daemon
-needs the equivalent). Add it as a `ka cron` job — its `start.sh` is idempotent
-(no-op when already up):
-
-```bash
-ka cron add --name lark-daemon --schedule "every 1m" --kind shell \
-  --command "$HOME/.knowledge-assistant/channels/lark-daemon/start.sh >> $HOME/.knowledge-assistant/channels/lark-daemon/supervisor.log 2>&1" \
-  --description "lark-channel daemon self-heal: idempotent start every 1 min"
-ka cron install            # materializes to crontab (Linux) — `crontab -l` shows the # ka-cron:lark-daemon line
-ka cron run lark-daemon    # foreground test (should report the daemon already up)
-```
-
-> Note: `ka cron` schedules use a DSL (`every 1m`, `daily 07:00`, …), **not** raw
-> cron syntax (`* * * * *` is rejected). On Linux `ka cron install` selects the
-> crontab backend automatically. The job only fires while the OS cron daemon is
-> running (WSL: `sudo service cron start`, see §1).
-
----
+Use `ka cron help` and `ka cron list`. Managed hosts apply reviewed catalog
+edits through the native manager. **Standalone only**: `ka cron install`
+syncs the catalog to crontab. See the [cron manual](KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs).
+Verify execution separately from schedule registration.
 
 ## 7. End-to-End Verification
 
 1. In the group, **using your own account**, send `hello`; within a few seconds the corresponding CC receives it (with a lark source tag + `chat_id`).
 2. The CC calls `reply` (passing `chat_id`) → the group receives `**[#number-name]** …`.
 3. `to <another channel>: …` → routes to that CC.
-4. Restart the lark daemon (stop/start) → the CC **needs no restart and no touch**; the receive line reconnects automatically via re-adopt
-   (see docs/channels/telegram/ARCHITECTURE.md §6c/§6d; when downtime is < ~2.5s).
+4. After any approved restart, verify a real reply. Reconnection does not preserve interrupted turns.
 
-To run the tests without a real Lark: `cd channels/lark && pnpm test` (19 of them).
+For isolated adapter tests run `pnpm --dir channels/lark test`.
 
 ---
 
@@ -164,7 +113,7 @@ To run the tests without a real Lark: `cd channels/lark && pnpm test` (19 of the
 | `poll_errors_total` rising | lark-cli calls are failing: auth? `lark_cli_bin` path? chat_id? run that lark-cli command manually and read the error |
 | CC not receiving | ① was it sent from your own account (self_open_id) ② does config have that group's chat_id ③ does the daemon log show a dispatch ④ is the CC actually connected (does /api/status's channels_online list that name) |
 | Can receive but can't reply | is the webhook_url correct, is the custom bot still in the group; check the daemon log for `reply failed` |
-| cron not firing | the cron daemon isn't running (WSL: `sudo service cron start`); does `crontab -l` have a `# ka-cron:` line |
+| standalone cron not firing | the cron daemon isn't running (WSL: `sudo service cron start`); does `crontab -l` have a `# ka-cron:` line |
 | node/pnpm not found (in cron) | cron-run.sh already sources nvm; confirm `~/.nvm/nvm.sh` exists |
 
 ---
@@ -173,7 +122,6 @@ To run the tests without a real Lark: `cd channels/lark && pnpm test` (19 of the
 
 | Item | macOS | Ubuntu |
 |---|---|---|
-| cron backend | launchd plist | **crontab** (`ka cron install` selects automatically) |
-| channel daemon | telegram@9877 (default) | lark@9876 (`./install.sh --channel-kind=lark`; the active kind is persisted to `config/config.yaml channel_kind`, no env needed afterwards) |
-| `macos-automator` MCP | present | skipped (not installed on Linux) |
-| install launchctl section | runs | auto-skipped (Darwin only) |
+| managed jobs | system LaunchDaemons | systemd services/timers |
+| standalone scheduler | LaunchAgents | crontab |
+| active channel | Telegram or Lark | Telegram or Lark |

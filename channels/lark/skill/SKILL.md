@@ -128,25 +128,15 @@ Invoke this skill when the user says any of:
 
 ### Step 1 — Check status
 
-```bash
-~/.knowledge-assistant/channels/lark-daemon/status.sh
-```
+Use `ka channel status` and confirm the active kind is Lark. On managed
+hosts also use `ka services doctor`. An HTTP response alone cannot prove
+polling or delivery. Inspect only needed counters; do not post raw logs.
 
-- Exit 0 + JSON → daemon alive, problem is elsewhere (see Step 3)
-- Exit 1 → daemon dead, go to Step 2
+### Step 2 — If unavailable
 
-### Step 2 — Start daemon if dead
-
-```bash
-~/.knowledge-assistant/channels/lark-daemon/start.sh
-```
-
-This is **idempotent and safe to run anytime**:
-- If already up: prints `✓ already running` + status JSON, exits 0
-- If down: double-forks into background, waits up to 5s for HTTP to come up, prints status, exits 0
-- If failed to start within 5s: prints `✗ failed to start`, tails the launch log, exits 1
-
-After successful start, tell the user: **"the daemon is up, but you need to restart the Claude Code session for the MCP HTTP connection to be re-established"** — Claude Code only initiates MCP connections at session start, not on demand.
+Diagnose before changing state. Only with explicit authorization, drain
+active work and use `ka channel start` or `ka channel restart` from the
+host terminal. Verify registration and actual delivery separately.
 
 ### Step 3 — If daemon is alive but messages still don't flow
 
@@ -162,7 +152,7 @@ Common causes:
 | **Message dispatched but doesn't surface in the conversation** | 🔴 Top suspect: a **non-string field** in the notification meta (silently dropped by Claude Code) | Check whether the dispatch's `params.meta` is all-string; the historical culprit was the numeric `channel_number` |
 | Suspected double-delivery across multiple same-named sessions | Multiple same-named sessions each have an independent consumer (rare, usually 2 clients with the same name) | Normally only 1 consumer surfaces; use different names at startup to avoid it |
 | `poll_errors_total > 10` | Lark API issue | `tail -30 ~/.knowledge-assistant/channels/lark-daemon/channel.log` for `fetch failed` |
-| Recent Lark messages missing | Watermark advanced past them | Check `watermarks`; edit `~/.knowledge-assistant/channels/lark-daemon/state.json` to roll it back (note `recent_msg_ids` also dedups) |
+| Recent Lark messages missing | Watermark advanced past them | Inspect watermarks and deduplication state privately. Do not edit or replay automatically. |
 
 ## Diagnostic commands
 
@@ -182,15 +172,13 @@ ps -ef | grep -E "node.*lark-daemon/daemon.mjs|flock.*daemon.lock" | grep -v gre
 # Who holds the flock
 fuser ~/.knowledge-assistant/channels/lark-daemon/.daemon.lock
 
-# Force-restart (kill and re-launch)
-~/.knowledge-assistant/channels/lark-daemon/stop.sh && sleep 1 && ~/.knowledge-assistant/channels/lark-daemon/start.sh
 ```
 
 ## Architecture rationale (FYI)
 
 Full design is in **`docs/channels/lark/ARCHITECTURE.md`**. Key points:
 
-- **Why a standalone HTTP daemon**: the old version was a stdio MCP child process spawned by Claude Code; a session restart/compact closes stdin → the server dies silently and isn't auto-respawned. Now an independent process with ppid=1, cron checks every minute, self-heals within ≤60s.
+- **Why a standalone HTTP daemon**: the old version was a stdio MCP child process spawned by Claude Code; a session restart/compact closes stdin → the server dies silently and isn't auto-respawned. The independent process uses the configured lifecycle owner.
 - **Why deliver to all same-named sessions (not owner-only)**: a single Claude process opens **two** connections — the tool client + the `--dangerously-load-development-channels` notification consumer. The consumer isn't necessarily the owner, so owner-only delivery may not surface. Delivering to all same-named → the consumer one receives it.
 - **Why parallel + timeout delivery**: with sequential await, a half-dead session ahead would stall and block the live consumer behind it (head-of-line).
 - 🔴 **Why meta must be all-string**: Claude Code's channel consumer **silently drops the entire notification** for non-string fields in meta (historical culprit: the numeric `channel_number`).
@@ -202,11 +190,11 @@ Full design is in **`docs/channels/lark/ARCHITECTURE.md`**. Key points:
 ## What NOT to do
 
 - ❌ **Don't casually restart the daemon** (see the commandment at the top) — it breaks the SSE notification stream of connected clients and forces restarting the clients too
-- ❌ Don't run `daemon.sh` directly — use `start.sh`
+- ❌ Don't run `daemon.sh` directly — use the active service owner via `ka channel`
 - ❌ Don't start a second daemon by editing config — flock prevents it
-- ❌ Don't `kill -9` unless graceful shutdown failed — use `stop.sh` first
+- ❌ Don't `kill -9` unless graceful shutdown failed — use the service owner
 - ❌ **Don't force-close a superseded old owner's connection** (at the code level) — it triggers 404→reconnect→flap
 - ❌ 🔴 **Don't put any non-string field (number/object) into the notification `params.meta`** — Claude Code will silently drop the entire notification. To carry a number, use `String(n)`
 - ❌ **Don't use `request`-style ping for probing** — it falsely kills the consumer that doesn't answer ping (v0.6.2 uses write-only `notification` for probing; read §rationale before changing it)
 - ❌ Don't modify `state.json` casually — only rolling back `last_seen_msg_time` together with `recent_msg_ids` truly replays
-- ❌ Don't add to systemd/PM2 — cron supervisor is intentional (WSL, no root)
+- ❌ Do not duplicate native service supervision with a second owner.

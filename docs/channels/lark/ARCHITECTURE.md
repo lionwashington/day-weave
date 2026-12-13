@@ -21,7 +21,7 @@ The earliest v0.1 was a **stdio MCP server** spawned by Claude Code as a child p
 From v0.2 onward it became a **standalone HTTP daemon** (listening on `127.0.0.1:9876`):
 - The process has ppid=1, independent of the Claude Code lifecycle; `/exit`, `/compact`, and Claude crashes don't affect it
 - `flock` singleton ensures only one instance
-- cron `* * * * * start.sh` checks every minute, so any death self-heals within ≤60s
+- Managed hosts use [native services](../../components/service-design.md), not an additional cron poller.
 - Trade-off: Claude Code only actively connects to the MCP **at session startup**, so if the daemon isn't up at that moment the connection fails (the skill handles this transition)
 
 ## 3. Data Flow

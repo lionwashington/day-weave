@@ -5,60 +5,50 @@
 
 `ka` is the command-line entry point of Knowledge Assistant, used to:
 
-- start/stop the **workshop** — a set of mutually independent Claude Code or Codex
-  runtime processes, each running in its own tmux pane + its own cwd and conversing
-  through the active Channel daemon;
+- manage independent Claude Code (`cc`), `codex` and `antigravity` mates via Telegram or Lark;
 - run health diagnostics (`ka status` / `ka doctor`);
 - manage declarative **cron** scheduled jobs (`ka cron`);
 - trigger background knowledge-base distillation (`ka kb distill`).
 
-> **mate = an independent runtime process**, not a subagent inside another agent. Each mate has an independent cwd,
-> `KA_CHANNEL`, process and runtime session; they share no context. The pane / window layout is a purely visual choice.
-> The user routes a message to a specific mate in Telegram with `to <name>:` or `to <number>:` (no prefix →
-> `main`).
-
----
+Each mate has a separate process, channel and runtime binding. Workdirs may be shared;
+files in them are shared too. Bind different Codex threads in a shared cwd rather
+than relying on latest. Route explicitly with `to <name>:` or `to <number>:`;
+unprefixed Telegram messages can follow a previous selection.
 
 ## Installation
 
-`ka` is a standalone bash script — no compilation, no npm needed. Runtime deployment is handled by the top-level `install.sh`;
-after deployment `ka` runs from `~/.knowledge-assistant/shared/bin/ka`. In development you can symlink the
-`shared/bin/ka` from the repo directly:
-
-```bash
-# symlink into ~/.local/bin
-ln -sf <repo>/shared/bin/ka ~/.local/bin/ka
-
-# confirm ~/.local/bin is on PATH
-echo "$PATH" | tr ':' '\n' | grep -q "$HOME/.local/bin" \
-    || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-```
-
-Verify:
-
-```bash
-ka help
-```
-
-> Dependencies: `bash ≥ 3.2` (the macOS default works), `tmux`, `curl`, `python3`, `node`.
-
----
+Follow the [install guide](INSTALL.md). Put the **installed**
+`~/.knowledge-assistant/shared/bin/ka` on PATH. Do not point a production
+symlink at a checkout. Use `ka help` to verify the CLI.
 
 ## Quick start
 
+From a normal terminal on the host, using the installation account:
+
 ```bash
-ka workshop        # start the whole workshop (default split-pane layout, all on one screen)
-ka status          # confirm overall: ✅ healthy
-# …work as usual; the user routes to each CC from Telegram with `to <name>:`…
-ka workshop stop   # wrap up
+ka workshop --help        # also works before configuration
+ka status
+ka workshop attach        # join an existing session, never starts mates
 ```
+
+Detach with **Ctrl-b**, then **d**. Do not stop the session to disconnect.
+Managed v2 runs tmux on its own socket under `$KA_STATE_DIR/service-tmux`.
+Plain tmux may show **no sessions**. Leave any other tmux first, then use
+`ka workshop attach` (also works standalone). If there is still no session,
+check `ka services status`, `ka services doctor`, `ka workshop startup-plan`
+and `ka workshop check-defaults`. A paused or empty Workshop may have no
+session. Do not change the global socket or start a second server.
+
+For a configured **standalone** installation with no running server, use
+`ka channel start`, optionally `ka kb start`, then `ka workshop`.
+For managed deployments [follow the native runbook](components/service-design.md).
 
 **Common-scenario cheat sheet**:
 
 | Scenario | Command |
 |---|---|
 | Start all default mates (split-pane, one screen) | `ka workshop` |
-| Start all default mates (one window per CC) | `ka workshop --window` |
+| Start all default mates (one window per mate) | `ka workshop --window` |
 | Start a single already-declared mate | `ka workshop start <name>` |
 | Temporarily register and start a new mate | `ka workshop spawn-mates <name> <workdir>` |
 | Stop the whole workshop | `ka workshop stop` |
@@ -68,7 +58,7 @@ ka workshop stop   # wrap up
 | Restart the channel daemon (CCs re-adopt) | `ka channel restart` |
 | Check / edit the channel daemon | `ka channel status` / `ka channel config` |
 | Check / restart the kb retrieval daemon | `ka kb status` / `ka kb restart` |
-| Something feels off (<1s) | `ka status` |
+| Check health | `ka status` |
 | Deep consistency diagnostics | `ka doctor` |
 
 ---
@@ -86,17 +76,26 @@ ka workshop [<verb>] [<name> [<workdir>]] [flags]
 
 | Form | Semantics |
 |---|---|
+| `ka workshop help`, `-h`, `--help` | print usage without launching or stopping anything |
+| `ka workshop attach` | attach to the exact configured session on the correct socket |
+| `ka workshop startup-plan` | read the default selection as JSON |
+| `ka workshop check-defaults` | check defaults without launching; use exit status, not a fixed count |
+| `ka workshop restore-defaults` | restore missing defaults serially; respect managed pauses |
+| `ka workshop runtime-status <name>` | inspect configured and active runtime and session |
+| `ka workshop new-session <name> --dry-run` | preview [Codex thread rotation](components/workshop-session-switch.md) |
+| `ka workshop switch-runtime <name> <codex or antigravity> --dry-run` | preview [a runtime switch](components/workshop-antigravity.md) |
+| `ka workshop peek <name> [lines]` / `poke <name> <keys…>` | read private pane text / send recovery keystrokes deliberately |
 | `ka workshop` (bare) | = `ka workshop start` (no name): start all `default=true` mates |
-| `ka workshop start [<name>]` | no name → start all default mates; `<name>` → start a single **declared** mate (if already running, just report, don't rebuild). Pure launcher, won't register a new mate |
+| `ka workshop start [<name>]` | no name → start all default mates; `<name>` → start a single **declared** mate (checks an existing pane without rebuilding it). Pure launcher, won't register a new mate |
 | `ka workshop stop [<name>]` | no name → stop the whole workshop (kill the session); `<name>` → stop only that pane |
 | `ka workshop status` | backwards-compatible alias for `ka status` |
-| `ka workshop restart [<name>]` | no name → restart the **whole** workshop (stop all → start all; run from a plain terminal); `<name>` → restart a single mate's pane. ⚠️ See the warning below |
+| `ka workshop restart [<name>]` | no name → restart the **whole** workshop (stop all → start defaults; run from a plain terminal); `<name>` → restart a single mate's pane. ⚠️ See the warning below |
 | `ka workshop spawn-mates <name> [<workdir>]` | with `<workdir>` → register and start; without → equivalent to `start <name>` |
 | `ka workshop remove-mate <name>` (alias `remove`) | the inverse of spawn-mates: stop the agent's pane if running, then delete its entry from `workshop.yaml`. An optional `main: true` alias is removable; `--dry-run` previews; interactive `[y/N]` confirm unless `--yes` |
 
 `ka workshop` does **not** manage the channel daemon — it only warns if the daemon is down (the panes don't depend on it to launch). Daemon lifecycle lives in [`ka channel`](#ka-channel--the-channel-daemon).
 
-**Flags** (shared by all verbs):
+**Start flags** (not universal):
 
 | Flag | Effect |
 |---|---|
@@ -111,8 +110,24 @@ ka workshop [<verb>] [<name> [<workdir>]] [flags]
 
 Each Codex mate gets a Workshop-owned loopback App Server. With no explicit
 thread ID, Workshop resumes the newest session whose recorded cwd exactly matches
-the mate cwd. `args: [resume, <thread-id>]` selects a specific same-cwd thread;
+the mate cwd. A block `args:` list with separate `- resume` and `- <thread-id>` lines selects a specific same-cwd thread;
 legacy `resume --last` and `resume latest` forms select the latest match.
+Use block syntax (the Workshop reader does not parse inline arrays).
+Replace the placeholder locally; never publish a real session identifier:
+
+```yaml
+session: workshop
+runtime: codex
+mates:
+  - name: reviewer
+    cwd: ~/workspace/demo
+    args:
+      - resume
+      - <thread-id>
+```
+
+A binding created by [new-session](components/workshop-session-switch.md)
+takes precedence over the startup fallback.
 
 If that cwd has no prior Codex session, startup does not fail and does not create a
 hidden Channel-only conversation. Workshop starts the TUI normally, adopts the
@@ -165,7 +180,7 @@ exits before the real sidecar starts; no new resident supervisor is introduced.
 # bring up the whole workshop (split-pane, one screen)
 ka workshop
 
-# one window per CC
+# one window per mate
 ka workshop --window
 
 # temporarily register and start a new mate (written into workshop.yaml, default=false)
@@ -175,7 +190,7 @@ ka workshop spawn-mates dev2 ~/work/x
 ka workshop stop dev2
 
 # restart a stuck mate
-ka workshop restart ka-dev2
+ka workshop restart demo-reviewer
 
 # dry run: only print the commands, don't touch tmux
 ka workshop --dry-run
@@ -183,12 +198,9 @@ ka workshop --dry-run
 
 ### pane / window layout and isolation
 
-The layout is a **purely visual choice** and does not affect isolation: whether pane or window, each CC still has its own cwd
-(tmux `-c`), its own `KA_CHANNEL`, its own independent process, and zero cwd / context sharing.
-
-- **pane (default)**: split-panes tiled into window 0, with the pane border labeled with each one's channel name. Idempotency
-  is judged by each pane's `@ka_channel` user-option.
-- **window**: one window per CC. Idempotency is judged by the window index.
+Panes and windows are layouts, not security boundaries. Workshop sets each
+mate's cwd and identifies existing panes by channel. The default is tiled
+panes with channel labels; `--window` creates one window per mate.
 
 ### The dev-channels confirmation gate
 
@@ -219,39 +231,33 @@ reports actual readiness and `doctor` also checks deployment drift.
 legacy boot, scheduler installation or daemon keepalive instructions below
 on a v2 host. `ka cron run` remains an explicit manual execution.
 
-## Two resident daemons (standalone)
+## Resident daemons (standalone)
 
-The system runs **two** long-lived daemons, each addressed as `ka <subsystem> start|stop|restart|status`:
+| Subsystem | Default loopback port | Configuration |
+|---|---|---|
+| Channel | Telegram 9877 or Lark 9876 | `channels.<kind>.port` |
+| Optional KB | 7705 | `retrieval.daemon.port` |
 
-| Subsystem | Daemon | Port | Command | Config key |
-|---|---|---|---|---|
-| `ka channel` | telegram/lark comms bus (every CC↔CC and CC↔user message) | `9877` | `ka channel …` | `channels.<kind>.port` |
-| `ka kb` | LanceDB retrieval engine (the `kb_search` backend) | `7705` | `ka kb …` | `retrieval.daemon.port` |
-
-Both appear in `ka status` and `ka doctor`. Both self-heal: a 1-minute `ka cron` keepalive
-(`channel-daemon-keepalive` / `kb-retrieval-keepalive`) re-runs `ka channel start` / `ka kb start`
-(no-ops when already up via the port singleton), so a daemon that dies is back within a minute;
-`ka workshop` also ensures the channel daemon at session startup.
-
-> The command face drops the word "retrieval": `ka kb start|stop|restart|status`. The internals keep
-> their technical names — config section `retrieval:`, service id `kb-retrieval` in `/api/status`.
-
----
+Standalone recovery requires a separately configured scheduler. Do not assume a
+keepalive is installed. On a managed host, lifecycle verbs delegate to native
+services. [KB opt-out](components/service-design.md#optional-knowledge-services)
+persists across deployments; `ka kb status` then reports disabled rather than down.
 
 ## `ka channel` — the channel daemon
 
-All channel-daemon operations live here (formerly `ka daemon`; before that `ka workshop --restart-daemon`).
-`ka channel` always acts on the **active** daemon — the kind comes from `config/config.yaml`
+All channel-daemon operations live here (formerly `ka daemon`; before that the retired Workshop daemon flag).
+`ka channel` acts on the **active** daemon — the kind comes from `config/config.yaml`
 `channel_kind` (telegram | lark) and the port from that file's
 `channels.<kind>.port`. There is no per-command kind override;
-to switch kinds, run `./install.sh --channel-kind=telegram|lark` (or edit `config/config.yaml`)
-and restart.
+before changing kinds, drain work and stop the previous owner. Deploy the selected
+adapter and review the managed plan (or start the new standalone Channel).
+Rebind affected panes and test a real message.
 
 | Verb | Effect |
 |---|---|
 | `ka channel start` | start the active daemon (idempotent) |
 | `ka channel stop` | stop it |
-| `ka channel restart` | restart it — every CC **re-adopts automatically** (~2s blip, no relaunch needed) |
+| `ka channel restart` | restart the active daemon; verify registration and delivery afterwards |
 | `ka channel status` | health check; prints kind + port |
 | `ka channel config` | open `config/config.yaml` + `config/secrets.yaml` in `$EDITOR` (bot token / webhook in secrets, port in config); apply with `ka channel restart` |
 
@@ -262,8 +268,7 @@ ka channel restart         # reload (CCs re-adopt)
 ```
 
 > Use `ka channel restart` after deploying new daemon code (`./install.sh --only daemon`).
-> The CCs are **not** relaunched — channel-core re-adopts each CC's reconnect (no 404),
-> so inbound+outbound recover within the SSE retry window.
+> Panes need not restart for a normal reconnect. Verify the result with `ka status`.
 >
 > **Do not run that restart from a workshop pane while it is answering a Channel
 > message.** Re-adopt restores idle connections, but an in-flight Codex stream/final
@@ -280,8 +285,7 @@ ka channel restart         # reload (CCs re-adopt)
 
 `ka kb start|stop|restart|status` operate the shared dual-mode retrieval daemon,
 backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
-`embedding` (existing LanceDB hybrid) or `fts5` (low-memory SQLite lexical) as
-the default; `kb_search` may override the mode per call.
+`fts5` (SQLite lexical, default) or `embedding` (LanceDB hybrid, opt-in); `kb_search` may override the mode per call.
 
 | Verb | Effect |
 |---|---|
@@ -298,37 +302,17 @@ ka kb status               # is the kb retrieval daemon up & ready?
 ka kb restart              # reload it (warmup ~10-50s on cold start)
 ```
 
-> Self-heals via the 1-minute `ka cron` keepalive `kb-retrieval-keepalive` (re-runs `ka kb start`,
-> a no-op when already up); `ka status` / `ka doctor` also surface it when down. The daemon + its launch
-> scripts are deployed under `~/.knowledge-assistant/kb/mcp/kb` by `./install.sh --only node-mcp`.
-> Startup is non-blocking: it serves search as soon as the model loads and runs the index reindex in the
-> background (the reader hot-swaps on the manifest version bump).
+FTS5 does not warm an embedding model or run a startup vector reindex.
+Deploy only retrieval with `./install.sh --only kb-mcp`. See
+[retrieval](components/kb-retrieval.md) for refresh and fallback behavior.
 
-The same cluster also holds the index + distillation ops:
+## Telegram and Lark
 
-| Command | Effect |
-|---|---|
-| `ka kb reindex [--full] [--mode embedding\|fts5\|all]` | update one or both search indexes |
-| `ka kb distill [status]` | background distillation (see the dedicated section below) |
+The active Channel handles owner messages and inter-mate routing. Tool
+availability depends on the runtime and policy. See [Telegram](channels/telegram/README.md)
+and [Lark](channels/lark/README.md) for routing and authorization.
 
----
-
-## telegram-channel daemon
-
-All communication among the CCs in the workshop, and between a CC and the user, goes through a single
-**single-process telegram-channel daemon** (MCP-over-HTTP, default port **9877**), **not** the old telegram
-plugin. `ka workshop` automatically ensures the daemon is running at startup (unless `--skip-daemon`).
-
-- **CC → CC**: the `send_to_channel` tool, target = the other party's channel.
-- **CC → user**: the `reply` tool (replies to Telegram).
-- **user → CC**: route in Telegram with `to <name>:` or `to <number>:`.
-
-For the daemon's design, half-open connection diagnostics, and the A5 reconnect mechanism, see `channels/telegram/ARCHITECTURE.md` and
-`channels/telegram/ARCHITECTURE.md` (§5). Daemon status can be viewed with the `/telegram-channel` skill.
-
----
-
-## `ka status` — <1s health summary
+## `ka status` — health summary
 
 Read-only, no side effects; each item is checked independently without fail-fast.
 
@@ -345,23 +329,6 @@ ka status
 | telegram (channel daemon) | daemon liveness probe `http://127.0.0.1:9877/api/status` | degraded |
 | kb (retrieval daemon) | daemon liveness probe `http://127.0.0.1:7705/api/status` (ready/warming) | degraded |
 
-**Output example (healthy)**:
-
-```
-── ka status ──
-  ✔ config:    ~/.knowledge-assistant/config/workshop.yaml
-  ✔ runtime:   cc
-  ✔ session:   workshop (4 panes)
-  ✔ mates:     3 running (declared default: 3)
-             - ka-dev2
-             - freelancer
-             - work-assistant
-  ✔ telegram:  daemon up (port 9877)
-  ✔ kb:        daemon up (port 7705, pid 23778, ready)
-
- overall: ✅ healthy
-```
-
 **Exit codes**:
 
 | Code | Meaning |
@@ -375,7 +342,7 @@ ka status
 | Symptom | Next |
 |---|---|
 | `✖ session: workshop (not running)` | `ka workshop` |
-| `⚠ telegram: daemon down` | `ka workshop` (auto-ensures the daemon), or manually run the daemon `start.sh` |
+| `⚠ telegram: daemon down` | `ka channel status`; check the service owner before `ka channel start` |
 | `⚠ ... not running: <name>` | a declared mate isn't running → `ka workshop start <name>` |
 
 ---
@@ -391,14 +358,14 @@ ka doctor
 Checks:
 
 1. **config** exists
-2. whether **runtime** is a supported adapter (`cc` or `codex`; Gemini remains reserved)
-3. whether the **channel daemon** is up on port 9877 (telegram/lark)
-3b. whether the **kb retrieval daemon** is up on port 7705 (ready / warming / `warm_error`); down ⇒ error with a `ka kb start` hint
+2. whether **runtime** is a supported adapter (`cc`, `codex` or `antigravity`)
+3. whether the **channel daemon** is up at its configured port
+3b. whether the enabled **kb retrieval daemon** is up on port 7705 (ready / warming / `warm_error`); down ⇒ error with a `ka kb start` hint
 4. **session + per-pane invariants**:
    - **channel uniqueness** — two panes sharing one channel will cross-talk
    - whether each pane's cwd exists
 5. **declared vs running**: are all `default=true` mates in the yaml actually running
-6. **cron**: when `cron.yaml` exists, are the launchd plists installed
+6. **cron**: managed services and schedules, or standalone scheduler checks
 
 **Exit codes**: `0` all passed; `1` there are issues (warning or error).
 
@@ -469,10 +436,8 @@ ka cron <subcommand> [args]
 
 ```bash
 ka cron list
-ka cron add --name backup --schedule "0 3 * * *" --kind shell \
-    --command 'tar czf ~/b.tgz ~/.knowledge-assistant'
-ka cron disable daily-brief
-ka cron run kb-distill
+ka cron add --name example --schedule "daily 03:00" --kind shell --command "echo demo" --disabled
+ka cron list
 ```
 
 For managed deployment see [service design](components/service-design.md).
@@ -481,8 +446,9 @@ For managed deployment see [service design](components/service-design.md).
 
 ## `ka kb distill` — background knowledge-base distillation
 
-Runs a background `/kb distill` inside a headless Opus claude process, returning immediately after spawning. Synchronous foreground distillation
-is still inside the `/kb distill --foreground` skill (`ka kb distill` currently **only** supports `--background`).
+Runs the configured distill worker (Claude Code or Codex) in the background.
+No foreground mode is implied. Scheduled runs can resolve a configured session;
+supply an explicit transcript for controlled recovery.
 
 ```
 ka kb distill --jsonl <abs path> [--session-id <uuid>] [--dry-run]
@@ -490,7 +456,7 @@ ka kb distill --jsonl <abs path> [--session-id <uuid>] [--dry-run]
 
 | Flag | Effect |
 |---|---|
-| `--jsonl <path>` | the absolute path to the session's `.jsonl` (required) |
+| `--jsonl <path>` | explicit absolute transcript path; overrides automatic selection |
 | `--session-id <uuid>` | override (default derived from the jsonl filename) |
 | `--dry-run` | print the plan but don't actually spawn |
 
@@ -508,10 +474,10 @@ If a worker is already running, it refuses to start another.
 | Variable | Default | Effect |
 |---|---|---|
 | `OPS_CONFIG` | `~/.knowledge-assistant/config/workshop.yaml` | override the workshop config path |
-| `KA_CHANNEL_PORT` | `9877` | telegram-channel daemon port |
+| `KA_HOME` | `~/.knowledge-assistant` | installed root; channel kind and port come from `config/config.yaml` |
 | `TMUX_BIN` | `$(command -v tmux)` | specify the tmux binary (when multiple versions coexist) |
 | `NO_COLOR` | unset | set to non-empty to disable ANSI colors |
-| `DRY_RUN` | `0` | `1` is equivalent to `--dry-run` throughout |
+| `DRY_RUN` | `0` | preview supported Workshop start operations only |
 
 ---
 
@@ -522,13 +488,13 @@ equivalent agents. A `main` channel alias is optional:
 
 ```yaml
 session: workshop
-runtime: cc                # top-level default; can be omitted. cc and codex are implemented
+runtime: cc                # top-level default; can be omitted. cc, codex and antigravity are implemented
 mates:
   - name: project-one
     cwd: ~/workspace/project-one
     # main: true           # optional: bind this agent to channel "main"
-    # runtime: codex       # each entry can override individually with cc or codex
-  - name: ka-dev2
+    # runtime: codex       # each entry can override individually with cc, codex or antigravity
+  - name: demo-reviewer
     cwd: ~/workspace/knowledge-assistant
     description: Development and maintenance of the knowledge-assistant project
   - name: story-maker
@@ -543,6 +509,8 @@ mates:
 |---|---|---|---|
 | `name` | ✔ | — | agent name (unique; English / underscore / hyphen); also the channel after sanitization |
 | `cwd` | ✔ | — | startup directory (`~` is expanded) |
+| `runtime` | – | Workshop default | per-mate runtime adapter |
+| `model` / `models` | – | matching runtime default | single configured model or per-runtime mapping; see [template](../config/workshop.example.yaml) |
 | `args` | – | `[]` | extra CLI args passed verbatim to the agent |
 | `description` | – | `""` | one-line role description |
 | `main` | – | `false` | zero or one entry may set `true`; it changes only that entry's channel alias to `main` |
@@ -558,4 +526,4 @@ yaml (default=false) and then starts it; an already-running mate is not modified
 
 ---
 
-_Maintained by ka-dev2; kept in sync when `shared/bin/ka` / the by-part `*/ops/*.sh` change._
+_Keep this manual in sync with the CLI dispatcher and installed help._

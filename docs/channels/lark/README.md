@@ -18,7 +18,7 @@ Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed
 
 - **Independent daemon lifecycle.** The daemon survives runtime exits and crashes. Claude MCP clients reconnect through their normal MCP lifecycle; Workshop re-registers live Codex App Servers.
 - **Singleton.** `flock -n` on `.daemon.lock` (Linux); else the fixed HTTP port enforces it (`EADDRINUSE` → clean exit).
-- **Auto-revive.** Cron `* * * * * start.sh` brings it back within ~60s of any death.
+- **Supervision:** use the configured service owner. No extra poller or cron watchdog on managed hosts.
 - **Named channel + numbers.** Claude processes connect with `?name=<name>` and Codex mates register the same logical names; `to <name>:` / `to <number>:` targets on the Lark side; lenient prefix (`to`/`2`, optional colon).
 - **Deliver to all same-named sessions + parallel timeout.** A single client opens two connections (tool + consumer), the consumer isn't necessarily the owner, so deliver to all same-named sessions; parallel + timeout prevents head-of-line.
 - 🔴 **notification meta must be all-string.** A numeric field makes Claude Code silently drop the entire notification (historical culprit `channel_number`).
@@ -98,23 +98,16 @@ does not read `workshop.yaml` and runtime targets are not duplicated under
 
 ## Start / Stop / Inspect the daemon
 
-```bash
-~/.knowledge-assistant/channels/lark-daemon/start.sh     # idempotent launch (prints status and returns if already up)
-~/.knowledge-assistant/channels/lark-daemon/status.sh    # health check: alive returns JSON + exit 0, dead exit 1
-~/.knowledge-assistant/channels/lark-daemon/stop.sh      # graceful stop (POST /api/shutdown)
-curl -s 127.0.0.1:9876/api/status | python3 -m json.tool # detailed status
-```
+`ka channel status` inspects the **active** adapter; verify its kind first.
+Use `ka channel start`, `ka channel stop` or `ka channel restart` only for
+an intended lifecycle change. Drain active turns first and use a host terminal.
+[Managed v2](../../components/service-design.md) owns recovery. Do not add a
+cron watchdog or run standalone scripts alongside it.
 
-**Self-heal (two layers)**:
-
-- **① Process level** (daemon crash) — recommended to wire a cron pull every minute (back up within ≤60s if it dies):
-
-```cron
-* * * * * ~/.knowledge-assistant/channels/lark-daemon/start.sh >> ~/.knowledge-assistant/channels/lark-daemon/supervisor.log 2>&1
-```
-
-- **② Connection level / half-open self-heal** — write-style keepalive probing (v0.6.2) detects a stale one-way consumer and evicts it after 3 strikes; after a daemon restart the client re-handshakes via 404 / re-adopt and seamlessly resumes, **no manual intervention** (see [`ARCHITECTURE.md`](./ARCHITECTURE.md)).
-  - ⚠️ A daemon **process restart** (code upgrade) loses in-memory sessions; existing CCs reconnecting with old ids hit 404 and go idle — in this case **no need to restart the CC** (which would lose runtime context); manually have it call an MCP tool once in its window to trigger a re-init and resume.
+Compare inbound health, per-target registration and outbound delivery.
+Idle clients may reconnect; a restart cannot restore interrupted replies.
+Confirm with a round trip. Keep logs, IDs and raw status payloads private.
+`ka workshop attach` joins Workshop; detach with **Ctrl-b d**.
 
 **Singleton**: a second daemon hitting port 9876 → `EADDRINUSE` → clean exit (exit 0).
 (`daemon.sh` also uses `flock` when present; macOS has no flock, falling back to port-binding for the singleton.)
@@ -166,28 +159,16 @@ The `active_owners` field = `{channel name: first 8 chars of session-id}`, showi
 ## Common ops
 
 ```bash
-# Status
-~/.knowledge-assistant/channels/lark-daemon/status.sh | jq
+ka channel status
 
-# Start (idempotent)
-~/.knowledge-assistant/channels/lark-daemon/start.sh
-
-# Graceful stop
-~/.knowledge-assistant/channels/lark-daemon/stop.sh
-
-# Force restart
-~/.knowledge-assistant/channels/lark-daemon/stop.sh && sleep 1 && ~/.knowledge-assistant/channels/lark-daemon/start.sh
-
-# Live log tail
+# Live log tail (private host only)
 tail -f ~/.knowledge-assistant/channels/lark-daemon/channel.log
 
 # Recent dispatches / errors
 grep "dispatch" ~/.knowledge-assistant/channels/lark-daemon/channel.log | tail -10
 grep -E "error|fail|exception|uncaught" ~/.knowledge-assistant/channels/lark-daemon/channel.log | tail -10
 
-# Manually rewind watermark (replay missed messages): edit
-# ~/.knowledge-assistant/channels/lark-daemon/state.json, set last_seen_msg_time[chat_id]
-# to an earlier ISO timestamp. Daemon picks up on the next poll (no restart needed).
+# Inspect watermarks privately. Do not edit live state or replay by default.
 ```
 
 ## Adding a new Lark group
@@ -201,7 +182,7 @@ grep -E "error|fail|exception|uncaught" ~/.knowledge-assistant/channels/lark-dae
            name: "Display Name"
            webhook_url: "https://open.larksuite.com/open-apis/bot/v2/hook/..."
    ```
-2. Restart: `~/.knowledge-assistant/channels/lark-daemon/stop.sh && ~/.knowledge-assistant/channels/lark-daemon/start.sh`
+2. Drain active turns and run `ka channel restart` from a host terminal.
 3. Daemon anchors the watermark at NOW for the new group (no replay of old history).
 
 ## Security Iron Rules

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -98,6 +98,56 @@ elif cmd=='capture-pane':
   return { root, home, env, invoke, journal, close: () => rmSync(root, { recursive: true, force: true }) }
 }
 
+test('Workshop help never launches, stops or attaches, including with a missing managed socket', () => {
+  const f = fixture('ready')
+  try {
+    for (const args of [['--typo'], ['stop', '--typo'], ['attach', 'extra']]) {
+      assert.equal(f.invoke(...args).status, 2)
+    }
+    for (const managed of [false, true]) {
+      if (managed) writeFileSync(join(f.env.KA_CONFIG_DIR, 'native-services'), 'managed-v2\n')
+      for (const args of [['--help'], ['-h'], ['help'], ['start', '--help'], ['stop', '-h'], ['attach', '--help']]) {
+        const r = f.invoke(...args)
+        assert.equal(r.status, 0, r.output)
+        assert.match(r.stdout, /ka workshop attach/)
+        assert.doesNotMatch(r.output, /launching|start: launched|tmux attach -t/)
+      }
+    }
+    assert.equal(existsSync(join(f.root, 'journal')), false)
+    assert.equal(existsSync(join(f.home, 'state/service-deployment/pause-all')), false)
+  } finally { f.close() }
+})
+
+test('attach targets the configured session exactly, without starting it', () => {
+  const f = fixture('ready')
+  try {
+    const r = f.invoke('attach')
+    assert.equal(r.status, 0, r.output)
+    assert.deepEqual(f.journal(), [['attach-session', '-t', '=isolated']])
+  } finally { f.close() }
+})
+
+test('operator guides use the CLI socket selector and the documented Codex binding parses', () => {
+  const manual = 'docs/KA_CLI_USAGE.md'
+  const read = file => readFileSync(join(repo, file), 'utf8')
+  for (const file of ['README.md', manual, 'docs/INSTALL.md', 'docs/INSTALL_UBUNTU.md',
+    'docs/zh/INSTALL.md', 'docs/components/shared-ops.md', 'shared/ops/help.sh']) {
+    assert.match(read(file), /ka workshop attach/, file)
+    assert.doesNotMatch(read(file), /tmux attach(?:-session)? -t workshop/, file)
+  }
+  const examples = [...read(manual).matchAll(/\x60{3}yaml\n([\s\S]*?)\n\x60{3}/g)]
+  const example = examples.find(([, yaml]) => yaml.includes('<thread-id>'))
+  assert.ok(example, 'missing Workshop thread binding example')
+  const f = fixture('ready')
+  try {
+    writeFileSync(f.env.OPS_CONFIG, example[1].replace('<thread-id>', 'demo-binding') + '\n')
+    const parsed = spawnSync('/bin/bash', [join(f.home, 'workshop/ops/yaml-parse.sh'), f.env.OPS_CONFIG],
+      { env: f.env, encoding: 'utf8' })
+    assert.equal(parsed.status, 0, parsed.stderr)
+    assert.match(parsed.stdout, /^mate_args\t\S+\tresume\|demo-binding$/m)
+  } finally { f.close() }
+})
+
 for (const scenario of ['ready', 'delayed', 'existing-ready', 'legacy-endpoint', 'delayed-endpoint']) {
   for (const layout of ['--pane', '--window']) {
     test(`workshop start confirms ${scenario} Codex runtime (${layout}) without KB or Channel`, () => {
@@ -107,6 +157,7 @@ for (const scenario of ['ready', 'delayed', 'existing-ready', 'legacy-endpoint',
         assert.equal(r.status, 0, r.output)
         assert.match(r.output, /ready \(/)
         assert.match(r.output, scenario === 'existing-ready' ? /already running in session/ : /start: launched/)
+        if (scenario === 'ready') assert.match(r.output, /attach: ka workshop attach/)
         assert.ok(f.journal().some(a => a[0] === 'capture-pane'))
         assert.ok(readFileSync(join(f.root, 'probes'), 'utf8').includes('0.0.0-synthetic'))
         if (scenario === 'existing-ready') assert.equal(f.journal().some(a => ['new-session', 'split-window', 'new-window'].includes(a[0])), false)
