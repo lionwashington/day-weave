@@ -228,8 +228,6 @@ A CC has [two] independent connections to the daemon: ① the **tool client** (P
 
 🔴 **Key invariant: the daemon must never return 404 to a "reconnect bearing `?name`" and must never removeSession.** Because the consumer is GET-only and, on hitting a 404, retries only twice before lying flat and never re-handshaking (an inherent claude client behavior) — once 404'd, it permanently stops receiving messages, while the tool client still works, manifesting as the classic "**can send but can't receive**". re-adopt closes this hole: a reconnect bearing `?name` is always re-adopted; even if the daemon doesn't recognize the old id, it can rebuild on the spot from `?name`. (This overturns the old version of this document's conclusion that "the daemon cannot build a session in place of the client from a single GET / the protocol layer cannot recover unilaterally" — it's verified to work in practice; see the e2e `re-adopt` case.)
 
-Historical lesson: the old version (which from c017006 copied lark's "404 any unknown id" logic) caused every CC's receive line to be permanently broken after each daemon restart, requiring a CC restart to receive again. After the re-adopt fix, a fast restart automatically recovers both directions.
-
 ### 6d. Daemon-restart recovery (re-adopt, automatic) + the long-downtime boundary
 
 - **Fast restart / deploy (downtime < ~2.5s, the everyday case)**: process swaps → all in-memory sessions are lost → the tool client POST hits 404 and re-inits itself (outbound), the consumer GET bearing `?name` is re-adopted (inbound). **Fully automatic, no CC restart, no touch.** Verify via the `RE-ADOPT … consumer SSE reconnect, no 404` log + the CC actually receiving messages. Drain active turns before `ka channel restart` on the host.
@@ -313,16 +311,14 @@ second full transcript poller.
   - The first launch pops the dev-channels safety gate (`1. I am using this for local development`); claude enforces this gate with no bypass; a manual `tg-ch` launch requires manually choosing 1, while the `ka workshop` path passes the gate automatically (condition-based).
 - **`tg-ch` concurrency limitation**: registration is a single shared value, so they must be started **sequentially** (don't run multiple tg-ch concurrently); they don't cross wires (a CC caches the MCP config at startup and a 404 reconnect returns to its own channel). True concurrent multi-channel steady-state hosting is provided by **`ka workshop`** (one window/pane per channel) — this is the prerequisite for productionizing CC↔CC.
 
-## Appendix D — Follow-ups / TBD
-
-- **Token ownership**: currently using "option B" — a standalone test bot `CCTelegramMcpBot` (a separate token for the daemon; the main telegram plugin is untouched, zero conflict, can be rolled out gradually). "Option A" (the daemon replaces the main bot, landing a true single-bot multi-channel setup, with main becoming the daemon's channel=main) awaits the user's decision. Note that a new daemon competing with the main plugin for getUpdates on the same token would be **mutually exclusive with a 409 Conflict**.
-- CC↔CC fine-grained permission allowlist / hard rate-limiting / persistent queue: future work.
-# Outbound delivery failures
+## Outbound delivery failures
 
 Model completion and message delivery are separate outcomes. A failed stream
 placeholder is handled immediately and disables subsequent preview updates;
 preview exceptions must not poison final delivery or become unhandled promises.
-This runtime-manager handling applies to both Telegram and Lark Codex targets.
+For Telegram and Lark Codex targets, a failed placeholder still permits one
+normal final-body send. Never rerun the model or its tools to retry a reply.
+An ambiguous final acknowledgement is not a safe retry signal.
 
 Telegram edits of a known message get at most three attempts with bounded
 backoff, including rate-limit hints up to five seconds. Message creation only

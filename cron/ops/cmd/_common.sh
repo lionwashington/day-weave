@@ -25,9 +25,9 @@ cron_yaml_init() {
     if [ -f "$CRON_YAML" ]; then return 0; fi
     mkdir -p "$(dirname "$CRON_YAML")"
     cat > "$CRON_YAML" <<'EOF'
-# ~/.knowledge-assistant/cron.yaml
+# ~/.knowledge-assistant/config/cron.yaml
 # Declarative cron jobs. Managed by `ka cron`. Editable by hand.
-# See docs/KA_CRON_DESIGN.md.
+# See docs/KA_CLI_USAGE.md for cron commands.
 
 version: 1
 

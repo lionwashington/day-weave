@@ -160,5 +160,5 @@ come from `config/cron.yaml`. Scheduled is not executed: verify the runner
 exit status and any downstream delivery separately.
 
 Standalone hosts can instead use crontab or LaunchAgents. Never stack the
-two profiles. The [legacy native profile](components/native-services.md)
-requires an explicit migration. See [acceptance](components/service-acceptance.md).
+two profiles. Existing installations require an explicit
+[migration](components/service-design.md#runbook-host-terminal-never-a-mate). See [acceptance](components/service-acceptance.md).

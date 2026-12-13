@@ -51,11 +51,11 @@ SUBCOMMANDS
 
 EXAMPLES
     ka cron list
-    ka cron add --name backup --schedule "0 3 * * *" --kind shell --command 'tar czf ~/b.tgz ~/.knowledge-assistant'
+    ka cron add --name example --schedule "daily 03:00" --kind shell --command "echo demo" --disabled
     ka cron disable daily-brief
     ka cron run kb-distill
 
-See docs/KA_CRON_DESIGN.md for full design.
+See docs/KA_CLI_USAGE.md for current cron commands.
 EOF
         ;;
     *)

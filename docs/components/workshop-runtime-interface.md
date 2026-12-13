@@ -315,55 +315,12 @@ and tmux sockets are isolated; no production authentication is copied.
 After an approved installation, the change applies on subsequent mate launches.
 No Channel daemon restart is required; existing mates are unaffected until restart.
 
-### Coverage of the related remote fixes
+### Lifecycle boundaries
 
-| Remote fix | Problem addressed by the current implementation | Regression evidence |
-| --- | --- | --- |
-| `feature/workshop-start-readiness` (`60a6d81`) | Do not report launch success until the live TUI is stable; preserve latest-cwd session behavior | Workshop start/selector tests, isolated tmux/protocol tests |
-| `fix/codex-registrar-stdio` (`5dd4f49`) | Registrar stderr must not restore canonical terminal mode; remote resume must not override permissions | Real-Node PTY test, wrapper contract, real-binary installed-runtime E2E |
-| `fix/codex-tty-root-cause` (`72dc548`, `428b54a`) | Hook-review compatibility, modal readiness, sidecar controlling-TTY isolation, usable arrow/Enter input and cleanup | Hook metadata/cancellation tests, modal tests, PID/group-preserving TTY test, real-binary E2E |
-
-The last branch is covered by equivalent fixes rather than a wholesale merge:
-the controlling-TTY bootstrap execs without adding a resident supervisor or
-changing process groups. Commit ancestry alone does not establish bug coverage.
-Real-binary evidence targets the installed Codex version, not every older Codex
-release. Startup readiness does not guarantee an external provider's quota,
-authentication, availability or future model responses.
-
-Local verification record, 2026-10-18 (Linux, Codex 0.163.0, Node 22.23.1):
-
-- `pnpm test:reliability`: 99 passed, zero failures/skips.
-- `pnpm test:workshop:e2e`: six scenarios passed: resume, repeated launch,
-  untrusted/trusted/modified hooks, and a fresh thread. Every scenario confirmed
-  real TUI keyboard editing, Enter `/status`, protocol readiness, a new loopback
-  model reply, unchanged configuration and verified runtime stop. Hook scenarios
-  also confirmed the current synthetic Stop hook executed.
-- Shell cases 14–17 passed with isolated fixtures/tmux sockets.
-- The three remote branch heads above were refreshed and remained unchanged.
-- No production configuration, credentials, service lifecycle or business thread
-  was changed. The fixture installs only into a temporary runtime; model HTTP
-  requests stay on loopback with no real API key/authentication.
-
-Follow-up verification, 2026-10-19:
-
-- Reliability set: 116/116 passed (100 non-upgrade cases + 16 upgrade cases),
-  zero failures/skips. The final upgrade suite was rerun separately, 16/16.
-- `pnpm test:workshop:e2e`: all seven real-Codex scenarios passed: the six above
-  plus update-UI observation with an isolated synthetic version cache. The real
-  standalone CLI displayed a passive notice, correctly classified without keys
-  or running the host installer. Actual upgrade/respawn E2E uses fake releases.
-- Upgrade cases include first/second/third menu selections, lost selection,
-  installer error/timeout, success without version advancement, broken installed
-  executable, old success text, repeated prompts, already-installed release,
-  original pane/cwd/model/thread preservation, sibling isolation and one shared
-  installation followed by per-mate reload. PTY key streams are asserted without
-  assuming read-event packet boundaries.
-- Shell cases 14–17 passed again on a separate tmux socket. Syntax/diff checks
-  and the changed-file privacy scan passed; production files and unrelated user
-  edits remained unchanged. Nothing was merged, pushed or installed to production.
-- To avoid synthetic bootstrap contention on small hosts, `test:reliability`
-  runs the upgrade suite after the other cases; `test:workshop:upgrade` also runs
-  it independently. Production readiness/protocol/installer budgets are unchanged.
+For a named Codex stop, Workshop checks the registered process owner and
+process group, not just the pane. A missing pane is not proof that the
+App Server exited. Restart must abort on stop failure. Keep thread bindings,
+rollouts and workspace data intact. See `tests/workshop-stop.test.mjs`.
 
 Channel completion snapshots are a fallback, not a progress transport. It polls
 `thread/read` only after notification inactivity and briefly waits for queued

@@ -113,19 +113,12 @@ Use [managed v2](../../components/service-design.md) for unattended startup.
 Never add a duplicate crontab entry. On standalone installations, inspect
 the chosen scheduler separately. Use `ka workshop attach` to inspect panes.
 
-## 6. Connect a Claude Code session (cc)
+## 6. Connect a Workshop mate
 
-Use the `claude-ch` wrapper (at `~/.local/bin/claude-ch`): it sanitizes the channel name to `a-z0-9_-` and overrides the MCP URL to `…/mcp?name=<name>`.
-
-```bash
-claude-ch main --dangerously-skip-permissions --dangerously-load-development-channels "server:lark-channel"
-```
-
-- The `main` is this cc's channel name; for multiple cc's, use different names (`main` / `dev` …),
-  and target with `to dev: …` in the group, or default to `main` with no prefix.
-- If a "Loading development channels" confirmation dialog pops up at startup, confirm it (it's for local development).
-
----
+Configure the mate in `config/workshop.yaml`. Check `ka workshop check-defaults`
+for managed defaults or start the declared mate via `ka workshop start <name>`.
+Inspect the intended registration with `ka channel status`; use
+`ka workshop attach` for console access.
 
 ## 7. End-to-end Verification
 

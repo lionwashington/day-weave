@@ -204,8 +204,7 @@ start/cron steps below or use `--switch` to stage a new managed host.
 The profile is opt-in; activation requires a separate, reviewed host action.
 An upgrade of a legacy installation never retires existing owners automatically.
 
-The [legacy v1 renderer](components/native-services.md) is not the
-installation path for a new host.
+On existing hosts, follow the [migration runbook](components/service-design.md#runbook-host-terminal-never-a-mate) before activation.
 
 For deployments using Copyparty follow the [standard provisioning, boot and
 acceptance procedure](components/copyparty-inbox.md#standard-linux-deployment).
@@ -299,7 +298,7 @@ Other subcommands: `ka cron add --name N --schedule S --kind K --command C`,
 `ka cron disable <name>`, `ka cron run <name>` (foreground, for debugging),
 `ka cron uninstall` (remove OS units, keep yaml), `ka cron import` (pull in
 legacy `com.knowledge-assistant.ka.{kb-distill,daily-brief}` plists). See
-`docs/KA_CRON_DESIGN.md` for the full design.
+the [cron CLI manual](KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs).
 
 ## Step 8: Verify
 

@@ -1,6 +1,6 @@
 # Shared read-only attachment inbox (opt-in)
 
-[Native services](native-services.md) handles unattended Linux and macOS
+[Managed deployment](service-design.md) handles unattended Linux and macOS
 boot. On macOS use a system LaunchDaemon and macFUSE, not Linux's standalone
 process manager. Complete the host acceptance checks before enabling ingress.
 

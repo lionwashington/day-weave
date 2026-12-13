@@ -1,4 +1,4 @@
-# Service deployment: acceptance plan (before implementation)
+# Service deployment: acceptance contract
 
 A green manifest check is not a boot test. Use a fresh temporary root, disposable
 system account or VM, unprivileged ports, synthetic messages and an independent
@@ -76,23 +76,3 @@ provider account.
    Neither manually loading generated manifests nor fake manager tests prove
    the host's authorization or rollback path. Do not run these steps on an
    active Workshop host as a substitute for a disposable lab.
-
-## Evidence and limits of the Linux lab
-
-* Offline QEMU, systemd as PID 1, actual foreground processes, loopback
-  providers, compiled Channel bundles, FTS5-only retrieval and synthetic
-  state. Both Channel kinds passed cold boot, timer sentinel, FUSE read-only
-  check and isolated Channel crash/recovery. These boot fixtures loaded
-  the generated jobs directly. The full Lark fixture also passed doctor.
-* A separate disposable Linux guest ran the staged CLI from a non-root
-  terminal using guest-only administrative authorization. With Lark, probe
-  and one scheduled job it passed initial install, unchanged apply, a change
-  only to the timer without Channel PID churn, doctor and uninstall with
-  the private catalog retained. Failure compensation is covered by injected
-  control failures; the real guest did not exercise every rollback point.
-* Foreground tmux session recovery and intentional pause were also verified
-  against a synthetic registration service. Real provider accounts, live
-  delivery, privileged installation on macOS, and actual pre-login Mac
-  storage/sandbox behavior are **not** implied by any of these results.
-  FUSE read-only checks do not replace the independent cross-mate isolation
-  suite on an OS that permits the required mount and namespace operations.

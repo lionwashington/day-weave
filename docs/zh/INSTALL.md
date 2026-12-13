@@ -196,7 +196,7 @@ ka cron install               # 幂等同步：yaml → OS 单元
 ka cron list                  # 列出任务及其调度 / 上次运行 / 状态
 ```
 
-其他子命令：`ka cron add --name N --schedule S --kind K --command C`、`ka cron disable <name>`、`ka cron run <name>`（前台运行，用于调试）、`ka cron uninstall`（移除 OS 单元，保留 yaml）、`ka cron import`（导入旧的 `com.knowledge-assistant.ka.{kb-distill,daily-brief}` plists）。完整设计见 `docs/KA_CRON_DESIGN.md`。
+其他子命令：`ka cron add --name N --schedule S --kind K --command C`、`ka cron disable <name>`、`ka cron run <name>`（前台运行，用于调试）、`ka cron uninstall`（移除 OS 单元，保留 yaml）、`ka cron import`（导入旧的 `com.knowledge-assistant.ka.{kb-distill,daily-brief}` plists）。详见 [cron 命令手册](../KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs)。
 
 ## 第八步：验证
 

@@ -4,7 +4,7 @@ Standalone background daemon that bridges **Lark group chats** with multiple age
 The owner routes group messages to Claude Code or Codex targets with `to <name>: content`; replies are auto-prefixed with `[#<number>-<name>]`.
 The webhook token lives only at this single daemon exit; agent-runtime processes never receive it.
 
-> **Architecture design** is in [`ARCHITECTURE.md`](./ARCHITECTURE.md); ops/troubleshooting in the lark-channel skill (`channels/lark/skill/SKILL.md`).
+> See [Channel and Workshop](../../ARCHITECTURE.md) and [Lark setup](SETUP.md).
 
 ```
 Lark (group msg)
@@ -23,7 +23,11 @@ Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed
 - **Deliver to all same-named sessions + parallel timeout.** A single client opens two connections (tool + consumer), the consumer isn't necessarily the owner, so deliver to all same-named sessions; parallel + timeout prevents head-of-line.
 - 🔴 **notification meta must be all-string.** A numeric field makes Claude Code silently drop the entire notification (historical culprit `channel_number`).
 - **Dedup + self-heal.** message_id-level dedup (fixes the same-minute multiple-messages loss); after a daemon restart the client auto re-handshakes via 404 / re-adopt.
-- **Write-style keepalive probing (v0.6.2)**: a write-only `notification` round every 5s (no response required), evict only after 3 strikes, the newest 2 per name never evicted. **NEVER** use request-style ping (it falsely kills the one-way consumer).
+- **MCP liveness**: the shared [probe](../../../channels/core/src/probe.ts)
+  uses request/response ping. After creation grace, repeated failures first
+  trigger SSE reconnection, not immediate eviction. The [HTTP handler](../../../channels/core/src/http.ts)
+  can re-adopt named GET reconnects; unknown sessions without that recovery
+  path get a 404 for reinitialization. Check runtime registrations separately.
 - **Watermark gated on runtime targets.** When neither Claude MCP sessions nor Codex targets are online, the watermark doesn't advance, so messages are replayed after reconnect.
 
 ## Directory
@@ -41,7 +45,6 @@ Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed
 | `stop.sh` / `status.sh` | `POST /api/shutdown` / `GET /api/status` |
 | `tests/` | `pnpm test` — pure-function unit tests + e2e (fake lark-cli + mock webhook + real MCP client) |
 | `skill/SKILL.md` | Claude Code ops skill (lifecycle / troubleshooting) |
-| `ARCHITECTURE.md` | architecture design |
 
 > The deployed runtime dir additionally holds `daemon.mjs` (the esbuild bundle), `state.json` (per-group watermarks), `channel.log` / `daemon.stdout.log` / `supervisor.log`, `daemon.pid`, and `.daemon.lock`. Real config + secrets are NOT in this dir — they live in `~/.knowledge-assistant/config/{config,secrets}.yaml`.
 
@@ -112,19 +115,11 @@ Confirm with a round trip. Keep logs, IDs and raw status payloads private.
 **Singleton**: a second daemon hitting port 9876 → `EADDRINUSE` → clean exit (exit 0).
 (`daemon.sh` also uses `flock` when present; macOS has no flock, falling back to port-binding for the singleton.)
 
-## Launch a CC bound to a channel: `claude-ch`
+## Connect a mate
 
-```bash
-claude-ch main  --dangerously-skip-permissions --dangerously-load-development-channels server:lark-channel
-claude-ch audit --dangerously-skip-permissions --dangerously-load-development-channels server:lark-channel
-claude-ch weexrepo --dangerously-skip-permissions ...
-```
-
-What `claude-ch` (at `~/.local/bin/claude-ch`) does: sanitizes the channel name to `a-z0-9_-`, generates a temporary MCP config that overrides the URL to `…/mcp?name=<name>`, then `exec claude --mcp-config <temp config> [remaining args]`.
-
-- The first argument is the channel name; the rest pass through verbatim to `claude`.
-- The first time, a dev-channels security confirmation pops up; choose the local-development option to allow.
-- After launch, `curl 127.0.0.1:9876/api/status`'s `channels_online` will show that channel.
+Declare the mate in the installed Workshop configuration. Use
+`ka workshop start <name>` for an explicitly requested start, then verify
+with `ka channel status` and a round trip. See the [CLI manual](../../KA_CLI_USAGE.md).
 
 ## Lark-side routing syntax
 
@@ -136,7 +131,7 @@ What `claude-ch` (at `~/.local/bin/claude-ch`) does: sanitizes the channel name 
 | `to all: content` / `2 all content` | Broadcast to all online channels |
 | `to <nonexistent>: content` | With explicit colon → daemon replies "offline" + lists online channels (#numbers) |
 
-> Since v0.5.3 the prefix is lenient (`to`/`2`, colon optional); **without a colon, routing only happens if the target matches an online channel (name or number)**, otherwise it's treated as a plain message (so `tomorrow…`/`2 weeks…` won't be misrouted). Channel names can't contain characters like `.` (`weex.repo`→`weexrepo`).
+> The prefix is lenient (`to`/`2`, colon optional); **without a colon, routing only happens if the target matches an online channel (name or number)**, otherwise it's treated as a plain message (so `tomorrow…`/`2 weeks…` won't be misrouted). Channel names can't contain characters like `.` (`weex.repo`→`weexrepo`).
 >
 > **Sticky routing**: a plain message with no `to` prefix goes to the **last single target this chat routed to** (stored **per chat** as `last_target_by_chat`, since a lark daemon serves many group chats). Only an explicit **single, non-`all`** target sticks; multi-target and `to all` do not. A chat's first plain message (nothing remembered yet) or one whose remembered target is offline is **not** silently defaulted — the daemon replies asking to pick a channel + lists who's online. Same core decision (`applyStickyRouting`, `channels/core/src/routing.ts`) as telegram; only the persistence shape differs (telegram: one global `last_target`; lark: keyed per chat). The old per-chat attachment-target store now rides on this same sticky store.
 
@@ -193,27 +188,17 @@ grep -E "error|fail|exception|uncaught" ~/.knowledge-assistant/channels/lark-dae
 
 ## Debug checklist (when something stops working)
 
-1. **`status.sh` exit 1**: daemon dead. Check `tail -50 ~/.knowledge-assistant/channels/lark-daemon/channel.log` for crash trace. Re-launch via `start.sh`.
-2. **Target absent**: for Claude Code, `mcp_sessions: 0` means no MCP client is connected; re-run `claude-ch <name>` or restart Claude Code. For Codex, inspect `runtime_targets` and repair/restart the corresponding Workshop mate if it is absent or `alive: false`.
-3. **`poll_errors_total` climbs**: lark-cli calls failing (auth expired? `lark_cli_bin` path? chat_id correct?). `grep "fetch failed" channel.log | tail` for cause; run the lark-cli command manually to see the error.
-4. **Watermark doesn't advance**: no Claude MCP session or Codex runtime target is online (intentional replay behavior). To genuinely skip ahead while no target is connected, manually edit `state.json`.
-5. **HTTP port 9876 occupied**: `lsof -nP -iTCP:9876 -sTCP:LISTEN` (or `ss -tlnp | grep 9876`) and kill the orphan.
-6. **Two daemons running somehow**: shouldn't happen due to flock, but if it does: `ps -ef | grep daemon.mjs`, kill the one without the flock-wrapped parent.
+1. Check `ka channel status` and verify the selected adapter. On managed hosts
+   use `ka services doctor`. Do not infer ownership from a port or kill a PID.
+2. Inspect the target registration, not only the MCP session count. Check
+   inbound polling, delivery and acknowledgements separately.
+3. If poll errors rise, verify CLI authentication and per-group configuration
+   privately. Polling can intentionally hold the watermark when no target is connected.
+   Do not rewind, advance or replay it automatically.
 
 ## Limitations / known issues
 
 - **MCP tool hot-load**: Claude Code only connects to MCP servers at session start. If the daemon was down when Claude started, no MCP connection until Claude restart.
 - **Lark API rate limits**: heavy polling may hit `99991400 request trigger frequency limit`. Per-group intervals (base 1s, per-group override e.g. 5s). If `99991400` appears, raise the busy group's `poll_interval_seconds` in `secrets.yaml channels.lark.groups.<id>.poll_interval_seconds` (or the global `config.yaml channels.lark.poll_interval_seconds`).
 - **Single user assumption**: `self_open_id` filter — only the user's own typed messages trigger dispatch. Bot messages and other users' messages are ignored (prevents prompt injection from other chat members).
-- **Webhook delivery is fire-and-forget**: if a Lark webhook returns non-zero, the daemon logs but doesn't retry. Out-of-order edge cases at message-edit time are not handled.
-
-## Version history
-
-- **v0.6.2 (2026-05-25)** — Probing re-added: write-style `notifications/claude/keepalive`, runs every 5s, evict only after 3 strikes, top-2 per name never evicted (protects the consumer). Added `probe_evicted_total / probes_sent_total / probe_failures_total / channel_alive`. Known limitation: can't probe when the process is dead but OS-level TCP hasn't FIN'd → backstopped by FIFO.
-- **v0.6.0 (2026-05-25)** — Session storage refactor: single Map `byName: Map<name, Session[]>` + per-name FIFO of 4; `monoTs` (hrtime nanoseconds) ordering to avoid collisions; `sessionsById` only as an HTTP routing aid. Fully resolves session accumulation bloat.
-- **v0.5.3 (2026-05-21)** — 🔴 Fixed the "dispatched but doesn't surface" bug: meta must be all-string (removed numeric channel_number); deleted ping probing (falsely killed the consumer); delivery changed back to all same-named sessions + parallel timeout; lenient prefix + channel numbers; per-group poll (base 1s, per-group override). See [`ARCHITECTURE.md`](./ARCHITECTURE.md) §11
-- **v0.4.0 (2026-05-20)** — named channel + owner model, `to <name>:` targeting + `to all:` broadcast, message_id dedup, 404 self-heal, reply auto `[name]` prefix, `claude-ch` wrapper script
-- v0.2 (2026-05-11) — Standalone HTTP daemon, decoupled from Claude Code, cron-supervised
-- v0.1 (2026-05-07) — Original stdio MCP subprocess (deprecated, see ARCHITECTURE.md §2)
-</content>
-</invoke>
+- A missing acknowledgement does not prove non-delivery. Verify before resending.
