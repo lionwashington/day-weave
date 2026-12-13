@@ -44,20 +44,16 @@ if ka_managed_v2; then
 fi
 
 # Do this before config validation, locks, probes or service dispatch. Only
-# forward the topic, never values (which may include private command text).
+# handle direct legacy callers; the public CLI already resolves help.
 ka_help_if_requested() {
-    local group="$1" verb arg
+    local group="$1" arg
     shift
-    verb="${1:-}"
-    case "$verb" in
-        help|-h|--help) exec "$KA_SHARED_DIR/help.sh" "$group" "${2:-}" ;;
-    esac
-    if [ "$#" -eq 2 ] && [ "$2" = help ]; then
-        exec "$KA_SHARED_DIR/help.sh" "$group" "$verb"
+    if [ "${1:-}" = help ] || { [ "$#" -eq 2 ] && [ "$2" = help ]; }; then
+        exec "$KA_HOME/shared/bin/ka" "$group" "$@"
     fi
     for arg in "$@"; do
         case "$arg" in
-            -h|--help) exec "$KA_SHARED_DIR/help.sh" "$group" "$verb" ;;
+            -h|--help) exec "$KA_HOME/shared/bin/ka" "$group" "$@" ;;
         esac
     done
 }

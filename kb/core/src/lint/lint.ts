@@ -1,8 +1,8 @@
 // ka kb lint — deterministic, read-only structural self-check of the knowledge base.
 // No native deps, no model load (same tier as the daily-log / topics splitters): it
 // parses topics/ + conversations/ + raw/ + INDEX.md once into an in-memory model and
-// runs five checks against it. The semantic check 6 (contradictions) is NOT here — it
-// is a separate LLM `--deep` pass (see docs/components/kb-lint.md, Step 3).
+// runs structural checks, including the undistilled backlog. It does not check
+// for semantic contradictions (see docs/components/kb-lint.md).
 //
 // Inspired by Karpathy's "LLM Wiki" lint pillar. Design notes that shaped this file:
 //  - the wikilink resolver must span topics ∪ conversations ∪ raw (the KB cross-links to

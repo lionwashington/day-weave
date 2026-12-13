@@ -41,7 +41,7 @@ orchestration / communication / scheduling) plus shared / config / tests:
 | `channels/telegram`, `channels/lark` | Telegram / Lark platform adapters; `channels/ops/daemon.sh` is the `ka channel` CLI |
 | `workshop/ops` | **Orchestration.** `ka workshop` (tmux panes / runtime adapters) + start-pane / wait-ready / tmux & yaml helpers |
 | `cron/ops` | **Scheduling.** `ka cron` business schedules; managed systemd/LaunchDaemon jobs or standalone crontab/LaunchAgents |
-| `shared/ops`, `shared/bin/ka` | Cross-cutting: the `ka` dispatcher + `common.sh` / `doctor` / `status` / `help` |
+| `shared/cli`, `shared/bin/ka`, `shared/ops` | Commander command tree, stable launcher, diagnostics and native services |
 | `config/`, `tests/` | Bundled config templates; the Docker test harness |
 
 ## How it fits together
@@ -71,7 +71,7 @@ pnpm build
 - **Ubuntu / WSL2 with a Lark daemon:** see [`docs/INSTALL_UBUNTU.md`](docs/INSTALL_UBUNTU.md)
 - **[中文安装指南](docs/zh/INSTALL.md)** · [Managed services](docs/components/service-design.md) · [Without KB](docs/components/service-design.md#optional-knowledge-services)
 - **Architecture overview:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-- **`ka` CLI usage:** [`docs/KA_CLI_USAGE.md`](docs/KA_CLI_USAGE.md)
+- **`ka` CLI:** [user manual](docs/KA_CLI_USAGE.md) · [generated syntax and options](docs/CLI_REFERENCE.md)
 
 Configuration and secrets live in `~/.knowledge-assistant/config/` (e.g. `config.yaml`,
 `secrets.yaml`) and are never committed — see `config/secrets.example.yaml` for the shape.

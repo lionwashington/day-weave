@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,8 +41,63 @@ function fixture(t, kind = 'telegram') {
     assert.ifError(result.error)
     return result
   }
-  return { root, put, call, journal }
+  return { root, put, call, journal, env }
 }
+
+test('installed bundle works via symlink, scheduler PATH and ka-cli cron runner', t => {
+  const { root, put, journal, env } = fixture(t)
+  assert.equal(existsSync(join(root, 'shared/cli/node_modules')), false)
+  const link = join(root, 'bin/ka')
+  symlinkSync(join(root, 'shared/bin/ka'), link)
+  const minimal = spawnSync(link, ['help', 'kb', 'distill', 'status'], {
+    env: { ...env, PATH: join(root, 'bin') }, encoding: 'utf8',
+  })
+  assert.equal(minimal.status, 0, minimal.stderr)
+  assert.match(minimal.stdout, /--json/)
+  put('config/cron.yaml', 'version: 1\njobs:\n  - name: demo\n    kind: ka-cli\n' +
+    '    schedule: "daily 12:00"\n    command: "workshop startup-plan"\n    enabled: true\n')
+  const runner = spawnSync('/bin/bash', [join(root, 'cron/ops/cron-run.sh'), 'demo', '--foreground'], {
+    cwd: root, env: { ...env, HOME: process.env.HOME, NVM_DIR: root }, encoding: 'utf8', timeout: 15000,
+  })
+  assert.equal(runner.status, 0, runner.stderr)
+  const log = readFileSync(join(root, 'logs/demo.log'), 'utf8')
+  assert.match(log, /exit=0 name=demo manual/)
+  assert.match(runner.stdout, /"first"/)
+  assert.doesNotMatch(runner.stdout, /"optional"/)
+  assert.equal(existsSync(journal), false)
+})
+
+test('documented environment defaults reach only the intended arguments', t => {
+  const { put, call, env } = fixture(t)
+  // Observe the normalized hand-off without starting a runtime or contacting KB.
+  put('workshop/ops/workshop-actions.sh', 'echo "$1 dry=$2"\n')
+  // Run the real benchmark and fixture parser; stub only the HTTP API.
+  put('mock-http.mjs', `globalThis.fetch = async url => Response.json(url.endsWith('/api/status')
+    ? { memory: { rss_bytes: 1 }, cpu: { user_us: 0, system_us: 0 } }
+    : { ok: true, results: [{ path: "demo.md" }], elapsed_ms: 1 })`)
+  env.NODE_OPTIONS = '--import=./mock-http.mjs'
+  env.KA_KB_URL = 'http://127.0.0.1:1'
+  put('default.json', JSON.stringify([{ query: 'test', expect: ['demo'] }]))
+  put('explicit.json', '[]')
+  assert.equal(call('kb', 'benchmark').status, 2)
+  env.KA_KB_EVAL_FIXTURE = 'default.json'
+  const benchmark = (...args) => {
+    const result = call('kb', 'benchmark', ...args)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout).reports.map(r => [r.mode, r.queries, r.quality.top1])
+  }
+  assert.deepEqual(benchmark(), [['fts5', 1, 1], ['embedding', 1, 1]])
+  assert.deepEqual(benchmark('explicit.json', 'fts5'), [['fts5', 0, 0]])
+  assert.equal(call('workshop', 'stop', 'example').stdout.trim(), 'stop dry=0')
+  env.DRY_RUN = '1'
+  for (const args of ['start', 'stop', 'restart', 'spawn-mates demo', 'remove-mate demo',
+    'new-session demo', 'switch-runtime demo codex']) {
+    const [verb, ...rest] = args.split(' ')
+    assert.equal(call('workshop', verb, ...rest).stdout.trim(), verb + ' dry=1')
+  }
+  assert.equal(call('workshop', 'new-session', 'demo', '--recover').status, 2)
+  assert.deepEqual(benchmark(), [['fts5', 1, 1], ['embedding', 1, 1]])
+})
 
 test('help is inert, even with no socket, disabled KB or missing settings', t => {
   const { put, call, journal } = fixture(t)
@@ -81,7 +136,7 @@ test('reject typos, ambiguous scopes and missing values before dispatch; valid s
     'cron install --only --dry-run', 'cron add --command', 'cron run task --unknown']) {
     assert.equal(call(...cmd.split(' ')).status, 2, cmd)
   }
-  assert.match(call('cron', 'install', '--help').stdout, /--only NAME/)
+  assert.match(call('cron', 'install', '--help').stdout, /--only <name>/)
   assert.equal(call('workshop', 'start', '--only', 'first,missing').status, 2)
   put('config/native-services', 'launchd:v2\n')
   for (const cmd of [
@@ -102,6 +157,10 @@ test('reject typos, ambiguous scopes and missing values before dispatch; valid s
   }
   assert.equal(call('workshop', 'stop', '').status, 2)
   assert.equal(call('services', 'restart', '', '--execute').status, 2)
+  const invalid = call('cron', 'add', '--name', 'demo', '--command', 'private-canary', '--bad-flag')
+  assert.equal(invalid.status, 2)
+  assert.match(invalid.stderr, /ka cron add --help/)
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /private-canary/)
   assert.equal(existsSync(join(root, 'state/service-deployment/pause-all')), false)
   assert.equal(existsSync(journal), false)
   for (const cmd of ['channel restart', 'kb restart', 'services status workshop', 'services restart kb --execute',

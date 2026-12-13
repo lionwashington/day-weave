@@ -70,6 +70,8 @@ test('actual workshop stop/restart cleans pane-less owners and failure blocks re
   const repo = fileURLToPath(new URL('..', import.meta.url))
   try {
     cpSync(join(repo, 'shared/ops'), join(f.home, 'shared/ops'), { recursive: true })
+    cpSync(join(repo, 'shared/bin'), join(f.home, 'shared/bin'), { recursive: true })
+    cpSync(join(repo, 'shared/cli/dist'), join(f.home, 'shared/cli/dist'), { recursive: true })
     cpSync(join(repo, 'workshop/ops'), join(f.home, 'workshop/ops'), { recursive: true })
     mkdirSync(join(f.home, 'config'), { recursive: true })
     writeFileSync(join(f.home, 'config/workshop.yaml'), 'session: isolated\nruntime: codex\nmates:\n  - name: test-mate\n    cwd: /synthetic/work\n')

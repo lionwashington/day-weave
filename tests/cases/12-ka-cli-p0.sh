@@ -16,9 +16,9 @@ KA="$REPO/shared/bin/ka"
 
 echo "[1/5] ka help"
 out="$("$KA" help 2>&1)" || { echo "FAIL: ka help exit=$?"; exit 1; }
-echo "$out" | grep -q '^    workshop' || { echo "FAIL: help missing 'workshop'"; exit 1; }
-echo "$out" | grep -q '^    channel' || { echo "FAIL: help missing 'channel'"; exit 1; }
-echo "$out" | grep -q '^    kb' || { echo "FAIL: help missing 'kb'"; exit 1; }
+echo "$out" | grep -q '^  workshop ' || { echo "FAIL: help missing 'workshop'"; exit 1; }
+echo "$out" | grep -q '^  channel ' || { echo "FAIL: help missing 'channel'"; exit 1; }
+echo "$out" | grep -q '^  kb ' || { echo "FAIL: help missing 'kb'"; exit 1; }
 echo "$out" | grep -q 'spawn-mates' || { echo "FAIL: help missing 'spawn-mates'"; exit 1; }
 echo "    ok"
 
@@ -27,7 +27,7 @@ out="$("$KA" 2>&1)"
 rc=$?
 # Help prints to stdout and exits 0
 [ "$rc" -eq 0 ] || { echo "FAIL: bare ka exit=$rc"; exit 1; }
-echo "$out" | grep -q 'USAGE' || { echo "FAIL: bare ka did not print usage"; exit 1; }
+echo "$out" | grep -q '^Usage: ka ' || { echo "FAIL: bare ka did not print usage"; exit 1; }
 echo "    ok"
 
 echo "[3/5] unknown subcommand exits 2"

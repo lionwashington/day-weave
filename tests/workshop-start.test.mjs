@@ -109,7 +109,8 @@ test('Workshop help never launches, stops or attaches, including with a missing 
       for (const args of [['--help'], ['-h'], ['help'], ['start', '--help'], ['stop', '-h'], ['attach', '--help']]) {
         const r = f.invoke(...args)
         assert.equal(r.status, 0, r.output)
-        assert.match(r.stdout, /ka workshop attach/)
+        const topic = args.length > 1 ? ' ' + args[0] : ''
+        assert.ok(r.stdout.startsWith('Usage: ka workshop' + topic + ' '), r.stdout)
         assert.doesNotMatch(r.output, /launching|start: launched|tmux attach -t/)
       }
     }
@@ -131,7 +132,7 @@ test('operator guides use the CLI socket selector and the documented Codex bindi
   const manual = 'docs/KA_CLI_USAGE.md'
   const read = file => readFileSync(join(repo, file), 'utf8')
   for (const file of ['README.md', manual, 'docs/INSTALL.md', 'docs/INSTALL_UBUNTU.md',
-    'docs/zh/INSTALL.md', 'docs/components/shared-ops.md', 'shared/ops/help.sh']) {
+    'docs/zh/INSTALL.md', 'docs/components/shared-ops.md', 'shared/cli/commands.ts']) {
     assert.match(read(file), /ka workshop attach/, file)
     assert.doesNotMatch(read(file), /tmux attach(?:-session)? -t workshop/, file)
   }

@@ -42,12 +42,21 @@ job result. A successful model turn does not prove message delivery.
 
 | Path relative to the checkout or installed root | Responsibility |
 |---|---|
-| `shared/bin/ka`, `shared/ops/` | Dispatch, path resolution, health, CLI help and native services |
+| `shared/bin/ka` | Stable Bash launcher for shells, scheduler, native jobs and symlinks |
+| `shared/cli/` | TypeScript command tree, help, validation and dispatch; installed as `dist/ka.mjs` |
+| `shared/ops/` | Path resolution, health and native services; `help.sh` forwards legacy requests |
 | `workshop/ops/` | Pane lifecycle, YAML, session binding, recovery, runtime adapters |
 | `channels/ops/` | Active Telegram or Lark daemon lifecycle |
 | `cron/ops/` | Business catalog, schedule management and `cron-run.sh` |
 | `kb/ops/` | Retrieval, lint and background distillation |
 | `config/workshop.example.yaml` | Public example only; edit the installed private `config/workshop.yaml` |
+
+The CLI passes validated arguments to existing executors without evaluating
+shell strings. Legacy `workshop.sh` routes back through the same CLI;
+`workshop-actions.sh` is internal. This adds no background service.
+Use `pnpm docs:cli` for the [generated reference](../CLI_REFERENCE.md) and
+`pnpm test:cli` to check it against the actual command tree and exercise an
+isolated installation.
 
 `OPS_CONFIG` overrides the Workshop config for a CLI run. Channel selection
 and ports come from `config/config.yaml`, not a shell port override. Keep

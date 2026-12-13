@@ -1,7 +1,7 @@
 #!/bin/bash
 # ka kb lint — read-only structural self-check of the knowledge base (Karpathy LLM-Wiki
-# "lint" pillar). Five deterministic checks: dead wikilinks, orphan topics, INDEX drift,
-# bad/invisible frontmatter, raw↔topic linkage. No LLM, no native deps — a thin node
+# "lint" pillar). Checks dead wikilinks, orphan topics, INDEX drift, frontmatter,
+# raw↔topic linkage and undistilled raw. No LLM, no native deps — a thin node
 # wrapper around the self-contained lint-cli bundle. Passes flags through (--json / --fix
 # / --kb / --config). Exit codes: 0 clean · 1 warnings · 2 errors.
 set -uo pipefail

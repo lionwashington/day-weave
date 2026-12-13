@@ -4,6 +4,9 @@
 **/node_modules
 *-venv
 **/dist
+!shared/cli/dist
+shared/cli/dist/*
+!shared/cli/dist/ka.mjs
 # …but keep the two @ka/core CLI bundles the ops distill tests (21/22/23) need.
 # (re-include the dir so BuildKit walks it, drop its contents, then keep the 2.)
 !kb/core/dist

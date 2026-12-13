@@ -1,7 +1,8 @@
 # KA CLI User Manual
 
-> This document is for **users** and is the single as-built manual for the `ka` command. Source of truth = `shared/bin/ka` +
-> the by-part `*/ops/*.sh`; `ka help` is authoritative, and this doc is maintained in sync with it.
+> Use this guide for workflows and the [generated command reference](CLI_REFERENCE.md)
+> for exact syntax. The reference and `ka help` use the same Commander definitions in
+> `shared/cli/commands.ts`. Installed help reflects the installed version and host profile.
 
 `ka` is the command-line entry point of Knowledge Assistant, used to:
 
@@ -23,8 +24,10 @@ symlink at a checkout. Use `ka help` to verify the CLI.
 
 Use `ka help GROUP [VERB]`, `ka GROUP help [VERB]` or append `-h` or
 `--help` to a command. Help never runs a probe, task, deployment or
-restart. Managed Cron uses its own argument parser for topic help.
-Unknown switches and missing required values are errors. Only use
+restart. Ask for the most specific topic, e.g. `ka kb distill status --help`.
+`ka cron --help` shows only commands for this host's scheduler profile.
+Unknown switches, ambiguous scopes and missing required values exit 2
+before dispatch. Only use
 `--dry-run` where listed. Never paste raw diagnostic output into public
 reports: it may identify private workspaces, channels and schedules.
 
@@ -57,7 +60,7 @@ For managed deployments [follow the native runbook](components/service-design.md
 | Start all default mates (split-pane, one screen) | `ka workshop` |
 | Start all default mates (one window per mate) | `ka workshop --window` |
 | Start a single already-declared mate | `ka workshop start <name>` |
-| Temporarily register and start a new mate | `ka workshop spawn-mates <name> <workdir>` |
+| Register a mate in Workshop configuration and start it | `ka workshop spawn-mates <name> <workdir>` |
 | Stop the whole workshop | `ka workshop stop` |
 | Stop a single mate | `ka workshop stop <name>` |
 | Restart a single stuck mate | `ka workshop restart <name>` |
@@ -331,13 +334,21 @@ backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
 | `ka kb restart` | stop + start |
 | `ka kb status` | health check (`/api/status`: pid / ready / engine) |
 | `ka kb reindex [--full] [--mode embedding\|fts5\|all]` | rebuild the selected search index |
-| `ka kb benchmark <fixture> [embedding\|fts5\|both]` | compare quality, latency, CPU and daemon RSS |
+| `ka kb benchmark [fixture] [embedding\|fts5\|both]` | compare quality, latency, CPU and daemon RSS; defaults to both modes |
 | `ka kb lint [--kb PATH] [--config PATH] [--json] [--fix]` | structural self-check; only `--fix` writes a catalog INDEX |
 
 ```bash
 ka kb status               # is the kb retrieval daemon up & ready?
 ka kb restart              # reload it (embedding mode may require warmup)
+ka kb benchmark ./example-fixture.json both  # use a local, private fixture
 ```
+
+Pass a private JSON or Markdown fixture as the first argument, or set
+`KA_KB_EVAL_FIXTURE` and run `ka kb benchmark` without arguments.
+An explicit path takes precedence. To select one mode, supply both positional
+arguments: `ka kb benchmark "$KA_KB_EVAL_FIXTURE" fts5`. A lone `fts5` would be
+interpreted as a filename. See [retrieval](components/kb-retrieval.md) and
+[structural checks](components/kb-lint.md).
 
 FTS5 does not warm an embedding model or run a startup vector reindex.
 Deploy only retrieval with `./install.sh --only kb-mcp`. See
@@ -387,6 +398,8 @@ arguments or invalid Channel configuration. A reachable daemon can still
 have stale inbound delivery. On managed hosts use `ka services doctor` for
 details. On standalone hosts start each missing daemon with `ka channel start`
 or `ka kb start`. Workshop alone never starts these daemons.
+Doctor checks KB service readiness, not the contents of the knowledge base.
+Run `ka kb lint` separately to check links, metadata and the distillation backlog.
 
 ---
 
@@ -405,6 +418,7 @@ Workshop using the same service account and existing administrator approval.
 Manual `run` is **real**, not a preview.
 
 ```bash
+# ka-profile: managed
 ka cron list
 ka cron status report
 ka cron history report --limit 5
@@ -443,7 +457,7 @@ ka cron <subcommand> [args]
 | Subcommand | Effect |
 |---|---|
 | `list` | list all jobs (schedule / kind / last-run / status) |
-| `add --name N --schedule S --kind K --command C [opts]` | add a job (also installs it unless `--disabled`) |
+| `add --name N --schedule S --command C [--kind K] [opts]` | add a job (also installs it unless `--disabled`) |
 | `remove <name> [--purge-logs]` | delete from yaml + uninstall the OS unit; keep logs unless explicitly purged |
 | `enable <name>` / `disable <name>` | mark enabled / disabled and install / uninstall (yaml kept) |
 | `run <name>` | trigger once in the foreground immediately (for debugging) |
@@ -456,6 +470,7 @@ ka cron <subcommand> [args]
 `--disabled` or `--enabled`. The default kind is `shell`.
 
 ```bash
+# ka-profile: standalone
 ka cron list
 ka cron add --name example --schedule "daily 03:00" --kind shell --command "echo demo" --disabled
 ka cron list
@@ -498,7 +513,13 @@ If a worker is already running, it refuses to start another.
 | `KA_HOME` | `~/.knowledge-assistant` | installed root; channel kind and port come from `config/config.yaml` |
 | `TMUX_BIN` | `$(command -v tmux)` | specify the tmux binary (when multiple versions coexist) |
 | `NO_COLOR` | unset | set to non-empty to disable ANSI colors |
-| `DRY_RUN` | `0` | preview supported Workshop start operations only |
+| `KA_KB_EVAL_FIXTURE` | unset | private input path when `ka kb benchmark` has no positional arguments |
+| `DRY_RUN` | `0` | `1` selects preview for Workshop actions supporting `--dry-run`: start (including bare Workshop), stop, restart, spawn-mates, remove-mate, new-session and switch-runtime |
+
+Prefer the explicit `--dry-run` flag shown in each command's help.
+`DRY_RUN=1` is not a global safety switch: it does not make `poke`,
+`restore-defaults`, Channel, KB, Cron or service operations previews.
+Do not combine it with `--recover`.
 
 ---
 
@@ -547,4 +568,9 @@ yaml (default=false) and then starts it; an already-running mate is not modified
 
 ---
 
-_Keep this manual in sync with the CLI dispatcher and installed help._
+For contributors: after changing the command tree, run `pnpm docs:cli` and
+`pnpm test:cli`. Tests reject stale generated documentation and parse single-line
+`ka` examples in shell code blocks in the README and under `docs/` without
+executing them. Put `# ka-profile: managed` or `# ka-profile: standalone`
+above Cron examples. Keep syntax diagrams in untyped blocks; review prose,
+placeholders and expected effects separately.

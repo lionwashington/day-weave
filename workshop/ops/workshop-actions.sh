@@ -1,0 +1,796 @@
+#!/bin/bash
+# Internal executor. Commander normalizes argv before this script.
+# Entry points: ka workshop or workshop.sh for legacy callers.
+# Only this process executes the action. Grammar and help live in
+# shared/cli/commands.ts, including for recursive start/restart.
+# Env:
+#   OPS_CONFIG       override workshop.yaml path
+set -euo pipefail
+
+# Consume the restart hand-off before creating tmux or pane processes. Never
+# leak permission to upgrade into the tmux server's long-lived environment.
+RESTART_UPGRADE="${KA_CODEX_UPGRADE_ON_RESTART:-0}"
+unset KA_CODEX_UPGRADE_ON_RESTART
+
+: "${KA_HOME:=$HOME/.knowledge-assistant}"
+source "$KA_HOME/shared/ops/common.sh"
+# Internal invocation contract, shared/cli/index.ts. No option parsing here.
+[ "$#" -ge 9 ] || ka_usage_error workshop
+VERB="$1" DRY_RUN="$2" INCLUDE_OPTIONAL="$3" ONLY="$4" SKIP_DAEMON="$5"
+ASSUME_YES="$6" RECOVER_SESSION="$7" SWITCH_MODEL="$8" LAYOUT="$9"
+shift 9
+POSITIONAL=("$@")
+TARGET="${1:-}"
+WORKDIR_ARG="${2:-}"
+LAUNCHER="$KA_WORKSHOP_DIR/workshop.sh"
+case "$VERB" in
+    startup-plan|restore-defaults|check-defaults)
+        [ -z "${OPS_CONFIG:-}" ] || [ -f "$OPS_CONFIG" ] || { log_err 'explicit Workshop configuration missing'; exit 2; } ;;
+    status) exec "$KA_SHARED_DIR/status.sh" ;;
+esac
+# shellcheck source=tmux-helpers.sh
+source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
+# shellcheck source=runtimes/dispatch.sh
+source "$KA_RUNTIMES_DIR/dispatch.sh"
+
+YAML_PARSE="$KA_WORKSHOP_DIR/yaml-parse.sh"
+START_PANE="$KA_WORKSHOP_DIR/start-pane.sh"
+# Channel kind + port = single source of truth: config.yaml channel_kind +
+# channels.<kind>.port (resolved in common.sh). Daemon dir is
+# <kind>-daemon. Workshop passes kind+port to each pane's runtime via env
+# (the start-pane launch below) — that internal hand-off is the only place a
+# channel env var is set, and its values originate from config.
+CHANNEL_KIND="$(ka_channel_kind)" || exit 2
+PORT="$(ka_channel_port)"
+if ka_managed_v2 && [ "$VERB" != startup-plan ]; then
+    managed_socket="$TMUX_TMPDIR/tmux-$(id -u)/default"
+    if [ ! -S "$managed_socket" ] || { [ -n "${TMUX:-}" ] && [ "${TMUX%%,*}" != "$managed_socket" ]; }; then
+        log_err "Workshop is not running here; use a host terminal and ka services status"
+        exit 1
+    fi
+fi
+if [ "$VERB" = attach ]; then
+    exec "$TMUX_BIN" attach-session -t "=$(workshop_session_name "$(resolve_workshop_config)")"
+fi
+# ---- peek / poke: out-of-band tmux inspection + recovery of a CC pane ---------
+# Out-of-band path for when the channel can't reach a pane (a hung/unresponsive CC).
+#   ka workshop peek <name> [lines]   capture-pane → see the pane's live screen (READ; always safe)
+#   ka workshop poke <name> <keys…>   send-keys → nudge/unstick a hung pane (WRITE; deliberate only)
+# <name> is a channel name (e.g. main) or a raw tmux target. Normal CC↔CC comms stay on the channel.
+if [ "$VERB" = "peek" ] || [ "$VERB" = "poke" ]; then
+    tmux_require || { log_err "tmux not available"; exit 1; }
+    [ -n "$TARGET" ] || { log_err "usage: ka workshop $VERB <name> [...]"; exit 2; }
+    # sanitize identically to the channel name (sanitize_channel is defined later in
+    # this file, so inline it here to avoid an ordering dependency).
+    PEEK_NAME="$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')"
+    PEEK_PANE="$(tmux_pane_for_channel "$PEEK_NAME" 2>/dev/null || true)"
+    if [ -z "$PEEK_PANE" ] && tmux_pane_exists "$TARGET"; then PEEK_PANE="$TARGET"; fi
+    if [ -z "$PEEK_PANE" ]; then
+        log_err "no workshop pane for '$TARGET'. Online channels:"
+        "$TMUX_BIN" list-panes -a -F '  #{@ka_channel}  (#{session_name}:#{window_index}.#{pane_index})' 2>/dev/null | grep -vE '^\s+\(' || true
+        exit 1
+    fi
+    if [ "$VERB" = "peek" ]; then
+        PEEK_LINES="${POSITIONAL[1]:-60}"
+        "$TMUX_BIN" capture-pane -p -t "$PEEK_PANE" -S "-${PEEK_LINES}"
+        exit 0
+    fi
+    # poke: pass everything after <name> straight to send-keys (so `Enter`, `C-c`,
+    # `Escape`, or literal text all work, e.g. `poke main Enter`, `poke main /clear Enter`).
+    POKE_KEYS=("${POSITIONAL[@]:1}")
+    [ ${#POKE_KEYS[@]} -gt 0 ] || { log_err "usage: ka workshop poke <name> <keys…>   e.g. poke main Enter"; exit 2; }
+    log_info "poke ${TARGET} (${PEEK_PANE}): sending ${#POKE_KEYS[@]} key argument(s)"
+    "$TMUX_BIN" send-keys -t "$PEEK_PANE" "${POKE_KEYS[@]}"
+    exit 0
+fi
+
+# ---- shared helpers ---------------------------------------------------------
+# sanitize a channel name identically to the daemon's sanitizeChannelName.
+sanitize_channel() {
+    local s
+    s="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')"
+    [ -z "$s" ] && s="main"
+    printf '%s' "$s"
+}
+
+run_tmux() {
+    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] $TMUX_BIN $*"; else "$TMUX_BIN" "$@"; fi
+}
+
+# Build the shell command for one pane: KA_CHANNEL env + start-pane.sh + args.
+agy_launch_dir() {
+    local base="$KA_CONFIG_DIR/antigravity-launch" own="$KA_CONFIG_DIR/antigravity-launch/$1"
+    if [ -d "$base/.default" ] && { [ ! -e "$own" ] || [ -f "$own/inherit-workshop" ]; }; then
+        printf '%s' "$base/.default"
+    else
+        printf '%s' "$own"
+    fi
+}
+build_channel_cmd() {
+    local runtime="$1" pane_name="$2" cwd="$3" channel="$4" raw_args="$5"
+    local cmd
+    printf -v cmd 'KA_CHANNEL=%q KA_CHANNEL_PORT=%q KA_CHANNEL_KIND=%q %q %q %q %q' \
+        "$channel" "$PORT" "$CHANNEL_KIND" "$START_PANE" "$runtime" "$pane_name" "$cwd"
+    # tmux may predate opt-in. Forward only non-secret launcher/profile paths,
+    # never auth environment or provider keys from the controlling terminal.
+    if [ "$runtime" = antigravity ];then
+        local launch_cfg; launch_cfg="$(agy_launch_dir "$channel")"
+        printf -v cmd 'KA_AGY_BIN=%q KA_AGY_PROFILE=%q %s' "${KA_AGY_BIN:-$launch_cfg/peer}" "${KA_AGY_PROFILE:-$launch_cfg/profile}" "$cmd"
+    fi
+    if [ -n "$raw_args" ]; then
+        local -a args; IFS='|' read -r -a args <<<"$raw_args"
+        local a; for a in "${args[@]}"; do printf -v cmd '%s %q' "$cmd" "$a"; done
+    fi
+    printf '%s' "$cmd"
+}
+
+# ---- parse config (shared by all verbs) -------------------------------------
+CONFIG="$(resolve_workshop_config)"
+if [ -z "$CONFIG" ] || [ ! -f "$CONFIG" ]; then
+    log_err "no workshop config found (set OPS_CONFIG or create $KA_CONFIG_DIR/workshop.yaml)"
+    exit 3
+fi
+case "$CONFIG" in
+    "$KA_CONFIG_DIR/workshop.example.yaml")
+        log_warn "using example template $CONFIG — create $KA_CONFIG_DIR/workshop.yaml for personal layout" ;;
+esac
+
+tmux_require
+
+SESSION=""
+# Explicitly initialize as empty arrays: under set -u, `declare -a foo` (without
+# =()) still makes `${#foo[@]}` report "unbound variable" when never assigned
+# (e.g. workshop.yaml has no mate → MATE_NAMES is never appended to).
+RUNTIME_DEFAULT="cc"
+TMUX_DETACHED_WIDTH="${KA_WORKSHOP_TMUX_WIDTH:-240}"
+TMUX_DETACHED_HEIGHT="${KA_WORKSHOP_TMUX_HEIGHT:-80}"
+case "$TMUX_DETACHED_WIDTH:$TMUX_DETACHED_HEIGHT" in
+    *[!0-9:]*|:*) log_err "KA_WORKSHOP_TMUX_WIDTH and KA_WORKSHOP_TMUX_HEIGHT must be positive integers"; exit 2 ;;
+esac
+declare -a MATE_NAMES=() MATE_CWDS=() MATE_DEFAULTS=() MATE_MAINS=() MATE_ARGS=() MATE_RUNTIMES=()
+parsed_config="$("$YAML_PARSE" "$CONFIG")" || { log_err 'invalid Workshop configuration; no mate started'; exit 2; }
+while IFS= read -r rec; do
+    [ -z "$rec" ] && continue
+    # tab is an IFS-whitespace char, so `read` folds consecutive tabs and drops
+    # empty fields (e.g. a mate with no desc → default field gets eaten). Swap
+    # tabs for unit-separator (\x1f, non-whitespace) so empty fields survive.
+    rec_safe="${rec//$'\t'/$'\x1f'}"
+    IFS=$'\x1f' read -r kind a b c d <<<"$rec_safe"
+    case "$kind" in
+        session) SESSION="$a" ;;
+        runtime_default) RUNTIME_DEFAULT="$a" ;;
+        mate)
+            # Keep side-record arrays parallel; following records fill the last slot.
+            MATE_NAMES+=("$a"); MATE_CWDS+=("$b"); MATE_DEFAULTS+=("$d"); MATE_MAINS+=("0"); MATE_ARGS+=(""); MATE_RUNTIMES+=("$RUNTIME_DEFAULT") ;;
+        mate_main)
+            MATE_MAINS[$(( ${#MATE_NAMES[@]} - 1 ))]="$b" ;;
+        mate_args)
+            # Emitted immediately after its own `mate` record → set the last slot.
+            MATE_ARGS[$(( ${#MATE_NAMES[@]} - 1 ))]="$b" ;;
+        mate_runtime)
+            MATE_RUNTIMES[$(( ${#MATE_RUNTIMES[@]} - 1 ))]="$b" ;;
+    esac
+done <<< "$parsed_config"
+
+if [ -z "$SESSION" ] || [ "${#MATE_NAMES[@]}" -eq 0 ]; then
+    log_err "config parsed empty (session='$SESSION' agents=${#MATE_NAMES[@]})"
+    exit 1
+fi
+
+if [ -n "$ONLY" ]; then
+    IFS=',' read -ra requested <<<"$ONLY"
+    for item in "${requested[@]}"; do
+        found=0
+        for mate in "${MATE_NAMES[@]}"; do
+            if [ "$item" = "$mate" ]; then found=1; break; fi
+        done
+        [ "$found" = 1 ] || { log_err "unknown mate in --only; nothing started"; exit 2; }
+    done
+fi
+
+# Build the launch list (panes + filtered mates) into ENTRY_* parallel arrays.
+# When TARGET is set, only that single mate/pane is kept (and forced in even if
+# default=false). Sets ENTRY_NAMES/ENTRY_CWDS/ENTRY_CHANNELS/ENTRY_ARGS + skipped_optional.
+build_entries() {
+    ENTRY_NAMES=(); ENTRY_CWDS=(); ENTRY_CHANNELS=(); ENTRY_ARGS=(); ENTRY_RUNTIMES=()
+    skipped_optional=0
+    # TARGET → force-include that mate via ONLY, then prune to it below.
+    local only_eff="$ONLY"
+    [ -n "$TARGET" ] && only_eff="$TARGET"
+
+    local i name cwd main raw channel
+    if [ "${#MATE_NAMES[@]}" -gt 0 ]; then
+        for i in "${!MATE_NAMES[@]}"; do
+            name="${MATE_NAMES[$i]}"; cwd="${MATE_CWDS[$i]}"
+            if [ -n "$only_eff" ]; then
+                local match=0 item; IFS=',' read -ra items <<<"$only_eff"
+                for item in "${items[@]}"; do [ "$item" = "$name" ] && match=1; done
+                [ "$match" = "1" ] || continue
+            elif [ "${MATE_DEFAULTS[$i]}" = "0" ] && [ "$INCLUDE_OPTIONAL" -eq 0 ]; then
+                skipped_optional=$((skipped_optional + 1)); continue
+            fi
+            raw="${MATE_ARGS[$i]}"
+            main="${MATE_MAINS[$i]}"
+            if [ "$main" = "1" ]; then channel="main"; else channel="$(sanitize_channel "$name")"; fi
+            ENTRY_NAMES+=("$name"); ENTRY_CWDS+=("$cwd"); ENTRY_CHANNELS+=("$channel"); ENTRY_ARGS+=("$raw"); ENTRY_RUNTIMES+=("${MATE_RUNTIMES[$i]}")
+        done
+    fi
+
+    # TARGET → prune to the single entry whose name == TARGET.
+    if [ -n "$TARGET" ]; then
+        local keep=-1 j
+        for j in "${!ENTRY_NAMES[@]}"; do [ "${ENTRY_NAMES[$j]}" = "$TARGET" ] && keep=$j; done
+        if [ "$keep" -lt 0 ]; then
+            ENTRY_NAMES=(); return 0
+        fi
+        ENTRY_NAMES=("${ENTRY_NAMES[$keep]}"); ENTRY_CWDS=("${ENTRY_CWDS[$keep]}")
+        ENTRY_CHANNELS=("${ENTRY_CHANNELS[$keep]}"); ENTRY_ARGS=("${ENTRY_ARGS[$keep]}"); ENTRY_RUNTIMES=("${ENTRY_RUNTIMES[$keep]}")
+    fi
+}
+
+# Find the tmux pane_id for a channel in SESSION (any window). Empty if none.
+find_pane_by_channel() {
+    local channel="$1"
+    # -s = all panes in THIS session (every window). NOT -a: that lists EVERY
+    # session server-wide (ignoring -t) and would cross-match another session's
+    # channel, potentially stopping a same-named pane in a different session.
+    "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{pane_id} #{@ka_channel}' 2>/dev/null \
+        | awk -v c="$channel" '$2==c{print $1; exit}'
+}
+
+# ============================================================================
+# cmd_start — launch all default=true mates, or a single <name> (TARGET).
+# ============================================================================
+cmd_start() {
+    build_entries
+    if [ -n "$TARGET" ] && [ "${#ENTRY_NAMES[@]}" -eq 0 ]; then
+        log_err "'$TARGET' is not declared in workshop.yaml (session '$SESSION')"
+        exit 1
+    fi
+
+    # ---- channel daemon: detect + warn only (workshop does NOT manage it) ---
+    # Daemon lifecycle now lives entirely in `ka channel`. The panes/CCs don't
+    # depend on the daemon being up to launch — each CC connects (and re-adopts)
+    # whenever the daemon is up — so workshop only WARNS if it's down, and never
+    # starts / stops / restarts it. (--skip-daemon suppresses even the check.)
+    if [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" != "1" ]; then
+        if ! curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
+            log_warn "${CHANNEL_KIND} daemon not running (port $PORT) — $(ka_recovery_hint channel)"
+        fi
+    elif [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] check ${CHANNEL_KIND} daemon on port $PORT; warn only — Workshop does not start it"
+    fi
+
+    # ---- cwd existence check ------------------------------------------------
+    local i
+    for i in "${!ENTRY_NAMES[@]}"; do
+        if [ ! -d "${ENTRY_CWDS[$i]}" ]; then
+            log_err "entry '${ENTRY_NAMES[$i]}' cwd does not exist: ${ENTRY_CWDS[$i]}"
+            exit 1
+        fi
+        if ! (runtime_load "${ENTRY_RUNTIMES[$i]}" >/dev/null); then
+            log_err "entry '${ENTRY_NAMES[$i]}' uses unsupported runtime: ${ENTRY_RUNTIMES[$i]}"
+            exit 78
+        fi
+    done
+
+    # ---- safety: don't bootstrap the session we're attached to --------------
+    # Guards a FULL (re)build only (no TARGET): that re-creates every pane —
+    # including the CC running this command — and would kill your attach. A
+    # single-pane start/restart (TARGET set, e.g. `restart <name>`) just splits
+    # one pane and never touches the rest of the attached session, so it's
+    # exempt. Without this exemption `ka workshop restart <name>` from inside the
+    # session would stop the pane then refuse to start it → leave that pane dead.
+    if [ -z "$TARGET" ] && [ -n "${TMUX:-}" ]; then
+        local cur_session; cur_session="$("$TMUX_BIN" display-message -p '#S' 2>/dev/null || true)"
+        if [ "$cur_session" = "$SESSION" ] && [ "$DRY_RUN" != "1" ]; then
+            log_err "refusing to (re)build session '$SESSION' while attached to it"
+            log_dim "detach first (Ctrl-b d) or run from outside tmux (or use --dry-run)"
+            exit 3
+        fi
+    fi
+
+    # ---- create/repair session ----------------------------------------------
+    local session_exists
+    if "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+        log_ts "Session '$SESSION' already exists; adding missing panes only."
+        session_exists=1
+    else
+        session_exists=0
+    fi
+
+    log_ts "ka workshop start: launching ${#ENTRY_NAMES[@]} agent(s) in session '$SESSION' [layout=$LAYOUT]$([ "${skipped_optional:-0}" -gt 0 ] && printf ' (skipped %s optional mate; --all to include)' "$skipped_optional")"
+
+    # Runtime identity is the channel in either layout, not a window index.
+    local existing_channels=""
+    if [ "$session_exists" = "1" ] && [ "$DRY_RUN" != "1" ]; then
+        existing_channels="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null || true)"
+    fi
+
+    local made_any=0
+    declare -a CONFIRM_PANES=() CONFIRM_NAMES=() CONFIRM_RUNTIMES=() CONFIRM_UPGRADE=()
+    local name cwd channel runtime args cmd new_pane_id
+    for i in "${!ENTRY_NAMES[@]}"; do
+        name="${ENTRY_NAMES[$i]}"; cwd="${ENTRY_CWDS[$i]}"
+        channel="${ENTRY_CHANNELS[$i]}"; args="${ENTRY_ARGS[$i]}"
+        runtime="${ENTRY_RUNTIMES[$i]}"
+
+        if printf '%s\n' "$existing_channels" | grep -qx "$channel"; then
+            new_pane_id="$(find_pane_by_channel "$channel" || true)"
+            [ -n "$new_pane_id" ] || { log_err "pane for '$name' disappeared during startup"; return 1; }
+            CONFIRM_PANES+=("$new_pane_id"); CONFIRM_NAMES+=("$name"); CONFIRM_RUNTIMES+=("$runtime")
+            CONFIRM_UPGRADE+=(0) # Never upgrade/restart an already-running pane during start.
+            log_ts "Pane for '$name' (channel '$channel') exists; checking runtime without restarting."
+            continue
+        fi
+
+        cmd="$(build_channel_cmd "$runtime" "$name" "$cwd" "$channel" "$args")"
+        new_pane_id=""
+        if [ "$LAYOUT" = "pane" ]; then
+            if [ "$i" = "0" ] && [ "$session_exists" = "0" ]; then
+                log_ts "Creating session '$SESSION' window 0, pane for $name (channel '$channel') at $cwd"
+                if [ "$DRY_RUN" = "1" ]; then
+                    echo "[dry-run] $TMUX_BIN new-session -d -x $TMUX_DETACHED_WIDTH -y $TMUX_DETACHED_HEIGHT -s $SESSION -n $SESSION -c $cwd -- <start-pane: $name>"
+                else
+                    "$TMUX_BIN" new-session -d -x "$TMUX_DETACHED_WIDTH" -y "$TMUX_DETACHED_HEIGHT" -s "$SESSION" -n "$SESSION" -c "$cwd" "$cmd"
+                    new_pane_id="$("$TMUX_BIN" list-panes -t "$SESSION:0" -F '#{pane_id}' 2>/dev/null | head -1 || true)"
+                fi
+            else
+                log_ts "Adding split-pane to window 0 for $name (channel '$channel') at $cwd"
+                if [ "$DRY_RUN" = "1" ]; then
+                    echo "[dry-run] $TMUX_BIN split-window -d -P -F '#{pane_id}' -t $SESSION:0 -c $cwd -- <start-pane: $name>"
+                else
+                    # If the session didn't exist and this isn't entry 0 (e.g.
+                    # `start <name>` for a single mate), create it first.
+                    if ! "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+                        "$TMUX_BIN" new-session -d -x "$TMUX_DETACHED_WIDTH" -y "$TMUX_DETACHED_HEIGHT" -s "$SESSION" -n "$SESSION" -c "$cwd" "$cmd"
+                        new_pane_id="$("$TMUX_BIN" list-panes -t "$SESSION:0" -F '#{pane_id}' 2>/dev/null | head -1 || true)"
+                    else
+                        new_pane_id="$("$TMUX_BIN" split-window -d -P -F '#{pane_id}' -t "$SESSION:0" -c "$cwd" "$cmd" 2>/dev/null || true)"
+                        "$TMUX_BIN" select-layout -t "$SESSION:0" tiled >/dev/null 2>&1 || true
+                    fi
+                fi
+            fi
+        else
+            if [ "$i" = "0" ] && [ "$session_exists" = "0" ]; then
+                log_ts "Creating session '$SESSION' + window 0 ($name → channel '$channel') at $cwd"
+                if [ "$DRY_RUN" = "1" ]; then
+                    echo "[dry-run] $TMUX_BIN new-session -d -x $TMUX_DETACHED_WIDTH -y $TMUX_DETACHED_HEIGHT -s $SESSION -n $name -c $cwd -- <start-pane: $name>"
+                else
+                    "$TMUX_BIN" new-session -d -x "$TMUX_DETACHED_WIDTH" -y "$TMUX_DETACHED_HEIGHT" -s "$SESSION" -n "$name" -c "$cwd" "$cmd"
+                    new_pane_id="$("$TMUX_BIN" list-panes -t "$SESSION:0" -F '#{pane_id}' 2>/dev/null | head -1 || true)"
+                fi
+            else
+                log_ts "Creating window $i ($name → channel '$channel') at $cwd"
+                if [ "$DRY_RUN" = "1" ]; then
+                    echo "[dry-run] $TMUX_BIN new-window -d -P -F '#{pane_id}' -t $SESSION:$i -n $name -c $cwd -- <start-pane: $name>"
+                else
+                    if ! "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+                        "$TMUX_BIN" new-session -d -x "$TMUX_DETACHED_WIDTH" -y "$TMUX_DETACHED_HEIGHT" -s "$SESSION" -n "$name" -c "$cwd" "$cmd"
+                        new_pane_id="$("$TMUX_BIN" list-panes -t "$SESSION:0" -F '#{pane_id}' 2>/dev/null | head -1 || true)"
+                    else
+                        new_pane_id="$("$TMUX_BIN" new-window -d -P -F '#{pane_id}' -t "$SESSION" -n "$name" -c "$cwd" "$cmd" 2>/dev/null || true)"
+                    fi
+                fi
+            fi
+        fi
+        if [ -n "$new_pane_id" ]; then
+            "$TMUX_BIN" set-option -p -t "$new_pane_id" @ka_channel "$channel" 2>/dev/null || true
+            "$TMUX_BIN" set-option -p -t "$new_pane_id" @ka_runtime "$runtime" 2>/dev/null || true
+            CONFIRM_PANES+=("$new_pane_id"); CONFIRM_NAMES+=("$name"); CONFIRM_RUNTIMES+=("$runtime")
+            CONFIRM_UPGRADE+=("$RESTART_UPGRADE")
+        elif [ "$DRY_RUN" = "1" ]; then
+            echo "[dry-run] would run $runtime post-launch hook for $name"
+        else
+            log_err "failed to create runtime pane for '$name'"
+            return 1
+        fi
+        made_any=1
+    done
+
+    # pane layout: even tiling + per-pane channel border labels.
+    if [ "$LAYOUT" = "pane" ] && [ "$made_any" = "1" ] && [ "$DRY_RUN" != "1" ]; then
+        "$TMUX_BIN" select-layout -t "$SESSION:0" tiled >/dev/null 2>&1 || true
+        "$TMUX_BIN" set-option -w -t "$SESSION:0" pane-border-status top 2>/dev/null || true
+        "$TMUX_BIN" set-option -w -t "$SESSION:0" pane-border-format ' #{@ka_channel} ' 2>/dev/null || true
+    fi
+
+    # Run the selected runtime's optional convergence hook.
+    if [ "$DRY_RUN" != "1" ] && [ "${#CONFIRM_PANES[@]}" -gt 0 ]; then
+        local ci
+        for ci in "${!CONFIRM_PANES[@]}"; do
+            runtime_load "${CONFIRM_RUNTIMES[$ci]}" || return 1
+            if runtime_has runtime::post_launch; then
+                if ! runtime::post_launch "${CONFIRM_PANES[$ci]}" "${CONFIRM_NAMES[$ci]}" "${CONFIRM_UPGRADE[$ci]}"; then
+                    log_err "runtime startup failed for '${CONFIRM_NAMES[$ci]}' — no successful launch confirmed"
+                    return 1
+                fi
+            fi
+        done
+    fi
+
+    if [ "$DRY_RUN" = "1" ]; then
+        echo ""
+        echo "── ka workshop start: dry-run summary (layout=$LAYOUT) ──"
+        printf '  session: %s\n' "$SESSION"
+        printf '  channel: %s (port %s; managed separately)\n' "$CHANNEL_KIND" "$PORT"
+        for i in "${!ENTRY_NAMES[@]}"; do
+            printf '  [%s] %-14s runtime=%s  cwd=%s  channel=%s  args=[%s]\n' \
+                "$i" "${ENTRY_NAMES[$i]}" "${ENTRY_RUNTIMES[$i]}" "${ENTRY_CWDS[$i]}" "${ENTRY_CHANNELS[$i]}" \
+                "$(printf '%s' "${ENTRY_ARGS[$i]}" | tr '|' ' ')"
+        done
+        exit 0
+    fi
+
+    if [ "$made_any" = "0" ]; then
+        if [ -n "$TARGET" ]; then log_ok "'$TARGET' already running in session '$SESSION'"
+        else log_ok "ka workshop: all selected mates already running in session '$SESSION'"; fi
+    else
+        echo ""
+        log_ok "ka workshop start: launched (attach: ka workshop attach)"
+        log_dim "owner routes via Channel: 'to <name>: …'  (bare messages use sticky routing)"
+    fi
+}
+
+# ============================================================================
+# cmd_stop — stop the whole workshop, or a single <name> (TARGET).
+# ============================================================================
+cmd_stop() {
+    # Codex owns a process group beyond its visible tmux pane. Stop and verify
+    # that runtime before reporting success, including pane-less residuals.
+    if [ -n "$TARGET" ]; then
+        build_entries
+        if [ "${#ENTRY_NAMES[@]}" -gt 0 ] && [ "${ENTRY_RUNTIMES[0]}" = codex ]; then
+            local channel="${ENTRY_CHANNELS[0]}" pane_id=""
+            pane_id="$(find_pane_by_channel "$channel")"
+            if [ "$DRY_RUN" = 1 ]; then
+                echo "[dry-run] stop and verify Codex runtime $channel, then remove its pane"
+                return 0
+            fi
+            python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "$KA_HOME" "$channel" "$TARGET" "$PORT" || return 1
+            if [ -n "$pane_id" ]; then
+                "$TMUX_BIN" kill-pane -t "$pane_id" 2>/dev/null || true
+                if "$TMUX_BIN" list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id"; then
+                    log_err "pane remains after stopping '$TARGET'"
+                    return 1
+                fi
+            fi
+            log_ok "stopped '$TARGET' (runtime and pane verified)"
+            return 0
+        fi
+    elif [ "$DRY_RUN" != 1 ]; then
+        local i channel
+        for ((i=0; i<${#MATE_NAMES[@]}; i++)); do
+            [ "${MATE_RUNTIMES[$i]}" = codex ] || continue
+            channel="$(sanitize_channel "${MATE_NAMES[$i]}")"
+            [ "${MATE_MAINS[$i]}" != 1 ] || channel=main
+            python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "$KA_HOME" "$channel" "${MATE_NAMES[$i]}" "$PORT" || return 1
+        done
+    fi
+    if ! "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+        if [ -n "$TARGET" ]; then log_err "workshop not running (no session '$SESSION')"; exit 1
+        else log_dim "no session '$SESSION' — noop"; exit 0; fi
+    fi
+
+    if [ -n "$TARGET" ]; then
+        # Stop a single agent's pane. The channel comes from the yaml mapping;
+        # an optional main:true alias may differ from the agent name.
+        build_entries
+        local channel
+        if [ "${#ENTRY_NAMES[@]}" -gt 0 ]; then channel="${ENTRY_CHANNELS[0]}"; else channel="$(sanitize_channel "$TARGET")"; fi
+        local pane_id; pane_id="$(find_pane_by_channel "$channel")"
+        if [ -z "$pane_id" ]; then
+            log_err "'$TARGET' (channel '$channel') is not running in session '$SESSION'"
+            exit 1
+        fi
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "[dry-run] $TMUX_BIN send-keys -t $pane_id C-c; $TMUX_BIN kill-pane -t $pane_id"
+            exit 0
+        fi
+        "$TMUX_BIN" send-keys -t "$pane_id" C-c 2>/dev/null || true
+        sleep 1
+        # C-c may already have closed the pane (if its process exits on SIGINT);
+        # only kill-pane if it's still there. Either way the mate is stopped.
+        if "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id"; then
+            "$TMUX_BIN" kill-pane -t "$pane_id" 2>/dev/null || true
+        fi
+        "$TMUX_BIN" select-layout -t "$SESSION:0" tiled >/dev/null 2>&1 || true
+        log_ok "stopped '$TARGET' (channel '$channel')"
+        return 0
+    fi
+
+    # Stop the whole workshop (was `ka stop`).
+    log_info "stopping session '$SESSION'"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] send C-c to all panes; $TMUX_BIN kill-session -t $SESSION"
+        exit 0
+    fi
+    local pane_targets=() t
+    while IFS= read -r t; do
+        [ -n "$t" ] && pane_targets+=("$t")
+    done < <("$TMUX_BIN" list-panes -t "$SESSION" -a -F '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null \
+        | awk -F':' -v s="$SESSION" '$1==s')
+    for t in "${pane_targets[@]:-}"; do
+        [ -z "$t" ] && continue
+        "$TMUX_BIN" send-keys -t "$t" C-c 2>/dev/null || true
+    done
+    sleep 1
+    if "$TMUX_BIN" kill-session -t "$SESSION" 2>/dev/null; then
+        log_ok "session '$SESSION' killed"
+    else
+        log_warn "kill-session '$SESSION' returned non-zero (already gone?)"
+    fi
+    # NOTE: telegram flock bot.pid wait removed with the plugin (P2 step ⑤);
+    # the daemon is a single long-lived process, not a per-CC flock holder.
+    log_ok "ka workshop stop: clean stop"
+}
+
+# ============================================================================
+# cmd_spawn_mates — registrar.
+#   no workdir → alias for `ka workshop start <name>`.
+#   with workdir → if the pane is already running: do NOTHING (yaml untouched),
+#     just report it (owner must `stop` first to relaunch elsewhere). Otherwise
+#     upsert the mate into workshop.yaml (add new default=false, or replace an
+#     existing name's cwd) and launch it via a fresh `start <name>` (which
+#     re-reads the just-edited yaml).
+# ============================================================================
+cmd_spawn_mates() {
+    if [ -z "$TARGET" ]; then
+        log_err "usage: ka workshop spawn-mates <name> [<workdir>]"
+        exit 2
+    fi
+    if [ -z "$WORKDIR_ARG" ]; then
+        cmd_start   # no workdir → alias for start <name>
+        return $?
+    fi
+
+    # expand a leading ~ so the yaml stores an absolute path (yaml-parse does not
+    # expand ~, and start-pane's cwd check would fail on a literal ~).
+    case "$WORKDIR_ARG" in "~"/*) WORKDIR_ARG="$HOME/${WORKDIR_ARG#"~/"}" ;; esac
+
+    local channel; channel="$(sanitize_channel "$TARGET")"
+
+    # 1. already running → completely untouched (not even the yaml).
+    if "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+        local running; running="$(find_pane_by_channel "$channel")"
+        if [ -n "$running" ]; then
+            log_warn "'$TARGET' is already running (pane $running) — no change made (yaml untouched)."
+            log_dim "to relaunch with a new workdir: ka workshop stop $TARGET, then spawn-mates again."
+            return 0
+        fi
+    fi
+
+    # 2. not running → upsert yaml + launch.
+    if [ ! -d "$WORKDIR_ARG" ]; then
+        log_err "workdir does not exist: $WORKDIR_ARG"
+        exit 1
+    fi
+    local upsert="$KA_WORKSHOP_DIR/yaml-upsert-mate.py"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] python3 $upsert $CONFIG $TARGET $WORKDIR_ARG   # add/replace mate (default=false)"
+        echo "[dry-run] then: ka workshop start $TARGET   # launch with the edited yaml"
+        exit 0
+    fi
+    if python3 "$upsert" "$CONFIG" "$TARGET" "$WORKDIR_ARG"; then
+        log_ok "registered mate '$TARGET' (cwd=$WORKDIR_ARG) in $CONFIG"
+    else
+        log_err "failed to upsert mate '$TARGET' into $CONFIG"
+        exit 1
+    fi
+    # 3. delegate to a fresh `start <name>` so it re-reads the edited yaml.
+    local fwd=(start "$TARGET")
+    [ "$SKIP_DAEMON" = 1 ] && fwd+=(--skip-daemon)
+    if [ "$LAYOUT" = "window" ]; then fwd+=(--window); else fwd+=(--pane); fi
+    exec bash "$LAUNCHER" "${fwd[@]}"
+}
+
+# ============================================================================
+# cmd_restart — restart the workshop.
+#   no <name> → restart the WHOLE workshop (stop all → start all default mates;
+#               absorbs the old top-level `ka restart`). Run from OUTSIDE the
+#               session (a plain terminal): stopping the session kills the
+#               invoking pane otherwise.
+#   <name>    → restart just that one mate's pane (stop it + start <name>).
+#   ⚠️ A restart loses that agent runtime's in-memory context (resume only restores the
+#     on-disk transcript). If a channel merely dropped (e.g. after a daemon
+#     restart), let the runtime's reconnect path recover before restarting.
+# ============================================================================
+cmd_new_session() {
+    [ -n "$TARGET" ] || { log_err 'usage: ka workshop new-session <mate> [--dry-run|--recover]'; return 2; }
+    build_entries
+    [ "${#ENTRY_NAMES[@]}" = 1 ] && [ "${ENTRY_RUNTIMES[0]}" = codex ] || { log_err 'new-session requires one configured Codex mate'; return 2; }
+    local channel="${ENTRY_CHANNELS[0]}" pane_id
+    pane_id="$(find_pane_by_channel "$channel" || true)"
+    if [ -n "${TMUX_PANE:-}" ] && [ "$pane_id" = "$TMUX_PANE" ]; then
+        log_err 'Run new-session from another mate or terminal, not the target pane'; return 2
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        echo "[dry-run] idle-check → hold messages → new thread → restart '$TARGET' → verify → release; rollback on failure"
+        return
+    fi
+    node "$KA_RUNTIMES_DIR/codex/new-session.mjs" "$TARGET" "$channel" "${ENTRY_CWDS[0]}" "$LAUNCHER" "$PORT" "$RECOVER_SESSION"
+}
+
+cmd_restart() {
+    if [ -z "$TARGET" ]; then
+        # Whole-workshop restart (was the top-level `ka restart`): stop all → start all.
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "[dry-run] ka workshop stop (whole session) → sleep 2 → start all default mates"
+            exit 0
+        fi
+        log_info "restart: stopping the whole workshop…"
+        cmd_stop || return 1
+        sleep 2
+        log_info "restart: starting…"
+        local fwd=(start)
+        if [ "$LAYOUT" = "window" ]; then fwd+=(--window); else fwd+=(--pane); fi
+        [ "$SKIP_DAEMON" = 1 ] && fwd+=(--skip-daemon)
+        export KA_CODEX_UPGRADE_ON_RESTART=1
+        exec bash "$LAUNCHER" "${fwd[@]}"
+    fi
+    build_entries          # resolve TARGET → actual channel (including an optional main alias)
+    if [ "${#ENTRY_NAMES[@]}" -eq 0 ]; then
+        log_err "'$TARGET' is not declared in workshop.yaml (session '$SESSION')"
+        exit 1
+    fi
+    local channel="${ENTRY_CHANNELS[0]}" pane_id=""
+    if "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+        pane_id="$(find_pane_by_channel "$channel")"
+    fi
+    if [ -n "$pane_id" ] || [ "${ENTRY_RUNTIMES[0]}" = codex ]; then
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "[dry-run] stop pane for '$TARGET' (channel $channel), then start $TARGET"
+        else
+            log_info "restart '$TARGET': stop the existing pane first, then start it"
+            cmd_stop || return 1
+            sleep 1
+        fi
+    else
+        log_info "restart '$TARGET': not currently running, starting directly"
+    fi
+    # Delegate to start <name>, reusing all the launch logic (daemon ensure / yaml / resume).
+    local fwd=(start "$TARGET")
+    if [ "$LAYOUT" = "window" ]; then fwd+=(--window); else fwd+=(--pane); fi
+    [ "$DRY_RUN" = "1" ] && fwd+=(--dry-run)
+    [ "$SKIP_DAEMON" = 1 ] && fwd+=(--skip-daemon)
+    export KA_CODEX_UPGRADE_ON_RESTART=1
+    exec bash "$LAUNCHER" "${fwd[@]}"
+}
+
+# ============================================================================
+# cmd_remove_mate — registrar removal (symmetric with spawn-mates).
+#   Stop the agent's pane if running, then delete its entry from workshop.yaml.
+#   An optional main alias is removable. --dry-run previews; confirm unless --yes.
+# ============================================================================
+cmd_remove_mate() {
+    if [ -z "$TARGET" ]; then
+        log_err "usage: ka workshop remove-mate <name> [--dry-run] [--yes]"
+        exit 2
+    fi
+    # Must exist in the yaml. `main: true` is only an optional channel alias,
+    # not a privileged lifecycle role, so that entry is removable too.
+    local found=0 is_main=0 j
+    if [ "${#MATE_NAMES[@]}" -gt 0 ]; then
+        for j in "${!MATE_NAMES[@]}"; do
+            if [ "${MATE_NAMES[$j]}" = "$TARGET" ]; then
+                found=1; [ "${MATE_MAINS[$j]}" = "1" ] && is_main=1
+            fi
+        done
+    fi
+    if [ "$found" -eq 0 ]; then
+        log_err "'$TARGET' is not declared in workshop.yaml (session '$SESSION')"
+        exit 1
+    fi
+    # is its pane currently running?
+    local channel pane_id=""
+    if [ "$is_main" -eq 1 ]; then channel="main"; else channel="$(sanitize_channel "$TARGET")"; fi
+    if "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; then
+        pane_id="$(find_pane_by_channel "$channel")"
+    fi
+
+    local remover="$KA_WORKSHOP_DIR/yaml-remove-mate.py"
+    if [ "$DRY_RUN" = "1" ]; then
+        [ -n "$pane_id" ] && echo "[dry-run] would stop running pane for '$TARGET' (pane $pane_id, channel '$channel')"
+        echo "[dry-run] python3 $remover $CONFIG $TARGET   # delete the agent entry from workshop.yaml"
+        exit 0
+    fi
+
+    # confirm (interactive), unless --yes.
+    if [ "$ASSUME_YES" != "1" ]; then
+        if [ -t 0 ]; then
+            local extra=""; [ -n "$pane_id" ] && extra=" (and stop its running pane)"
+            printf "Remove mate '%s' from workshop.yaml%s? [y/N] " "$TARGET" "$extra"
+            local reply=""; read -r reply || true
+            case "$reply" in
+                [yY]|[yY][eE][sS]) ;;
+                *) log_dim "aborted — nothing changed"; exit 0 ;;
+            esac
+        else
+            log_err "refusing to remove '$TARGET' without confirmation — pass --yes (non-interactive stdin)"
+            exit 2
+        fi
+    fi
+
+    # stop the running pane first (inline; mirrors cmd_stop's single-pane path).
+    if [ -n "$pane_id" ]; then
+        log_info "stopping running pane for '$TARGET' (channel '$channel') before removing its config…"
+        "$TMUX_BIN" send-keys -t "$pane_id" C-c 2>/dev/null || true
+        sleep 1
+        if "$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{pane_id}' 2>/dev/null | grep -qx "$pane_id"; then
+            "$TMUX_BIN" kill-pane -t "$pane_id" 2>/dev/null || true
+        fi
+        "$TMUX_BIN" select-layout -t "$SESSION:0" tiled >/dev/null 2>&1 || true
+        log_ok "stopped '$TARGET'"
+    fi
+
+    # delete the entry from workshop.yaml.
+    if python3 "$remover" "$CONFIG" "$TARGET"; then
+        log_ok "removed mate '$TARGET' from $CONFIG"
+        log_dim "re-add later with: ka workshop spawn-mates $TARGET <workdir>"
+    else
+        log_err "failed to remove mate '$TARGET' from $CONFIG (see message above)"
+        exit 1
+    fi
+}
+
+# ---- dispatch ---------------------------------------------------------------
+cmd_runtime_control() {
+    [ -n "$TARGET" ] || { log_err "explicit mate required"; return 2; }
+    build_entries
+    [ "${#ENTRY_NAMES[@]}" = 1 ] || { log_err "unknown mate"; return 2; }
+    KA_SWITCH_PANE="$(find_pane_by_channel "${ENTRY_CHANNELS[0]}" || true)"
+    export KA_SWITCH_PANE
+    if [ "$VERB" = switch-runtime ] && [ -n "${TMUX_PANE:-}" ] && [ "$KA_SWITCH_PANE" = "$TMUX_PANE" ]; then
+        log_err 'switch from another terminal'; return 2
+    fi
+    local launch_cfg; launch_cfg="$(agy_launch_dir "${ENTRY_CHANNELS[0]}")"
+    KA_AGY_BIN="${KA_AGY_BIN:-$launch_cfg/peer}" KA_AGY_PROFILE="${KA_AGY_PROFILE:-$launch_cfg/profile}" \
+        node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$LAUNCHER" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
+}
+case "$VERB" in
+    startup-plan|restore-defaults|check-defaults)
+        [ "$CONFIG" != "$KA_CONFIG_DIR/workshop.example.yaml" ] || { log_err 'refusing recovery from the example config'; exit 2; }
+        # A disabled alias with the same channel could be mistaken for a healthy
+        # default. Reject ambiguous ownership before looking at running panes.
+        seen_channels=" "
+        for i in "${!MATE_NAMES[@]}"; do
+            configured_channel="$(sanitize_channel "${MATE_NAMES[$i]}")"
+            [ "${MATE_MAINS[$i]}" != 1 ] || configured_channel=main
+            case "$seen_channels" in *" $configured_channel "*) log_err 'duplicate configured channel'; exit 2 ;; esac
+            seen_channels+="$configured_channel "
+        done
+        build_entries
+        rows=()
+        for i in "${!ENTRY_NAMES[@]}"; do
+            rows+=("${ENTRY_NAMES[$i]}" "${ENTRY_CHANNELS[$i]}" "${ENTRY_RUNTIMES[$i]}")
+        done
+        # Only identities; never expose private workdirs, model args or thread IDs.
+        exec python3 "$KA_WORKSHOP_DIR/default-recovery.py" "$VERB" "$SESSION" "$PORT" "$TMUX_BIN" "${rows[@]}"
+        ;;
+    switch-runtime|runtime-status) cmd_runtime_control ;;
+    start|stop)
+        if ka_managed_v2 && [ "$DRY_RUN" != 1 ]; then
+            # Do not let tmux create a second, detached server when the
+            # manager is deliberately stopped. Keep user stops across probes.
+            "$TMUX_BIN" display-message -p '#{pid}' >/dev/null 2>&1 ||
+                { log_err 'managed Workshop server is not ready'; exit 1; }
+            [[ "$TARGET" =~ ^[a-zA-Z0-9_-]*$ ]] || exit 2
+            pause_dir="$KA_STATE_DIR/service-deployment"
+            pause="$pause_dir/pause-mate-$TARGET"
+            [ -n "$TARGET" ] || pause="$pause_dir/pause-all"
+            if [ "$VERB" = stop ]; then
+                mkdir -p "$pause_dir"
+                touch "$pause"
+            elif [ "${KA_DEFAULT_RECOVERY:-0}" != 1 ]; then
+                rm -f -- "$pause"
+            elif [ -e "$pause" ] || [ -e "$pause_dir/pause-all" ]; then
+                exit 1
+            fi
+        fi
+        if [ "$VERB" = start ]; then cmd_start; else cmd_stop; fi ;;
+    restart)            cmd_restart ;;
+    new-session)        cmd_new_session ;;
+    spawn-mates)        cmd_spawn_mates ;;
+    remove-mate|remove) cmd_remove_mate ;;
+    *)                  log_err "unknown verb: $VERB"; exit 2 ;;
+esac

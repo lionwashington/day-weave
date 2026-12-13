@@ -86,11 +86,12 @@ embedding search still loads it lazily.
   `127.0.0.1:7705`) — a second daemon hits EADDRINUSE and exits cleanly.
 - CLI: `ka kb [start|stop|restart|status]`,
   `ka kb reindex [--full] [--mode embedding|fts5|all]`, and
-  `ka kb benchmark <fixture> [embedding|fts5|both]`.
+  `ka kb benchmark [fixture] [embedding|fts5|both]`.
 - **Session liveness**: a connected CC holds a GET SSE stream open; the daemon idle-evicts
   only sessions whose streams have ALL closed (genuinely disconnected), never a live-but-idle
   CC. This matters because a wrongly-evicted Claude Code drops `kb_search` from its tool list
-  and can't re-init until the pane restarts — `ka doctor` flags such coverage gaps.
+  and can't re-init until the pane restarts. `ka doctor` reports idle KB streams
+  as information, separately from daemon readiness.
 
 ## Deployment note (native deps)
 
@@ -109,5 +110,7 @@ the required Node 22.5+ runtime. Node labels
 is covered by unit and daemon integration tests.
 
 Use `ka kb benchmark <fixture> both` to compare quality, latency, CPU and daemon
-RSS on a sanitized corpus. Benchmark fixtures and raw results may contain private
+RSS on a sanitized corpus. With `KA_KB_EVAL_FIXTURE` set, `ka kb benchmark`
+alone compares both modes. To select one mode pass the fixture explicitly,
+then the mode. Benchmark fixtures and raw results may contain private
 knowledge-base information and must remain outside this public repository.

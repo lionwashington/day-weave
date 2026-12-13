@@ -1,6 +1,6 @@
 // CLI wrapper for `ka kb lint`. Resolves the KB path from config (or --kb), runs the
-// deterministic checks, prints a human report (or --json), and exits 0/1/2 so `ka
-// doctor` / cron can gate on it. `--fix` regenerates a catalog INDEX only.
+// deterministic checks, prints a human report (or --json), and exits 0/1/2.
+// This runs separately from `ka doctor`. `--fix` regenerates a catalog INDEX only.
 import { existsSync } from 'fs'
 import { loadConfig } from '../config.js'
 import { lintKb, fixIndex, type LintReport, type LintFinding, type Severity } from './lint.js'
@@ -42,8 +42,8 @@ function printHelp(): void {
   process.stdout.write(`Usage: ka kb lint [options]
 
 Read-only structural self-check of the knowledge base (Karpathy LLM-Wiki "lint" pillar).
-Five deterministic checks: dead wikilinks, orphan topics, INDEX drift, bad/invisible
-frontmatter, raw↔topic linkage. No LLM, no native deps.
+Checks dead wikilinks, orphan topics, INDEX drift, frontmatter, raw↔topic
+linkage and the undistilled backlog. No LLM, no native deps.
 
 Options:
   --kb <path>      KB root (default: knowledge_base_path from config.yaml).
@@ -53,7 +53,7 @@ Options:
                    No-op on a minimal/absent INDEX; never touches topic content.
   -h, --help       Show this help.
 
-Exit codes: 0 clean · 1 warnings only · 2 errors present.
+Exit codes: 0 no warnings/errors · 1 warnings · 2 errors or invalid input.
 `)
 }
 

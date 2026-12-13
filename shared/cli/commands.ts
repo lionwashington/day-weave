@@ -1,0 +1,222 @@
+import { Command, InvalidArgumentError, Option } from 'commander'
+
+const invalid = (): never => { throw new InvalidArgumentError('invalid value') }
+export function program(managed: boolean) {
+  const root = new Command('ka').description('Day Weave · Knowledge Assistant CLI')
+    .exitOverride().helpCommand(false).showSuggestionAfterError(false)
+    // Commander diagnostics can contain private command text. Only render
+    // names from the command tree on errors, never untrusted argv.
+    .configureOutput({ writeErr: () => {} })
+    .configureHelp({ helpWidth: 96 })
+    .addHelpText('after', '\nUse ka help <group> [verb] or append --help. Examples:\n' +
+      '  ka workshop attach\n  ka workshop spawn-mates NAME DIR\n  ka services doctor\n' +
+      '  ka channel status --json\n  ka kb status\n' +
+      'KA_HOME selects the installation. OPS_CONFIG overrides workshop.yaml. NO_COLOR disables color.')
+  workshop(root.command('workshop'))
+  services(root.command('services'))
+  channel(root.command('channel'))
+  kb(root.command('kb'))
+  cron(root.command('cron'), managed)
+  root.command('status').description('Read-only readiness summary. Exit 0 healthy, 1 degraded, 2 session down or invalid configuration.')
+  root.command('doctor').description('Read-only consistency checks and recovery hints. Exit 0 OK, 1 issues, 2 invalid arguments or Channel configuration.')
+  return root
+}
+
+export function pathOf(command: Command): string[] {
+  return command.parent ? [...pathOf(command.parent), command.name()] : []
+}
+
+// Resolve help against the real hierarchy, before required arguments, config
+// checks or actions. A help request must never become an option value.
+export function select(root: Command, args: string[]) {
+  const tokens = [...args]
+  let current = root
+  let help = !args.length || args.includes('-h') || args.includes('--help')
+  while (tokens.length) {
+    const word = tokens[0]
+    if (word === 'help' || word === '-h' || word === '--help') {
+      tokens.shift()
+      help = true
+      continue
+    }
+    const child = current.commands.find(c => c.name() === word || c.aliases().includes(word))
+    if (!child) break
+    current = child
+    tokens.shift()
+  }
+  if (!help && current.parent === root) {
+    const fallback = current.name() === 'workshop' ? 'start' : 'status'
+    if ((current.name() === 'workshop' && (!tokens.length || tokens[0].startsWith('-'))) ||
+        (['services', 'channel'].includes(current.name()) && !tokens.length)) {
+      current = current.commands.find(c => c.name() === fallback)!
+    }
+    if (['cron', 'kb'].includes(current.name()) && !tokens.length) help = true
+  }
+  // distill is both a leaf (options only) and the parent of status.
+  if (tokens.length && current.commands.length &&
+      (current.name() !== 'distill' || !tokens[0].startsWith('-'))) {
+    invalid()
+  }
+  return { current, help, tokens }
+}
+
+export function parseLeaf(cmd: Command, tokens: string[]) {
+  if (tokens.includes('--')) invalid()
+  for (const opt of cmd.options) {
+    if (opt.long === '--env') continue
+    let seen = false
+    cmd.on('option:' + opt.name(), () => {
+      if (seen) invalid()
+      seen = true
+    })
+  }
+  // select() resolved the full command path. Do not let a misplaced child
+  // after flags silently turn a status query into its parent's write action.
+  cmd.hook('preSubcommand', invalid).action(() => {}).parse(tokens, { from: 'user' })
+  const opts = cmd.opts()
+  if (opts.recover && process.env.DRY_RUN === '1') invalid()
+  const operands = cmd.processedArgs.flat().filter(s => s !== undefined).map(value)
+  if (cmd.name() === 'benchmark' && !operands.length && !process.env.KA_KB_EVAL_FIXTURE) invalid()
+  if (cmd.name() === 'start' && operands.length && (opts.all || opts.only)) invalid()
+  if (cmd.parent?.name() === 'services' && opts.execute && tokens.at(-1) !== '--execute') invalid()
+  return { path: pathOf(cmd), opts, operands }
+}
+const value = (s: string) => s && !s.startsWith('-') ? s : invalid()
+const once = (s: string, previous?: unknown) => previous === undefined ? value(s) : invalid()
+const positive = (s: string) => /^[1-9]\d*$/.test(s) ? s : invalid()
+const dry = (c: Command) => c.option('--dry-run', 'Show the plan without executing')
+const layout = (c: Command) => dry(c)
+  .addOption(new Option('--pane', 'Split panes (default)').conflicts('window'))
+  .option('--window', 'One window per mate')
+  .option('--skip-daemon', 'Skip the Channel availability warning')
+const recover = (c: Command) => dry(c)
+  .addOption(new Option('--recover', 'Reconcile an interrupted transaction').conflicts('dryRun'))
+
+function workshop(c: Command) {
+  c.description('Manage mates; bare workshop starts defaults. Connect with ka workshop attach.')
+  c.command('attach').description('Join the configured tmux session. Detach with Ctrl-b d.')
+  layout(c.command('start [mate]').description('Start one declared mate or the default set'))
+    .option('--all', 'Include optional mates')
+    .addOption(new Option('--only <names>', 'Comma-separated selection').conflicts('all')
+      .argParser((s, old) => /^[\w][\w-]*(,[\w][\w-]*)*$/.test(s) ? once(s, old) : invalid()))
+  dry(c.command('stop [mate]').description('Stop one mate or the session. Managed stops pause recovery.'))
+    .addOption(new Option('--skip-daemon').hideHelp())
+  layout(c.command('restart [mate]').description('Restart one mate or the WHOLE session. Drain first.'))
+  layout(c.command('spawn-mates <mate> [workdir]').description('Register with a directory, or start by name'))
+  dry(c.command('remove-mate <mate>').alias('remove').description('Stop and unregister; retain workdir'))
+    .option('-y, --yes', 'Skip confirmation')
+  c.command('startup-plan').description('Print the default selection as JSON (read-only)')
+  c.command('restore-defaults').description('Restore missing defaults serially, respecting pauses')
+  c.command('check-defaults').description('Verify default bindings and readiness (read-only)')
+  c.command('runtime-status <mate>').description('Inspect the active runtime and its session')
+  recover(c.command('new-session <mate>').description('Rotate the Codex thread for this mate'))
+  recover(c.command('switch-runtime <mate>').description('Keep workdir and separate native sessions')
+    .argument('<runtime>', 'codex or antigravity', s => ['codex', 'antigravity'].includes(s) ? s : invalid()))
+    .option('--model <id>', 'Target runtime model', once)
+  c.command('peek <mate>').argument('[lines]', 'Positive line count', positive)
+    .description('Read private pane text (60 lines by default)')
+  c.command('poke <mate> <keys...>').description('Send recovery keystrokes to a pane')
+  c.command('status').description('Alias for ka status')
+}
+
+function services(c: Command) {
+  c.description('Native systemd or system LaunchDaemon jobs. Bare services checks status.')
+  const roles = 'Use installed keys from status: channel, workshop, kb, serve, mount, probe, recover or job.NAME.'
+  c.addHelpText('after', '\n' + roles)
+  c.command('plan').description('Preview definitions and changes as JSON')
+  c.command('export <directory>').description('Write definitions to a new directory, no activation')
+  c.command('render <directory>').description('Legacy v1 only: render definitions')
+  for (const verb of ['install', 'apply', 'uninstall']) {
+    c.command(verb).description('Preview ' + verb + ' of managed service definitions')
+      .option('--execute', 'Append last to perform this change with host authorization')
+  }
+  c.command('status [role]').description('Check readiness; scheduled does not mean executed')
+    .addHelpText('after', roles)
+  c.command('doctor [role]').description('Check readiness, unit integrity and global drift')
+    .addHelpText('after', roles)
+  for (const verb of ['start', 'stop', 'restart']) {
+    c.command(verb + ' [role]').description('Immediate ' + verb + '; ALL jobs if role omitted. Drain first.')
+      .option('--execute', 'Append last for host administrator operation; NOT a preview switch')
+      .addHelpText('after', roles)
+  }
+}
+
+function lifecycle(c: Command) {
+  for (const verb of ['start', 'stop', 'restart']) {
+    c.command(verb).description('Immediate ' + verb + '; delegates to the manager when enabled')
+      .addHelpText('after', 'Drain before stopping or restarting. Check readiness afterwards.')
+  }
+}
+
+function channel(c: Command) {
+  c.description('Configured Telegram or Lark daemon; bare channel checks status')
+  lifecycle(c)
+  c.command('status').description('Check reachability, inbound and attachment health')
+    .option('--json', 'Print raw status JSON on stdout; keep private')
+  c.command('config').description('Open config and secrets in the local editor')
+  c.command('hook-report').description('Summarize reply-safety activity')
+    .addOption(new Option('--hours <hours>', 'Lookback, default 24').conflicts('since')
+      .argParser((s, old) => Number.isFinite(Number(s)) && Number(s) > 0 ? once(s, old) : invalid()))
+    .option('--since <time>', 'Local YYYY-MM-DD HH:MM', once)
+    .option('--log <path>', 'Private hook log', once)
+}
+
+function cron(c: Command, managed: boolean) {
+  c.description(managed ? 'Managed business jobs. Edits preview first; run is immediate.'
+    : 'Standalone schedules. Changes are immediate unless explicitly previewed.')
+  const edit = (verb: string, description: string) => {
+    const cmd = c.command(verb).description(description)
+    if (managed) cmd.option('--execute', 'Apply on an authorized host instead of previewing')
+    return cmd
+  }
+  c.command('list').description('List jobs and their latest results')
+  c.command(managed ? 'status [name]' : 'status').description('Check registration and last scheduled results')
+  c.command('run <name>').description('Run immediately, not a preview')
+  edit('enable <name>', 'Enable a job')
+  edit('disable <name>', 'Disable a job without removing it')
+  const remove = edit('remove <name>', 'Remove a job, keeping its history by default')
+  const add = edit('add', 'Add an enabled shell job unless specified otherwise')
+    .requiredOption('--name <name>', 'Unique job name', once)
+    .option('--disabled', 'Create disabled')
+    .option('--env <key=value>', 'Repeatable, never pass secrets', (s: string, a: string[] = []) => {
+      if (!/^[A-Za-z_]\w*=/.test(s)) invalid()
+      return [...a, s]
+    })
+  for (const cmd of managed ? [add, edit('update <name>', 'Change supplied fields only')] : [add]) {
+    cmd.addOption(new Option('--schedule <schedule>', 'Interval, daily time or cron').argParser(once).makeOptionMandatory(cmd === add))
+      .addOption(new Option('--command <text>', 'Job command or prompt').argParser(once).makeOptionMandatory(cmd === add))
+      .addOption(new Option('--kind <kind>', 'Job type').choices(['shell', 'ka-cli', 'inject-prompt']))
+      .option('--description <text>', 'Job description', once)
+  }
+  if (managed) {
+    c.command('history <name>').description('Manual and scheduled results without job output')
+      .option('--limit <count>', '1..100, default 10', s => Number(positive(s)) <= 100 ? s : invalid())
+  } else {
+    add.addOption(new Option('--enabled', 'Create enabled').conflicts('disabled'))
+    remove.option('--purge-logs', 'Also delete job logs')
+    dry(c.command('install').description('Sync the catalog to this host'))
+      .option('--only <name>', 'Sync one job', once)
+    c.command('uninstall').description('Remove scheduled units, not the catalog')
+    c.command('import').description('Migrate legacy jobs')
+  }
+}
+
+function kb(c: Command) {
+  c.description('Optional KB; FTS5 by default, embedding opt-in. Disabled is not down.')
+  lifecycle(c)
+  c.command('status').description('Check retrieval readiness or show disabled profile')
+  c.command('reindex').description('Refresh the selected index')
+    .option('--full', 'Full refresh')
+    .addOption(new Option('--mode <mode>', 'Index selection').choices(['embedding', 'fts5', 'all']))
+  c.command('benchmark [fixture]').description('Compare retrieval on a private fixture (default KA_KB_EVAL_FIXTURE)')
+    .argument('[mode]', 'embedding, fts5 or both', s => ['embedding', 'fts5', 'both'].includes(s) ? s : invalid())
+  c.command('lint').description('Check KB structure; read-only unless --fix')
+    .option('--kb <path>', 'KB root', once).option('--config <path>', 'Config file', once)
+    .option('--json', 'Machine-readable report').option('--fix', 'Regenerate the catalog INDEX only')
+  const distill = dry(c.command('distill').description('Start the configured background distiller'))
+    .option('--jsonl <path>', 'Explicit transcript instead of the main session', once)
+    .option('--session-id <id>', 'Override the derived session ID', once)
+    .option('--background', 'Compatibility flag; background is already the default')
+  distill.command('status').description('Inspect the last background run')
+    .option('--json', 'Emit JSON')
+}

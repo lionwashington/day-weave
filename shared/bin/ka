@@ -1,83 +1,26 @@
 #!/bin/bash
-# ka — Knowledge Assistant CLI.
-#   ka workshop [start|stop|restart|status|spawn-mates] [name]   tmux panes / agents
-#   ka workshop peek <name> [lines] | poke <name> <keys…>  inspect/unstick a pane (out-of-band)
-#   ka channel  [start|stop|restart|status|config]        the channel daemon (telegram|lark)
-#   ka kb       [start|stop|restart|status]                the kb retrieval daemon (kb_search backend)
-#   ka kb reindex [--full]                                 (re)build the kb_search index
-#   ka kb distill [status]                                 background distillation
-#   ka status | doctor | cron … | help
-#
-# Symlink into PATH:
-#   ln -sf "$PWD/shared/bin/ka" ~/.local/bin/ka
-
+# Stable path for login shells, cron, systemd and launchd (including bash ka).
 set -euo pipefail
-
-# The ka tree has a single root: KA_HOME (env var, default ~/.knowledge-assistant).
-# bin/ka does NOT derive the root from its own location — it reads KA_HOME the same
-# way every other script (and the runtime) does, then loads the directory map and
-# dispatches each verb to its part. To run a checkout instead of the deployed
-# system, point KA_HOME at it.
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
-export KA_HOME
-# shellcheck source=../ops/common.sh
 source "$KA_HOME/shared/ops/common.sh"
+export KA_CLI_MANAGED=0
+if ka_managed_v2; then export KA_CLI_MANAGED=1; fi
 
-CMD="${1:-help}"
-[ $# -gt 0 ] && shift || true
-
-case "$CMD" in
-    -h|--help|help) exec "$KA_SHARED_DIR/help.sh" "$@" ;;
-    *) ka_help_if_requested "$CMD" "$@" ;;
-esac
-
-case "$CMD" in
-    services)
-        # Check the public grammar before any lock or authorization. Never
-        # interpret an explicitly empty role as "operate on every job".
-        check_service_args() {
-            local verb="${1-status}"
-            [ "$#" = 0 ] || shift
-            case "$verb" in
-                render|export) [[ $# = 1 && -n "$1" && "$1" != -* ]]; return ;;
-                plan) [ "$#" = 0 ]; return ;;
-                status|doctor) [[ $# = 0 || ( $# = 1 && -n "$1" && "$1" != -* ) ]]; return ;;
-                start|stop|restart)
-                    if [[ $# -gt 0 && -n "$1" && "$1" != -* ]]; then shift; fi ;;
-                install|apply|uninstall) ;;
-                *) return 1 ;;
-            esac
-            [[ $# = 0 || ( $# = 1 && "$1" = --execute ) ]]
-        }
-        check_service_args "$@" || ka_usage_error services
-        exec python3 -I "$KA_SHARED_DIR/native-services.py" "$@"
-        ;;
-    status|doctor)
-        [ "$#" = 0 ] || ka_usage_error "$CMD"
-        exec "$KA_SHARED_DIR/${CMD}.sh" "$@"
-        ;;
-    workshop)        # tmux panes / CCs (no daemon ops)
-        exec "$KA_WORKSHOP_DIR/workshop.sh" "$@"
-        ;;
-    channel)         # the channel daemon (telegram|lark) — internal dir/script still daemon.sh
-        exec "$KA_CHANNELS_DIR/daemon.sh" "$@"
-        ;;
-    kb)              # knowledge-base ops cluster: kb daemon verbs | kb reindex | kb distill
-        if ! ka_kb_enabled; then
-            case "${1:-}" in
-                status) [ "$#" = 1 ] || ka_usage_error kb
-                        echo 'kb: disabled by host profile'; exit 0 ;;
-                stop) ;; # Allow draining an old unmanaged installation.
-                *) echo 'KB disabled by host profile (config/kb-disabled)' >&2; exit 2 ;;
-            esac
-        fi
-        exec "$KA_KB_DIR/kb.sh" "$@"
-        ;;
-    cron)
-        exec "$KA_CRON_OPS_DIR/cron.sh" "$@"
-        ;;
-    *)
-        echo "ka: unknown command '$CMD' (try 'ka help')" >&2
-        exit 2
-        ;;
-esac
+entry="$KA_HOME/shared/cli/dist/ka.mjs"
+if [ ! -f "$entry" ]; then
+    echo 'ka: CLI bundle missing; build with pnpm build:cli or reinstall with ./install.sh --only ka' >&2
+    exit 1
+fi
+# A scheduler may not load login-shell PATH setup. The installation also
+# records the build host Node executable as a local last-resort link.
+if candidate="$(type -P node)"; then
+    exec "$candidate" "$entry" "$@"
+fi
+for candidate in "$KA_HOME/shared/cli/node" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ] && [ -f "$candidate" ]; then
+        export PATH="$PATH:${candidate%/*}"
+        exec "$candidate" "$entry" "$@"
+    fi
+done
+echo 'ka: Node.js 22.5+ required; check the service PATH' >&2
+exit 127

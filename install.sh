@@ -214,7 +214,7 @@ deploy_ka() {            # ka CLI + the by-part sh trees copied to runtime (D1, 
   want ka || return 0
   log "ka CLI + by-part ops → ${RUNTIME} (copy, not symlink, D1)"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "  [dry-run] cp repo/shared/bin/ka -> ${RUNTIME}/shared/bin/ka"
+    echo "  [dry-run] bundle shared/cli with Commander -> ${RUNTIME}/shared/cli/dist/ka.mjs; install shared/bin/ka"
     echo "  [dry-run] cp repo/{shared,workshop,channels,cron,kb}/ops -> ${RUNTIME}/<part>/ops; cp config/*.example.* -> ${RUNTIME}/config (templates only; NEVER touch config.yaml/secrets.yaml/state)"
     return 0
   fi
@@ -231,8 +231,13 @@ deploy_ka() {            # ka CLI + the by-part sh trees copied to runtime (D1, 
       mv "$ag_tmp" "$ag_lib/$ag_hash" || return 1
     fi
   fi
+  # Build before replacing launchers. No package manager or node_modules at runtime.
+  local cli_node
+  cli_node="$(type -P node)" || { log "FAIL Node.js required for ka"; return 1; }
+  "$cli_node" "$REPO_ROOT/shared/cli/build.mjs" "$RUNTIME/shared/cli/dist/ka.mjs" ||
+    { log "FAIL CLI bundle; run pnpm install --frozen-lockfile in the source checkout"; return 1; }
   mkdir -p "$RUNTIME/shared/bin"
-  cp "$REPO_ROOT/shared/bin/ka" "$RUNTIME/shared/bin/ka"; chmod +x "$RUNTIME/shared/bin/ka"
+  ln -sfn "$cli_node" "$RUNTIME/shared/cli/node" || return 1
   # WHITELIST: install only ever rewrites the code dirs (<part>/ops here; the compiled
   # artifacts go under their part in the other deploy_* fns). It NEVER removes config/
   # or state/ — those are user data. This is the safety guarantee that replaces the
@@ -244,6 +249,7 @@ deploy_ka() {            # ka CLI + the by-part sh trees copied to runtime (D1, 
       (set -o pipefail; tar --exclude=node_modules -C "$REPO_ROOT/workshop" -cf - ops | tar -C "$RUNTIME/workshop" -xf -) || return 1
     else cp -R "$REPO_ROOT/$part/ops" "$RUNTIME/$part/ops"; fi
   done
+  cp "$REPO_ROOT/shared/bin/ka" "$RUNTIME/shared/bin/ka"; chmod +x "$RUNTIME/shared/bin/ka"
   # config templates only — copy the *.example.* in, but NEVER wipe config/ (it also
   # holds the live config.yaml / secrets.yaml). state/ is never touched by install.
   mkdir -p "$RUNTIME/config"

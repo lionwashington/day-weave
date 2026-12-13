@@ -4,21 +4,22 @@ Install the entire knowledge-assistant stack onto a single Linux machine: ka CLI
 workshop (multi-agent tmux collaboration) + **channel daemon = Lark** (not telegram) +
 cron scheduled tasks. Each workshop mate can use Claude Code or Codex: a Lark message is routed to the selected mate, and its explicit runtime reply returns to the group.
 
-> Verified end-to-end in Docker Ubuntu (Linux aarch64 / Node 22 / pnpm / python3): the install flow,
-> the lark daemon build+run, the lark tests, the crontab cron backend — all passed (`tests/ubuntu-lark.Dockerfile`).
-> Lark attachments ARE supported (image/file/audio/video → downloaded via `lark-cli +messages-resources-download` to the daemon's `attachments/`). Single attachments retain `meta.attachment_path`; conservative multi-image bursts are delivered once with ordered `attachment_N_path` metadata, and Codex receives them as multiple `localImage` inputs in one turn. Claude Code and Codex targets can coexist in one workshop and share the same Lark routing bus. See `docs/MULTI_ATTACHMENT_BATCHING.md` for batching boundaries and recovery behavior.
+See [Lark setup](channels/lark/SETUP.md) for adapter configuration and the
+[service runbook](components/service-design.md) for systemd. A container
+smoke test does not verify host service activation or live Lark delivery.
 
 ---
 
 ## 1. Prerequisites
 
 ```bash
-# Node 22.5+ (nvm recommended; install.sh sources ~/.nvm/nvm.sh)
+# Activate Node 22.5+ in the build shell before running install.sh.
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 . ~/.nvm/nvm.sh && nvm install 22
 
 corepack enable                          # enable pnpm
-sudo apt update && sudo apt install -y python3 git tmux cron   # basics
+sudo apt update && sudo apt install -y python3 git tmux
+# Standalone scheduling only: sudo apt install -y cron
 # Antigravity channel file reading: plain text needs no extras; Office/ZIP uses
 # the system Python 3 above; Linux workers use prlimit. PDF also needs pdftotext.
 sudo apt install -y poppler-utils util-linux                  # pdftotext + prlimit
@@ -41,10 +42,17 @@ for scheduled work. Neither profile runs during a stopped WSL instance.
 ```bash
 git clone <repo-url> knowledge-assistant && cd knowledge-assistant
 pnpm install --frozen-lockfile
-# pnpm 10+ blocks native build scripts by default; rerun esbuild's (needed for the daemon/MCP bundling):
-pnpm rebuild esbuild
-pnpm build            # produces dist for hooks/core/opennutrition etc. (needed by install's deploy step)
+pnpm build
+KA_HOME="$PWD" shared/bin/ka help
 ```
+
+For CLI-only development use `pnpm build:cli` instead of the full build.
+If esbuild is blocked, review the build approvals in `pnpm-workspace.yaml`
+and rebuild the approved dependency before continuing. Do not ignore build
+failures. The installer bundles Commander into `shared/cli/dist/ka.mjs` and
+retains `shared/bin/ka` as the entry point. The installed CLI needs Node,
+not pnpm or the checkout. Existing Python and shell executors are still used.
+See the [command reference](CLI_REFERENCE.md).
 
 ---
 
@@ -114,7 +122,9 @@ For isolated adapter tests run `pnpm --dir channels/lark test`.
 | CC not receiving | ① was it sent from your own account (self_open_id) ② does config have that group's chat_id ③ does the daemon log show a dispatch ④ is the CC actually connected (does /api/status's channels_online list that name) |
 | Can receive but can't reply | is the webhook_url correct, is the custom bot still in the group; check the daemon log for `reply failed` |
 | standalone cron not firing | the cron daemon isn't running (WSL: `sudo service cron start`); does `crontab -l` have a `# ka-cron:` line |
-| node/pnpm not found (in cron) | cron-run.sh already sources nvm; confirm `~/.nvm/nvm.sh` exists |
+| CLI bundle missing | Check `shared/cli/dist/ka.mjs` under the installed root; review the build and installation result. For a checkout run `pnpm build:cli`. |
+| Node missing or wrong version in a scheduled job | Check the job's effective PATH. The launcher uses the first Node there, then checks the installed `shared/cli/node` link and common system paths if Node is absent. Check the managed service PATH separately from your login shell. |
+| Managed timer registered but no successful run | Check `ka services doctor`, `ka cron status NAME` and `ka cron history NAME`. A registration is not a delivery receipt. Do not add a second crontab entry. |
 
 ---
 

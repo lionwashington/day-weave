@@ -1,0 +1,109 @@
+# ka command reference
+
+Generated from the Commander tree by `pnpm docs:cli`. Do not edit by hand.
+See the [manual](KA_CLI_USAGE.md) for examples, prerequisites and operational safeguards.
+Append `--help` to any command, or use `ka help GROUP VERB`. Mandatory options are bold.
+Use the Cron section matching the installed host profile.
+
+## Diagnostics
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka status` | Read-only readiness summary. Exit 0 healthy, 1 degraded, 2 session down or invalid configuration. | — |
+| `ka doctor` | Read-only consistency checks and recovery hints. Exit 0 OK, 1 issues, 2 invalid arguments or Channel configuration. | — |
+
+## workshop
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka workshop` | Manage mates; bare workshop starts defaults. Connect with ka workshop attach. | — |
+| `ka workshop attach` | Join the configured tmux session. Detach with Ctrl-b d. | — |
+| `ka workshop start [mate]` | Start one declared mate or the default set | `--dry-run` Show the plan without executing<br>`--pane` Split panes (default)<br>`--window` One window per mate<br>`--skip-daemon` Skip the Channel availability warning<br>`--all` Include optional mates<br>`--only <names>` Comma-separated selection |
+| `ka workshop stop [mate]` | Stop one mate or the session. Managed stops pause recovery. | `--dry-run` Show the plan without executing |
+| `ka workshop restart [mate]` | Restart one mate or the WHOLE session. Drain first. | `--dry-run` Show the plan without executing<br>`--pane` Split panes (default)<br>`--window` One window per mate<br>`--skip-daemon` Skip the Channel availability warning |
+| `ka workshop spawn-mates <mate> [workdir]` | Register with a directory, or start by name | `--dry-run` Show the plan without executing<br>`--pane` Split panes (default)<br>`--window` One window per mate<br>`--skip-daemon` Skip the Channel availability warning |
+| `ka workshop remove-mate <mate>` (alias: `remove`) | Stop and unregister; retain workdir | `--dry-run` Show the plan without executing<br>`-y, --yes` Skip confirmation |
+| `ka workshop startup-plan` | Print the default selection as JSON (read-only) | — |
+| `ka workshop restore-defaults` | Restore missing defaults serially, respecting pauses | — |
+| `ka workshop check-defaults` | Verify default bindings and readiness (read-only) | — |
+| `ka workshop runtime-status <mate>` | Inspect the active runtime and its session | — |
+| `ka workshop new-session <mate>` | Rotate the Codex thread for this mate | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction |
+| `ka workshop switch-runtime <mate> <runtime>` | Keep workdir and separate native sessions | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction<br>`--model <id>` Target runtime model<br>`runtime`: codex or antigravity |
+| `ka workshop peek <mate> [lines]` | Read private pane text (60 lines by default) | `lines`: Positive line count |
+| `ka workshop poke <mate> <keys...>` | Send recovery keystrokes to a pane | — |
+| `ka workshop status` | Alias for ka status | — |
+
+## services
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka services` | Native systemd or system LaunchDaemon jobs. Bare services checks status. | — |
+| `ka services plan` | Preview definitions and changes as JSON | — |
+| `ka services export <directory>` | Write definitions to a new directory, no activation | — |
+| `ka services render <directory>` | Legacy v1 only: render definitions | — |
+| `ka services install` | Preview install of managed service definitions | `--execute` Append last to perform this change with host authorization |
+| `ka services apply` | Preview apply of managed service definitions | `--execute` Append last to perform this change with host authorization |
+| `ka services uninstall` | Preview uninstall of managed service definitions | `--execute` Append last to perform this change with host authorization |
+| `ka services status [role]` | Check readiness; scheduled does not mean executed | — |
+| `ka services doctor [role]` | Check readiness, unit integrity and global drift | — |
+| `ka services start [role]` | Immediate start; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
+| `ka services stop [role]` | Immediate stop; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
+| `ka services restart [role]` | Immediate restart; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
+
+## channel
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka channel` | Configured Telegram or Lark daemon; bare channel checks status | — |
+| `ka channel start` | Immediate start; delegates to the manager when enabled | — |
+| `ka channel stop` | Immediate stop; delegates to the manager when enabled | — |
+| `ka channel restart` | Immediate restart; delegates to the manager when enabled | — |
+| `ka channel status` | Check reachability, inbound and attachment health | `--json` Print raw status JSON on stdout; keep private |
+| `ka channel config` | Open config and secrets in the local editor | — |
+| `ka channel hook-report` | Summarize reply-safety activity | `--hours <hours>` Lookback, default 24<br>`--since <time>` Local YYYY-MM-DD HH:MM<br>`--log <path>` Private hook log |
+
+## kb
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka kb` | Optional KB; FTS5 by default, embedding opt-in. Disabled is not down. | — |
+| `ka kb start` | Immediate start; delegates to the manager when enabled | — |
+| `ka kb stop` | Immediate stop; delegates to the manager when enabled | — |
+| `ka kb restart` | Immediate restart; delegates to the manager when enabled | — |
+| `ka kb status` | Check retrieval readiness or show disabled profile | — |
+| `ka kb reindex` | Refresh the selected index | `--full` Full refresh<br>`--mode <mode>` Index selection (`embedding`, `fts5`, `all`) |
+| `ka kb benchmark [fixture] [mode]` | Compare retrieval on a private fixture (default KA_KB_EVAL_FIXTURE) | `mode`: embedding, fts5 or both |
+| `ka kb lint` | Check KB structure; read-only unless --fix | `--kb <path>` KB root<br>`--config <path>` Config file<br>`--json` Machine-readable report<br>`--fix` Regenerate the catalog INDEX only |
+| `ka kb distill` | Start the configured background distiller | `--dry-run` Show the plan without executing<br>`--jsonl <path>` Explicit transcript instead of the main session<br>`--session-id <id>` Override the derived session ID<br>`--background` Compatibility flag; background is already the default |
+| `ka kb distill status` | Inspect the last background run | `--json` Emit JSON |
+
+## Cron — managed v2
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka cron` | Managed business jobs. Edits preview first; run is immediate. | — |
+| `ka cron list` | List jobs and their latest results | — |
+| `ka cron status [name]` | Check registration and last scheduled results | — |
+| `ka cron run <name>` | Run immediately, not a preview | — |
+| `ka cron enable <name>` | Enable a job | `--execute` Apply on an authorized host instead of previewing |
+| `ka cron disable <name>` | Disable a job without removing it | `--execute` Apply on an authorized host instead of previewing |
+| `ka cron remove <name>` | Remove a job, keeping its history by default | `--execute` Apply on an authorized host instead of previewing |
+| `ka cron add` | Add an enabled shell job unless specified otherwise | `--execute` Apply on an authorized host instead of previewing<br>**`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description |
+| `ka cron update <name>` | Change supplied fields only | `--execute` Apply on an authorized host instead of previewing<br>`--schedule <schedule>` Interval, daily time or cron<br>`--command <text>` Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description |
+| `ka cron history <name>` | Manual and scheduled results without job output | `--limit <count>` 1..100, default 10 |
+
+## Cron — standalone / legacy
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka cron` | Standalone schedules. Changes are immediate unless explicitly previewed. | — |
+| `ka cron list` | List jobs and their latest results | — |
+| `ka cron status` | Check registration and last scheduled results | — |
+| `ka cron run <name>` | Run immediately, not a preview | — |
+| `ka cron enable <name>` | Enable a job | — |
+| `ka cron disable <name>` | Disable a job without removing it | — |
+| `ka cron remove <name>` | Remove a job, keeping its history by default | `--purge-logs` Also delete job logs |
+| `ka cron add` | Add an enabled shell job unless specified otherwise | **`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description<br>`--enabled` Create enabled |
+| `ka cron install` | Sync the catalog to this host | `--dry-run` Show the plan without executing<br>`--only <name>` Sync one job |
+| `ka cron uninstall` | Remove scheduled units, not the catalog | — |
+| `ka cron import` | Migrate legacy jobs | — |

@@ -36,7 +36,7 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 ## Prerequisites
 
 - **Runtime**: install and authorize your choice of Claude Code, Codex or [Antigravity](components/workshop-antigravity.md).
-- **Node.js** >= 22.5 — runs the MCP servers, hooks, and the telegram daemon.
+- **Node.js** >= 22.5 — runs the `ka` CLI, Node MCP servers, hooks and Channel daemon.
 - **pnpm** >= 9 — builds the TypeScript packages.
 - **uv** — builds the Python MCP venvs (`hkprop`, `ibkr`). Only needed if you
   use those MCPs.
@@ -76,7 +76,7 @@ All paths below are relative to `KA_HOME` (`~/.knowledge-assistant`).
 
 | Component | Runtime path | How it's built |
 |-----------|--------------|----------------|
-| `ka` CLI + ops scripts | `shared/bin/ka`, `{shared,workshop,channels,cron,kb}/ops/` | plain copy (self-locating; no repo dep) |
+| `ka` CLI + ops scripts | `shared/bin/ka`, `shared/cli/dist/ka.mjs`, `{shared,workshop,channels,cron,kb}/ops/` | bundle TypeScript + Commander, copy launcher and backends |
 | Node MCP: kb, market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` single file |
 | Node MCP: opennutrition | `kb/mcp/opennutrition/` | build + copy (native sqlite + dataset) |
 | Python MCP: ibkr, hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` wheel → install into venv |
@@ -133,6 +133,13 @@ persistent secret and deliberately never writes a TOTP there. See
 boundaries and verification procedure.
 
 ## Step 3: Put `ka` on your PATH
+
+`./install.sh --only ka` builds and checks the CLI bundle from the checkout's
+locked dependencies. The installed CLI needs Node.js 22.5+ but no checkout,
+pnpm or CLI `node_modules`. If a scheduler cannot find Node on PATH the launcher
+also checks the local `shared/cli/node` link recorded at install time. Existing
+Python and shell backends still need their usual prerequisites.
+For checkout-only testing run `pnpm build:cli` then `KA_HOME="$PWD" shared/bin/ka help`.
 
 The deployed CLI is `~/.knowledge-assistant/shared/bin/ka`. Either add its
 directory to PATH or symlink it:
@@ -289,6 +296,7 @@ KA's cron jobs (e.g. `kb-distill`, `daily-brief`) are declared in
 launchd/cron units. After editing the yaml (or to fix drift), sync them:
 
 ```bash
+# ka-profile: standalone
 ka cron install --dry-run     # preview the OS units that will be created
 ka cron install               # idempotent sync: yaml → OS units
 ka cron list                  # show jobs with schedule / last-run / status

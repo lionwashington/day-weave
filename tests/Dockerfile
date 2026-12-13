@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim
+FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         tmux \
@@ -11,7 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         patch \
         util-linux \
         cron \
-        nodejs \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

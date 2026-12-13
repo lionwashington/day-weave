@@ -24,7 +24,7 @@ clone + build  ──►  ./install.sh  ──►  ~/.knowledge-assistant/   (= 
 ## 前置要求
 
 - **运行时**：按需安装 Claude Code、Codex 或 [Antigravity](../components/workshop-antigravity.md)，单独完成授权。
-- **Node.js** >= 22.5 —— 运行 MCP 服务、hooks 和 telegram 守护进程。
+- **Node.js** >= 22.5 —— 运行 `ka` CLI、Node MCP 服务、hooks 和 Channel 守护进程。
 - **pnpm** >= 9 —— 构建 TypeScript 包。
 - **uv** —— 构建 Python MCP 的虚拟环境（`hkprop`、`ibkr`）。仅在你使用这些 MCP 时才需要。
 - **tmux** —— workshop 会把每个 CC mate 布局到各自的 pane 里。
@@ -55,7 +55,7 @@ pnpm build
 
 | 组件 | runtime 路径 | 如何构建 |
 |-----------|--------------|----------------|
-| `ka` CLI + ops 脚本 | `shared/bin/ka`、`{shared,workshop,channels,cron,kb}/ops/` | 直接拷贝（自定位；无仓库依赖） |
+| `ka` CLI + ops 脚本 | `shared/bin/ka`、`shared/cli/dist/ka.mjs`、`{shared,workshop,channels,cron,kb}/ops/` | 打包 TypeScript 和 Commander，复制入口和业务脚本 |
 | Node MCP：kb、market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` 单文件 |
 | Node MCP：opennutrition | `kb/mcp/opennutrition/` | 构建 + 拷贝（原生 sqlite + 数据集） |
 | Python MCP：ibkr、hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` 出 wheel → 安装进 venv |
@@ -103,6 +103,13 @@ pnpm build
 [`docs/skills/securelink-renewal.md`](../skills/securelink-renewal.md)。
 
 ## 第三步：把 `ka` 加入 PATH
+
+`./install.sh --only ka` 用源码仓库锁定的依赖构建并检查 CLI。安装后只需已有的
+Node.js 22.5+ 即可解析命令，不依赖源码仓库、pnpm 或 CLI 的 `node_modules`。
+若定时任务的 PATH 找不到 Node，入口会检查安装时记录的 `shared/cli/node` 链接。
+原有 Python 和 Shell 业务脚本的依赖不变。只在源码目录试用时，先执行
+`pnpm build:cli`，再运行 `KA_HOME="$PWD" shared/bin/ka help`。
+完整参数见[自动生成的命令参考](../CLI_REFERENCE.md)。
 
 部署后的 CLI 位于 `~/.knowledge-assistant/shared/bin/ka`。把它所在目录加入 PATH，或者做个符号链接：
 
@@ -191,6 +198,7 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 KA 的 cron 任务（如 `kb-distill`、`daily-brief`）在 `~/.knowledge-assistant/config/cron.yaml` 中声明，并实体化为操作系统级的 launchd/cron 单元。编辑该 yaml 后（或为修复漂移），同步它们：
 
 ```bash
+# ka-profile: standalone
 ka cron install --dry-run     # 预览将创建的 OS 单元
 ka cron install               # 幂等同步：yaml → OS 单元
 ka cron list                  # 列出任务及其调度 / 上次运行 / 状态

@@ -10,6 +10,9 @@ cd "$REPO_ROOT"
 
 IMAGE="ka-ops-tests:latest"
 
+# The image has the runtime only. Never test a stale command tree.
+pnpm build:cli
+
 # The distill-bg tests (21/22/23) exercise the real distill scripts, which call
 # the @ka/core CLI bundles. Build them on the host first so the Dockerfile can
 # COPY them in (they're standalone node bundles → platform-independent).

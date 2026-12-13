@@ -139,7 +139,7 @@ backup. An ignore rule does not remove credentials already tracked in Git.
 | `kb/skills/` + `kb/skills/kb.md` | skill sources |
 | `channels/core/` + `channels/{telegram,lark}/` | channel daemon kernel + platform adapters |
 | `kb/adapter-cc/` | CC capture/compact hook source |
-| `shared/bin/ka` + `{shared,workshop,channels,cron,kb}/ops/` | CLI + orchestration + cron generator |
+| `shared/bin/ka` → `shared/cli/dist/ka.mjs` → component `ops/` | Stable launcher → Commander grammar and dispatch → existing executors. See [shared ops](components/shared-ops.md) |
 | `install.sh` | unified deployment entry point |
 | `docs/` | this document + channels/telegram/ARCHITECTURE + KA_CLI_USAGE + INSTALL |
 

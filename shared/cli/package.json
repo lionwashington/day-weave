@@ -1,0 +1,19 @@
+{
+  "name": "@ka/cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "docs": "node build.mjs && node reference.mjs",
+    "test": "node build.mjs && tsc --noEmit && node reference.mjs --check && node --test ../../tests/cli*.test.mjs"
+  },
+  "dependencies": {
+    "commander": "14.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "25.5.2",
+    "esbuild": "0.27.7",
+    "typescript": "5.9.3"
+  }
+}

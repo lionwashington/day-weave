@@ -70,10 +70,12 @@ private record is in `state/mate-runtimes/<mate>.json`; the controller never
 rewrites the YAML or the project. Changing the underlying default/cwd incompatibly
 requires reconciling the record; it is not permission to attach to another session.
 
-    ka workshop switch-runtime analyst antigravity --model gemini-4-neon --dry-run
-    ka workshop switch-runtime analyst antigravity --model gemini-4-neon
-    ka workshop runtime-status analyst
-    ka workshop switch-runtime analyst codex
+```bash
+ka workshop switch-runtime analyst antigravity --model gemini-4-neon --dry-run
+ka workshop switch-runtime analyst antigravity --model gemini-4-neon
+ka workshop runtime-status analyst
+ka workshop switch-runtime analyst codex
+```
 
 Use a different terminal for runtime switching. In the Antigravity pane, type
 normally to talk to that same native session. Channel and local turns share

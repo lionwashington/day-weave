@@ -36,7 +36,7 @@ class Recovery(unittest.TestCase):
         ops = root / "workshop/ops"
         ops.mkdir(parents=True)
         (root / "shared").symlink_to(ROOT / "shared")
-        for name in ("yaml-parse.sh", "tmux-helpers.sh", "runtimes", "default-recovery.py"):
+        for name in ("yaml-parse.sh", "tmux-helpers.sh", "runtimes", "default-recovery.py", "workshop-actions.sh"):
             (ops / name).symlink_to(ROOT / "workshop/ops" / name)
         self.entry = ops / "workshop-real.sh"
         self.entry.symlink_to(ROOT / "workshop/ops/workshop.sh")
