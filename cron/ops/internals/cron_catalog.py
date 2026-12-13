@@ -115,11 +115,13 @@ class Catalog:
     def enabled(self, j):
         return j.get("enabled", self.defaults.get("enabled", "true")).lower()
 
+    def is_scheduled(self, j, *, kb_disabled=False):
+        return (self.enabled(j) in TRUE and not legacy_start(j)
+                and not (kb_disabled and kb_task(j)))
+
     def schedules(self, *, kb_disabled=False):
         for j in self.jobs:
-            enabled = self.enabled(j) in TRUE and not legacy_start(j)
-            if kb_disabled and kb_task(j):
-                enabled = False
+            enabled = self.is_scheduled(j, kb_disabled=kb_disabled)
             yield j["name"], "yes" if enabled else "no", j["schedule"]
 
 

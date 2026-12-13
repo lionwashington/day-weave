@@ -191,14 +191,99 @@ test('managed downtime points to the correct owner, manual holds are not missing
   }
 })
 
-for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
-  const { put, call } = fixture(t, kind)
-  put('config/kb-disabled', '')
-  put('settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'echo private-canary' }] }] } }))
+function runningMain(put) {
   put('bin/tmux', '#!/bin/sh\ncase "$*" in\n' +
     'has-session*) exit 0;;\n*" -F #S") echo isolated;;\n' +
     '*" -F #{pane_current_path}|"*) echo "$KA_HOME|main";;\n' +
     '*" -F #{@ka_channel}|"*) echo "main|$KA_HOME";;\n*) echo main;;\nesac\n')
+}
+
+function doctorFixture(t) {
+  const { root, put, call, env } = fixture(t)
+  runningMain(put)
+  put('config/native-services', 'launchd:v2\n')
+  put('config/kb-disabled', '')
+  const online = alive => {
+    const body = { ok: true, ready: true, inbound_health: 'healthy', channels_online: { main: 1 }, channel_alive: { main: alive } }
+    put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")
+  }
+  online(true)
+  const configCli = () => {
+    mkdirSync(join(root, 'kb/core/dist'), { recursive: true })
+    put('kb/core/dist/config-cli.js', 'console.log(process.env["TEST_" + process.argv[2].toUpperCase()] || "")\n')
+  }
+  const doctor = status => {
+    const r = call('doctor')
+    assert.equal(r.status, status, r.stdout + r.stderr)
+    return r.stdout
+  }
+  return { root, put, env, doctor, online, configCli }
+}
+
+test('doctor skips inject checks without an enabled prompt schedule', t => {
+  const { put, env, doctor, configCli } = doctorFixture(t)
+  // Only a legacy keepalive remains. The stale target is not a delivery route.
+  put('config/cron.yaml', 'jobs:\n  - name: channel-daemon-keepalive\n    kind: ka-cli\n' +
+    '    schedule: "daily 07:00"\n    command: "channel start"\n')
+  configCli()
+  env.TEST_INJECT = 'ghost'
+  assert.match(doctor(0), /channels\.inject: skipped/)
+  put('config/cron.yaml', 'defaults:\n  enabled: false\njobs:\n' +
+    '  - name: disabled\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: reminder\n' +
+    '  - name: other\n    schedule: "daily 08:00"\n    enabled: true\n    command: "echo inject-prompt"\n')
+  delete env.TEST_INJECT
+  assert.match(doctor(0), /channels\.inject: skipped/)
+})
+
+test('doctor follows standalone inject defaults, overrides and KB exclusions', t => {
+  const { root, put, env, doctor, configCli } = doctorFixture(t)
+  rmSync(join(root, 'config/native-services'))
+  env.HOME = root
+  env.KA_CRON_CONFIG = join(root, 'custom.yaml')
+  put('bin/uname', '#!/bin/sh\necho Linux\n')
+  put('bin/crontab', '#!/bin/sh\necho "# ka-cron: other"\n')
+  configCli()
+  const jobs = 'jobs:\n  - name: kb-distill\n    kind: inject-prompt\n    command: brief\n    schedule: "daily 07:00"\n' +
+    '  - name: other\n    kind: inject-prompt\n    command: reminder\n    schedule: "daily 08:00"\n'
+  put('custom.yaml', jobs + '    enabled: false\n')
+  assert.match(doctor(0), /channels\.inject: skipped/)
+  put('custom.yaml', jobs)
+  assert.match(doctor(1), /channels\.inject not configured/)
+})
+
+test('doctor checks inject targets and live connections for enabled prompt schedules', t => {
+  const { put, env, doctor, configCli, online } = doctorFixture(t)
+  put('config/cron.yaml', 'defaults:\n  enabled: false\njobs:\n  - name: reminder\n' +
+    '    kind: "inject-prompt"\n    schedule: "daily 07:00"\n    command: reminder\n    enabled: yes\n')
+  assert.match(doctor(1), /config-cli not found/)
+  configCli()
+  assert.match(doctor(1), /channels\.inject not configured/)
+  env.TEST_INJECT = 'main\nma.n'
+  assert.match(doctor(1), /channels\.inject: 'ma\.n' has no matching pane/)
+  env.TEST_INJECT = 'main'
+  assert.match(doctor(0), /channels\.inject: main/)
+  online(false)
+  assert.match(doctor(1), /NO channel connection from: main/)
+})
+
+test('doctor keeps capture independent of inject and reports unreadable schedules', t => {
+  const { root, put, doctor, configCli } = doctorFixture(t)
+  assert.match(doctor(0), /channels\.inject: skipped/)
+  put('config/cron.yaml', 'jobs:\n  - name: invalid\n    command: private-canary\n')
+  const output = doctor(1)
+  assert.match(output, /could not determine.*inject-prompt/)
+  assert.doesNotMatch(output, /private-canary|channels\.inject: skipped/)
+  put('config/cron.yaml', 'jobs: []\n')
+  rmSync(join(root, 'config/kb-disabled'))
+  configCli()
+  assert.match(doctor(1), /channels\.capture not configured/)
+})
+
+for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
+  const { put, call } = fixture(t, kind)
+  put('config/kb-disabled', '')
+  put('settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'echo private-canary' }] }] } }))
+  runningMain(put)
   for (const health of ['healthy', 'stale', 'starting']) {
     const body = { ok: true, inbound_health: health, channels_online: { main: 1 }, channel_alive: { main: true } }
     put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")

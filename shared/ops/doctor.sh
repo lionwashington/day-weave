@@ -145,7 +145,7 @@ except Exception: sys.exit(0)
 print("\n".join(k for k,v in (d.get("channels_online") or {}).items()
                 if v and (d.get("channel_alive") or {}).get(k)))' 2>/dev/null)"
         _miss_ch=""
-        for _p in "${PANES[@]}"; do printf '%s\n' "$_conn_ch" | grep -qx "$_p" || _miss_ch="$_miss_ch $_p"; done
+        for _p in "${PANES[@]}"; do printf '%s\n' "$_conn_ch" | grep -Fqx -- "$_p" || _miss_ch="$_miss_ch $_p"; done
         if [ -n "$_miss_ch" ]; then
             note_err "channel coverage: $_npanes panes online, but NO channel connection from:$_miss_ch"
             hint "check ka channel status and ka workshop check-defaults before restarting any mate"
@@ -182,6 +182,7 @@ print("\n".join(k for k,v in (d.get("channels_online") or {}).items()
 fi
 
 # 5. Compare the same default plan and pause state as Workshop.
+running=""
 if tmux_has_session "$SESSION" 2>/dev/null; then
     running="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null)"
     if coverage="$(ka_default_coverage "$running")"; then
@@ -195,8 +196,11 @@ fi
 # 6. cron jobs installed (declarative cron.yaml → launchd plists [macOS] / crontab lines [Linux])
 # Backend-aware to match detect_backend (Darwin→launchd, else→crontab); the old
 # launchd-only check always reported 0 on Linux/WSL even with jobs in crontab.
-cron_yaml="$KA_CONFIG_DIR/cron.yaml"
+cron_yaml="${KA_CRON_CONFIG:-$KA_CONFIG_DIR/cron.yaml}"
+cron_mode=standalone
 if ka_managed_v2; then
+    cron_yaml="$KA_CONFIG_DIR/cron.yaml"
+    cron_mode=managed
     if python3 -I "$KA_SHARED_DIR/native-services.py" doctor; then
         note_ok "managed services and schedules verified"
     else
@@ -218,41 +222,67 @@ else
     note_ok "cron: no cron.yaml (no scheduled jobs — fine)"
 fi
 
-# 7. channels config — capture/inject whitelists (fail-closed) + name resolvability.
-# Read through config-cli (the single source); a name is "resolvable" if a running
-# workshop pane carries that @ka_channel.
+# 7. Check only the allowlists in use. Read the same catalog as the scheduler;
+# never pass job commands, prompts or env through the diagnostic output.
+inject_required() {
+    python3 -IB - "$cron_yaml" "$cron_mode" "$kb_enabled" 2>/dev/null <<'PY'
+import os, sys
+from pathlib import Path
+
+sys.path[:0] = [os.environ["KA_CRON_INTERNALS_DIR"], os.environ["KA_SHARED_DIR"]]
+from cron_catalog import Catalog
+from cron_edit import business
+
+managed = sys.argv[2] == "managed"
+catalog = Catalog(Path(sys.argv[1]).read_text(), strict=managed)
+kb_disabled = sys.argv[3] == "no"
+needed = any(job.get("kind") == "inject-prompt"
+             and (not managed or business(job))
+             and catalog.is_scheduled(job, kb_disabled=kb_disabled)
+             for job in catalog.jobs)
+print("yes" if needed else "no")
+PY
+}
+
+kb_enabled=no
+if ka_kb_enabled; then
+    kb_enabled=yes
+else
+    note_ok "KB capture disabled by host profile"
+fi
+inject=no
+if [ -f "$cron_yaml" ] && ! inject="$(inject_required)"; then
+    note_warn "channels.inject: could not determine whether inject-prompt jobs are enabled"
+elif [ "$inject" = no ]; then
+    note_ok "channels.inject: skipped (no enabled inject-prompt jobs)"
+fi
+
 cfgcli="$KA_HOME/kb/core/dist/config-cli.js"
 node_bin="$(command -v node || echo /opt/homebrew/bin/node)"
-if [ -f "$cfgcli" ] && [ -x "$node_bin" ]; then
-    running_ch="$("$TMUX_BIN" list-panes -s -t "$SESSION" -F '#{@ka_channel}' 2>/dev/null | grep -v '^$')"
-    check_channel_names() {  # <label> <newline-list>
-        local label="$1" list="$2" c
-        while IFS= read -r c; do
-            [ -n "$c" ] || continue
-            printf '%s\n' "$running_ch" | grep -qx "$c" \
-                || note_warn "channels.$label: '$c' has no matching pane in the running workshop (name misconfigured?)"
-        done <<<"$list"
-    }
-    cap="$("$node_bin" "$cfgcli" capture 2>/dev/null)"
-    inj="$("$node_bin" "$cfgcli" inject 2>/dev/null)"
-    if ! ka_kb_enabled; then
-        note_ok "KB capture disabled by host profile"
-    elif [ -z "$cap" ]; then
-        note_warn "channels.capture not configured → no conversations are being captured"
-        hint "to capture: set channels.capture: [main] in $KA_CONFIG_DIR/config.yaml"
-    else
-        note_ok "channels.capture: $(echo $cap | tr '\n' ' ')"
-        check_channel_names capture "$cap"
+check_channel_names() {
+    local label="$1" list c before="$issues"
+    list="$("$node_bin" "$cfgcli" "$label" 2>/dev/null)"
+    if [ -z "$list" ]; then
+        note_warn "channels.$label not configured — $2"
+        hint "set channels.$label to running channel names in $KA_CONFIG_DIR/config.yaml"
+        return
     fi
-    if [ -z "$inj" ]; then
-        note_warn "channels.inject not configured — scheduled inject-prompt jobs cannot deliver"
-        hint "to inject: set channels.inject: [main] in config.yaml"
-    else
-        note_ok "channels.inject: $(echo $inj | tr '\n' ' ')"
-        check_channel_names inject "$inj"
+    while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        printf '%s\n' "$running" | grep -Fqx -- "$c" \
+            || note_warn "channels.$label: '$c' has no matching pane in the running workshop (name misconfigured?)"
+    done <<<"$list"
+    if [ "$issues" -eq "$before" ]; then
+        note_ok "channels.$label: $(printf '%s' "$list" | tr '\n' ' ')"
     fi
-else
-    note_warn "channels: config-cli not found (core-cli not deployed?) — skipping check"
+}
+if [ "$kb_enabled" = yes ] || [ "$inject" = yes ]; then
+    if [ ! -f "$cfgcli" ] || [ ! -x "$node_bin" ]; then
+        note_warn "channels: config-cli not found (core-cli not deployed?) — skipping check"
+    else
+        [ "$kb_enabled" = yes ] && check_channel_names capture "no conversations are being captured"
+        [ "$inject" = yes ] && check_channel_names inject "scheduled inject-prompt jobs cannot deliver"
+    fi
 fi
 
 echo ""

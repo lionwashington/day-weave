@@ -389,9 +389,11 @@ session is still reported, even after a deliberate whole-Workshop stop.
 Read-only, no options. Checks the configured adapter (cc, codex or antigravity),
 Channel and inbox, enabled KB, session, unique channel bindings, pane working
 directories, live Channel coverage and default mates. It checks managed service
-integrity and schedule drift or the standalone scheduler as applicable. It also
-checks capture/inject configuration when available. The final configuration
-and hook summaries are informational; hook arguments are not printed.
+integrity and schedule drift or the standalone scheduler as applicable.
+It checks `channels.capture` when KB is enabled and `channels.inject` only when
+the host has an enabled `inject-prompt` job. Each required list must be nonempty
+and its entries must match running Workshop channel names exactly. The final
+configuration and hook summaries are informational; hook arguments are not printed.
 
 Exit 0 means all checks passed, 1 means warnings/errors, 2 means invalid
 arguments or invalid Channel configuration. A reachable daemon can still
