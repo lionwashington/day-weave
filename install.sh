@@ -41,9 +41,14 @@ LARK_DIR="${KA_LARK_DIR:-$HOME/.lark-channel}"                        # old lark
 # `--only daemon` deploys both; the platform-specific targets deploy one.
 
 DRY_RUN=0; ONLY=""; DO_SWITCH=0; DO_CLEANUP=0; CHANNEL_KIND_ARG=""; SKILL_FILTER=""
+KB_MARKER="${KA_CONFIG_DIR:-$RUNTIME/config}/kb-disabled"
+WITHOUT_KB=0
+[ ! -f "$KB_MARKER" ] || WITHOUT_KB=1
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
+  --without-kb               Persist the no-KB profile (skip KB service, distill and capture)
+  --only kb-mcp              Deploy only KB MCP + retrieval (requires a KB profile)
   --dry-run                  Print actions without changing runtime files
   --only <component>         Deploy one component (daemon, telegram-daemon, or lark-daemon for channels)
   --skill <name>             With --only skills, deploy/switch only this skill
@@ -59,6 +64,7 @@ while [ "$#" -gt 0 ]; do
     --dry-run) DRY_RUN=1; shift ;;
     --switch) DO_SWITCH=1; shift ;;
     --cleanup-old) DO_CLEANUP=1; shift ;;
+    --without-kb) WITHOUT_KB=1; shift ;;
     --only=*)
       ONLY="${1#--only=}"
       [ -n "$ONLY" ] || { echo "--only requires a non-empty component" >&2; exit 2; }
@@ -267,7 +273,8 @@ deploy_node_mcp() {      # P1.2 — pure-JS node MCPs (no native deps): single s
 }
 
 deploy_kb_mcp() {        # kb (knowledge-assistant) MCP + kb-retrieval daemon — native deps
-  want node-mcp || return 0
+  want_any node-mcp kb-mcp || return 0
+  [ "$WITHOUT_KB" = 0 ] || { log "KB disabled: skipping retrieval bundle and native dependencies"; return 0; }
   # Embedding mode pulls in NATIVE modules (fastembed→onnxruntime,
   # @lancedb/lancedb's .node) that esbuild can't bundle. FTS5 mode uses Node's
   # built-in node:sqlite and adds no deployed package. Strategy:
@@ -522,6 +529,13 @@ EOF
 
 deploy_hooks() {         # CC hooks (capture-hook) → runtime (esbuild bundle + prune stale; @ka/core bundled in, self-contained)
   want hooks || return 0
+  # Reply safety belongs to Channel and must also ship without KB capture.
+  if [ "$DRY_RUN" = 0 ]; then
+    mkdir -p "$RUNTIME/channels/ops"
+    cp "$REPO_ROOT/channels/ops/reply-safety-hook.py" "$RUNTIME/channels/ops/reply-safety-hook.py"
+    chmod +x "$RUNTIME/channels/ops/reply-safety-hook.py"
+  fi
+  [ "$WITHOUT_KB" = 0 ] || { log "KB disabled: reply safety only, skipping capture bundles"; return 0; }
   local src="$REPO_ROOT/kb/adapter-cc/dist/hooks" dest="$RUNTIME/kb/hooks"
   log "CC hooks → ${dest} (esbuild bundle; workspace deps like @ka/core bundled in, self-contained)"
   if [ "$DRY_RUN" = 1 ]; then
@@ -578,11 +592,6 @@ deploy_hooks() {         # CC hooks (capture-hook) → runtime (esbuild bundle +
   else
     log "  WARN Codex hook dist missing (build @ka/adapter-codex first): ${codex_hook}"
   fi
-  # reply-safety is part of the Claude Stop-hook set. Deploy it with hooks so
-  # `--only hooks --switch` never registers a stale copy from an earlier `ka` deploy.
-  mkdir -p "$RUNTIME/channels/ops"
-  cp "$REPO_ROOT/channels/ops/reply-safety-hook.py" "$RUNTIME/channels/ops/reply-safety-hook.py"
-  chmod +x "$RUNTIME/channels/ops/reply-safety-hook.py"
   log "  OK ${dest} (${cnt} hook(s), esbuild bundle self-contained, no external @ka/core resolution needed)"
 }
 
@@ -701,6 +710,7 @@ deploy_skills() {        # skills → runtime/skills/<name> (design→runtime co
   for f in "$REPO_ROOT"/kb/skills/*.md; do
     [ -f "$f" ] || continue
     name="$(basename "$f" .md)"
+    [ "$WITHOUT_KB:$name" != "1:kb" ] || continue
     [ -z "$SKILL_FILTER" ] || [ "$name" = "$SKILL_FILTER" ] || continue
     reconcile_skill_swap_artifacts "$dest" "$name"
     stage="$dest/.${name}.stage.$$"; old="$dest/.${name}.old.$$"
@@ -711,6 +721,7 @@ deploy_skills() {        # skills → runtime/skills/<name> (design→runtime co
   for d in "$REPO_ROOT"/kb/skills/*/; do
     [ -f "$d/SKILL.md" ] || continue
     name="$(basename "$d")"
+    [ "$WITHOUT_KB:$name" != "1:kb" ] || continue
     [ -z "$SKILL_FILTER" ] || [ "$name" = "$SKILL_FILTER" ] || continue
     reconcile_skill_swap_artifacts "$dest" "$name"
     stage="$dest/.${name}.stage.$$"; old="$dest/.${name}.old.$$"
@@ -830,7 +841,7 @@ register_mcp() {         # switch ①: point CLAUDE_JSON's node MCP at runtime/m
   fi
   [ -f "$CLAUDE_JSON" ] || { log "  WARN ${CLAUDE_JSON} does not exist, skipping"; return 0; }
   cp "$CLAUDE_JSON" "${CLAUDE_JSON}.pre-switch-$(date +%Y%m%d%H%M%S)"
-  RT="$RUNTIME" python3 - "$CLAUDE_JSON" <<'PY'
+  RT="$RUNTIME" WITHOUT_KB="$WITHOUT_KB" python3 - "$CLAUDE_JSON" <<'PY'
 import json, os, shlex, sys
 rt = os.environ["RT"]; p = sys.argv[1]
 d = json.load(open(p))
@@ -844,6 +855,8 @@ mapping = {
     "opennutrition":       f"{rt}/kb/mcp/opennutrition/build/index.js",
 }
 changed = []
+if os.environ["WITHOUT_KB"] == "1":
+    mapping.pop("knowledge-assistant")
 for name, entry in mapping.items():
     if name in ms:
         ms[name]["command"] = "node"; ms[name]["args"] = [entry]; changed.append(name)
@@ -920,23 +933,28 @@ switch_hooks() {         # switch ④: install runtime-specific Claude/Codex hoo
   fi
   if [ -f "$CLAUDE_SETTINGS" ]; then
     cp "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.pre-switch-$(date +%Y%m%d%H%M%S)"
+    local capture="$RUNTIME/kb/hooks/capture-hook.js"
+    [ "$WITHOUT_KB" = 0 ] || capture=-
     node "$hook_configurator" claude "$CLAUDE_SETTINGS" \
-      "$RUNTIME/kb/hooks/capture-hook.js" \
+      "$capture" \
       "$RUNTIME/channels/ops/reply-safety-hook.py"
-    log "  OK Claude has Claude capture + reply-safety only"
+    log "  OK Claude reply-safety and host capture policy"
   else
     log "  WARN ${CLAUDE_SETTINGS} does not exist; skipping Claude hook switch"
   fi
 
   local codex_hook="$RUNTIME/kb/hooks/codex-capture-hook.js"
-  if [ ! -f "$codex_hook" ]; then
+  if [ "$WITHOUT_KB" = 1 ]; then
+    [ -f "$CODEX_HOOKS" ] || return 0
+    codex_hook=-
+  elif [ ! -f "$codex_hook" ]; then
     log "  WARN ${codex_hook} is not deployed; skipping Codex hook switch"
     return 0
   fi
   mkdir -p "$(dirname "$CODEX_HOOKS")"
   [ -f "$CODEX_HOOKS" ] && cp "$CODEX_HOOKS" "${CODEX_HOOKS}.pre-switch-$(date +%Y%m%d%H%M%S)"
   node "$hook_configurator" codex "$CODEX_HOOKS" "$codex_hook"
-  log "  OK Codex has incremental Codex capture only in ${CODEX_HOOKS} (review trust with /hooks)"
+  log "  OK Codex capture policy applied (review trust with /hooks)"
 }
 
 switch_daemon() {        # switch ⑤: migrate secrets + (re)start the telegram daemon IFF it is the active kind
@@ -1051,6 +1069,7 @@ switch_skills() {        # switch ⑥: runtime skill symlinks for Claude Code an
     [ -d "$d" ] || continue
     [ -f "$d/SKILL.md" ] || continue
     name="$(basename "$d")"
+    [ "$WITHOUT_KB:$name" != "1:kb" ] || continue
     [ -z "$SKILL_FILTER" ] || [ "$name" = "$SKILL_FILTER" ] || continue
 
     claude_dir="$CLAUDE_SKILLS_DIR/$name"
@@ -1130,6 +1149,17 @@ main() {
     bash "$REPO_ROOT/scripts/verify-production-source.sh" "$REPO_ROOT" || exit 1
   fi
   log "REPO        = $REPO_ROOT"
+  if [ "$WITHOUT_KB" = 1 ]; then
+    if [ "$ONLY" = kb-mcp ] || [ "$SKILL_FILTER" = kb ]; then
+      log "KB disabled: remove the host kb-disabled marker first"; exit 2
+    fi
+    if [ "$DRY_RUN" = 0 ] && [ ! -f "$KB_MARKER" ]; then
+      [ ! -L "$KB_MARKER" ] || { log "invalid KB marker"; exit 2; }
+      mkdir -p "$(dirname "$KB_MARKER")"
+      (set -C; umask 077; : > "$KB_MARKER")
+    fi
+    log "KB disabled by host profile; existing data and external client settings retained"
+  fi
   log "RUNTIME_ROOT= $KA_HOME"
   log "RUNTIME     = $RUNTIME"
   [ "$DRY_RUN" = 1 ] && log "mode: DRY-RUN (print only, no changes)"

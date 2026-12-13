@@ -32,6 +32,9 @@ KA_STATE_DIR="${KA_STATE_DIR:-$KA_HOME/state}"     # distill state / cron-locks 
 export KA_SHARED_DIR KA_WORKSHOP_DIR KA_CHANNELS_DIR KA_CRON_OPS_DIR KA_KB_DIR
 export KA_RUNTIMES_DIR KA_PANES_DIR KA_CRON_CMD_DIR KA_CRON_INTERNALS_DIR KA_CONFIG_DIR KA_STATE_DIR
 
+ka_kb_enabled() {
+    [ ! -f "$KA_CONFIG_DIR/kb-disabled" ]
+}
 ka_managed_v2() {
     local marker="$KA_CONFIG_DIR/native-services"
     [ -L "$marker" ] || { [ -e "$marker" ] && ! grep -Eq '^(systemd|launchd)$' "$marker"; }

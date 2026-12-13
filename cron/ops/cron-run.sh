@@ -96,6 +96,11 @@ case "$enabled" in
 esac
 
 # --- Build wrapped command ---------------------------------------------------
+if ! ka_kb_enabled && { [[ "$NAME" = kb-distill || "$NAME" = kb-retrieval-keepalive ]] ||
+        [[ "$kind" = ka-cli && "$command_str" =~ ^[[:space:]]*kb([[:space:]]|$) ]]; }; then
+    echo 'cron-run: KB disabled by host profile' >&2
+    exit 2
+fi
 run_cmd() {
     case "$kind" in
         shell)

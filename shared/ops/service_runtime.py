@@ -189,6 +189,15 @@ def probe(plan, manager):
         old[role] = record
     atomic(file, json.dumps(old))
     sample = dict(at=int(time.time()), health=report)
+    if plan.backend == "systemd" and (file.parent / "installed.json").is_file():
+        # Capture after acquiring the shared deployment lock. An integrity
+        # failure invalidates this sample but must not take down the probes.
+        from service_deploy import Deployment
+        from service_host import inventory
+        try:
+            sample["integrity"] = inventory(manager, Deployment(plan, manager).current(), host=True)
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, sp.TimeoutExpired):
+            sample["integrity"] = None
     if "serve" in plan.jobs:
         # Scope-aware diagnostics only. No strikes or restarts for storage.
         sample["inbox"] = {}

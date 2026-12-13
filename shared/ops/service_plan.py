@@ -5,6 +5,7 @@ import os
 import plistlib
 import pwd
 import re
+import shlex
 import shutil
 import subprocess as sp
 import sys
@@ -105,6 +106,8 @@ class Plan:
             KA_CONFIG_DIR=str(cfg),
             KA_STATE_DIR=str(self.state),
         )
+        # Render separately from the caller's own subprocess environment.
+        self.service_path = self.env["PATH"]
         if not all(v.isprintable() and v.startswith("/") for v in self.env.values()):
             raise ValueError("invalid environment path")
         self.env["LANG"] = "C.UTF-8" if backend == "systemd" else "en_US.UTF-8"
@@ -116,7 +119,8 @@ class Plan:
         self.jobs = {}
         if (cfg / "copyparty-inbox.json").is_file():
             self.jobs.update(serve=None, mount=None)
-        if (root / "kb/mcp/kb/daemon.sh").is_file():
+        self.kb_disabled = (cfg / "kb-disabled").is_file()
+        if not self.kb_disabled and (root / "kb/mcp/kb/daemon.sh").is_file():
             self.jobs["kb"] = None
         self.jobs["channel"] = None
         if (cfg / "workshop.yaml").is_file():
@@ -132,6 +136,24 @@ class Plan:
 
     def load_schedules(self):
         self.jobs.update(tasks(self.root, self.config / "cron.yaml"))
+
+    def pin_service_path(self, path, checksum):
+        """Use the installed generation's PATH, never a pane's transient tool lookup."""
+        if path.is_symlink() or not path.is_file():
+            return
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != checksum:
+            return  # doctor/preflight must still reject the changed definition
+        if self.backend == "launchd":
+            value = plistlib.loads(data)["EnvironmentVariables"]["PATH"]
+        else:
+            entries = [line for line in data.decode().splitlines() if line.startswith('Environment="PATH=')]
+            if len(entries) != 1:
+                raise ValueError("ambiguous installed service PATH")
+            value = shlex.split(entries[0])[0].split("=", 2)[2].replace("%%", "%")
+        if not value.isprintable() or not all(part.startswith("/") for part in value.split(":")):
+            raise ValueError("invalid installed service PATH")
+        self.service_path = value
 
     def setting(self, function):
         return read_command(
@@ -150,7 +172,7 @@ class Plan:
     def files(self, role):
         name, schedule = self.label(role), self.jobs[role]
         args = [sys.executable, "-I", str(self.ops / "native-services.py"), "run", role]
-        env = dict(self.env)
+        env = dict(self.env, PATH=self.service_path)
         if role.startswith("job."):
             env["KA_SCHEDULE_SIGNATURE"] = self.schedule_signature(role)
         if self.backend == "launchd":

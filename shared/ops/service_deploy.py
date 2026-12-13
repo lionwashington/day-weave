@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import subprocess as sp
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from service_host import Manager
+from service_host import Manager, inventory, root_hidden
 from service_plan import ROLES, Plan, digest
-from service_runtime import INBOX_READY, atomic, foreground, inbox_report, status
+from service_runtime import INBOX_MAX_AGE, INBOX_READY, atomic, foreground, inbox_report, status
 
 
 def describe(plan):
@@ -97,6 +98,8 @@ class Deployment:
                 raise ValueError("empty job receipt")
             for name in item["files"]:
                 self.m.file(role, name)
+        channel = self.p.label("channel") + (".service" if self.p.backend == "systemd" else ".plist")
+        self.p.pin_service_path(self.m.file("channel", channel), data["jobs"]["channel"]["files"][channel])
         return data["jobs"]
 
     def publish(self, jobs):
@@ -239,6 +242,16 @@ def cli(backend, args):
         return dispatch(backend, args, stack)
 
 
+def verify_scoped(manager, current, directory):
+    sample = json.loads((directory / "last-probe.json").read_text())
+    if (not isinstance(sample, dict) or type(sample.get("at")) is not int
+            or not 0 <= time.time() - sample["at"] <= INBOX_MAX_AGE
+            or not sample.get("integrity")
+            or sample["integrity"] != inventory(manager, current, host=False)):
+        raise ValueError("host integrity evidence unavailable or stale; check on the host")
+    print("systemd integrity: verified (host probe + current units)")
+
+
 def dispatch(backend, args, stack):
     os.umask(0o077)
     args = list(args)
@@ -264,6 +277,8 @@ def dispatch(backend, args, stack):
     ):
         p.load_schedules()
     if action == "export" and len(args) == 1:
+        if deploy.receipt.exists():
+            deploy.current()
         p.export(Path(role))
         return
     if action == "run" and len(args) == 1 and not execute:
@@ -308,6 +323,7 @@ def dispatch(backend, args, stack):
         selected = [role] if role else list(current)
         storage = [key for key in selected if key in ("serve", "mount")]
         inbox = inbox_report(p, m, storage) if storage else {}
+        scoped = action == "doctor" and backend == "systemd" and root_hidden()
         for key in selected:
             if key in inbox:
                 verdict = inbox[key]
@@ -326,9 +342,11 @@ def dispatch(backend, args, stack):
                     verdict = "mates-degraded"
             print(f"{backend} {key}: {verdict}")
             bad |= verdict not in ("ready", "scheduled", INBOX_READY)
-            if action == "doctor":
+            if action == "doctor" and not scoped:
                 m.verify(key, current[key]["files"])
         if action == "doctor":
+            if scoped:
+                verify_scoped(m, current, deploy.directory)
             drift = changes(current, describe(p))
             if drift:
                 print("apply required:", ", ".join(drift))

@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "internals"), str(HERE.parents[1] / "shared/ops")]
-from cron_catalog import Catalog, TRUE
+from cron_catalog import Catalog, TRUE, kb_task
 from cron_edit import business, edit, validate_name
 from service_deploy import Deployment, describe, lock_host
 from service_host import Manager
@@ -126,7 +126,7 @@ def matches(p, m, role, receipt):
 
 
 def report(p, m, old, cat, name):
-    p.jobs.update(compile_tasks(p.root, cat.schedules()))
+    p.jobs.update(compile_tasks(p.root, cat.schedules(kb_disabled=p.kb_disabled)))
     jobs = {j["name"]: j for j in cat.jobs if business(j)}
     names = list(dict.fromkeys([*jobs, *(k[4:] for k in old if k.startswith("job."))]))
     if name and name not in names:
@@ -165,7 +165,7 @@ def mutate(p, m, deploy, old, path, raw, args):
     role = "job." + args.name
     text = raw.decode() if raw is not None else "version: 1\njobs: []\n"
     candidate, catalog = edit(p.root, text, args)
-    p.jobs.update(compile_tasks(p.root, catalog.schedules()))
+    p.jobs.update(compile_tasks(p.root, catalog.schedules(kb_disabled=p.kb_disabled)))
     # Do not reconcile other pending config or caller-environment differences.
     new = old.copy()
     if role not in p.jobs:
@@ -173,6 +173,8 @@ def mutate(p, m, deploy, old, path, raw, args):
     elif role not in old or not matches(p, m, role, old[role]):
         new[role] = describe(p)[role]
     job = next((j for j in catalog.jobs if j["name"] == args.name), None)
+    if job and p.kb_disabled and kb_task(job) and catalog.enabled(job) in TRUE:
+        raise ValueError("KB disabled by host profile; cannot enable a KB schedule")
     print(json.dumps(dict(mode="execute" if args.execute else "preview", action=args.action,
                           name=args.name, catalog_changed=candidate != text,
                           schedule=job["schedule"] if job else None, enabled=role in p.jobs,
@@ -221,6 +223,8 @@ def main(backend, argv):
             job = next((j for j in cat.jobs if j["name"] == name and business(j)), None)
             if not job or cat.enabled(job) not in TRUE:
                 raise ValueError("unknown or disabled business job")
+            if p.kb_disabled and kb_task(job):
+                raise ValueError("KB disabled by host profile")
             os.execv("/bin/bash", ["bash", HERE / "cron-run.sh", name, "--foreground"])
         rc = report(p, m, old, cat, name)
         return rc if args.action == "status" else 0

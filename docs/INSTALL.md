@@ -93,7 +93,8 @@ shared `config/config.yaml` without changing platform settings or secrets.
 | Flag | Effect |
 |------|--------|
 | `--dry-run` | Print every action; change nothing. |
-| `--only <component>` | Deploy a single component. Valid: `ka`, `node-mcp`, `python-mcp`, `daemon`, `telegram-daemon`, `lark-daemon`, `hooks`, `core-cli`, `skills`, `config`. |
+| `--only <component>` | Deploy a single component. Valid: `ka`, `node-mcp`, `kb-mcp`, `python-mcp`, `daemon`, `telegram-daemon`, `lark-daemon`, `hooks`, `core-cli`, `skills`, `config`. |
+| `--without-kb` | Persist the [no-KB host profile](components/service-design.md#optional-knowledge-services). Unmarked hosts retain existing behaviour. |
 | `--skill <name>` | With `--only skills`, deploy and switch only the named skill; unrelated skills remain untouched. |
 | `--switch` | After deploying, flip live registrations to the runtime (MCP, ka link, cron, hooks, daemon, skills). See Step 6. |
 | `--cleanup-old` | After a verified switch, remove the old standalone daemon dir and `.pre-switch` backups (irreversible). |

@@ -73,6 +73,38 @@ test('CLI atomically rewrites a Codex config and is idempotent', () => {
   assert.deepEqual(commands(data), ['node /third-party/stop.js', "node '/runtime/codex-capture-hook.js'"])
 })
 
+test('no-KB profile persists, keeps reply safety and skips KB builds on upgrade', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ka-profile-'))
+  roots.push(root)
+  const runtime = join(root, 'runtime')
+  const claude = join(root, 'claude.json'), codex = join(root, 'codex.json')
+  for (const path of [claude, codex]) writeFileSync(path, JSON.stringify(fixture()))
+  const repo = fileURLToPath(new URL('../..', import.meta.url))
+  const env = {PATH:process.env.PATH, HOME:process.env.HOME, KA_HOME:runtime, KA_CLAUDE_SETTINGS:claude, KA_CODEX_HOOKS:codex}
+  const run = (...args) => spawnSync(join(repo, 'install.sh'),args,{cwd:repo,encoding:'utf8',env})
+  assert.equal(run('--without-kb','--only','hooks','--dry-run').status,0)
+  assert.ok(!existsSync(join(runtime,'config','kb-disabled')))
+  assert.equal(run('--without-kb','--only','hooks','--switch').status,0)
+  assert.ok(existsSync(join(runtime,'config','kb-disabled')))
+  assert.ok(existsSync(join(runtime,'channels/ops/reply-safety-hook.py')))
+  assert.ok(!existsSync(join(runtime,'kb/hooks')))
+  assert.match(readFileSync(claude,'utf8'), /reply-safety-hook/)
+  for (const path of [claude,codex]) {
+    assert.doesNotMatch(readFileSync(path,'utf8'), /capture-hook/)
+    assert.match(readFileSync(path,'utf8'), /third-party/)
+  }
+  assert.equal(run('--only','kb-mcp','--dry-run').status,2)
+  const upgrade = run('--only','node-mcp','--dry-run')
+  assert.equal(upgrade.status,0)
+  assert.doesNotMatch(upgrade.stdout,/onnxruntime|lancedb|fastembed/)
+  assert.match(upgrade.stdout,/market/)
+  assert.equal(run('--only','ka').status,0)
+  const cli = (...args) => spawnSync(join(runtime,'shared/bin/ka'),args,{env,encoding:'utf8'})
+  assert.match(cli('kb','status').stdout,/disabled/)
+  assert.equal(cli('kb','start').status,2)
+  assert.equal(cli('kb','distill').status,2)
+})
+
 test('isolated hooks install deploys matching code and keeps runtimes separated', () => {
   const root = mkdtempSync(join(tmpdir(), 'ka-hooks-install-e2e-'))
   roots.push(root)

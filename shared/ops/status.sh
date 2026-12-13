@@ -132,7 +132,10 @@ fi
 # channel daemon, plus a warm/ready distinction. (Only liveness/readiness is shown;
 # the daemon's knowledge_base_path is intentionally NOT printed.)
 _kbport="$(ka_kb_retrieval_port)"
-if _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
+if ! ka_kb_enabled; then
+    _kb_json=""
+    printf '  kb: disabled by host profile\n'
+elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
     _kb_ready="$(printf '%s' "$_kb_json" | sed -n 's/.*"ready":[[:space:]]*\([a-z]*\).*/\1/p')"
     _kb_pid="$(printf '%s' "$_kb_json" | sed -n 's/.*"pid":[[:space:]]*\([0-9]*\).*/\1/p')"
     if [ "$_kb_ready" = "true" ]; then
@@ -199,6 +202,7 @@ fi
 
 # d. kb daemon: liveness / readiness / session count / uptime (the 2nd resident
 # daemon; reuses _kb_json fetched above). knowledge_base_path is intentionally NOT shown.
+if ka_kb_enabled; then
 echo ""
 printf '%s── kb daemon ──%s\n' "$C_DIM" "$C_RST"
 if [ -n "$_kb_json" ] && command -v python3 >/dev/null 2>&1; then
@@ -262,6 +266,7 @@ else
     printf '  %s(no distill run recorded yet)%s\n' "$C_DIM" "$C_RST"
 fi
 
+fi
 # f. cron: each job schedule + last-run + status
 echo ""
 printf '%s── cron ──%s\n' "$C_DIM" "$C_RST"

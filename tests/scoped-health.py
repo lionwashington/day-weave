@@ -1,5 +1,6 @@
 """Managed status, isolated state, native owner doubles and a loopback Channel."""
 import io
+import hashlib
 import json
 import os
 import sys
@@ -16,7 +17,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/ops"))
 import service_deploy as deploy
 import service_runtime as runtime
-from service_host import Manager
+from service_host import Manager, inventory
 
 
 class Health(unittest.TestCase):
@@ -139,7 +140,8 @@ class Health(unittest.TestCase):
         self.assertNotEqual(self.report()[0], 0)
 
     def test_doctor_still_checks_files(self):
-        with (patch.object(deploy, "Plan", return_value=self.plan),
+        with (patch.object(deploy, "root_hidden", return_value=False),
+              patch.object(deploy, "Plan", return_value=self.plan),
               patch.object(deploy, "Manager", return_value=self.manager),
               patch.object(deploy, "Deployment") as dep,
               patch.object(runtime, "inbox_scope", return_value=True),
@@ -150,6 +152,40 @@ class Health(unittest.TestCase):
                 deploy.cli("systemd", ["doctor", "mount"])
         self.manager.verify.assert_called_once_with("mount", {})
         self.manager.control.assert_not_called()
+
+    def test_scoped_integrity_bound_to_files_and_invocation(self):
+        uid = self.file.stat().st_uid
+        self.assertNotEqual(uid, 0)
+        name = "lab.probe.service"
+        self.manager.p.label.return_value = "lab.probe"
+        unit = self.file.parent / name
+        unit.write_text("synthetic")
+        unit.chmod(0o600)
+        self.manager.file.return_value = unit
+        receipt = dict(probe=dict(files={name:hashlib.sha256(unit.read_bytes()).hexdigest()}))
+        good = (f"Id={name}\nInvocationID={'a'*32}\nFragmentPath={unit}\n"
+                "DropInPaths=\nNeedDaemonReload=no")
+        self.manager.command.return_value = good
+        with self.assertRaises(ValueError):
+            inventory(self.manager, receipt, host=True)
+        evidence = inventory(self.manager, receipt, host=False)
+        self.file.write_text(json.dumps(dict(integrity=evidence, at=int(time.time()))))
+        def check():
+            with redirect_stdout(io.StringIO()):
+                deploy.verify_scoped(self.manager, receipt, self.file.parent)
+        check()
+        for bad in ("",good.replace("a"*32,"b"*32),good+"\nDropInPaths=override",
+                    good.replace("Reload=no","Reload=yes"),good.replace(str(unit),"/other")):
+            self.manager.command.return_value = bad
+            with self.assertRaises(ValueError):
+                check()
+        self.manager.command.return_value = good
+        unit.write_text("changed")
+        with self.assertRaises(ValueError):
+            check()
+        self.file.write_text(json.dumps(dict(integrity=evidence, at=0)))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            check()
 
     def test_unknown_ownership_is_never_trusted(self):
         manager = Manager(self.plan)

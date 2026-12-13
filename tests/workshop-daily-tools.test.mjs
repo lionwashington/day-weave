@@ -186,6 +186,20 @@ test('one offline upstream does not break local skills or expose disallowed tool
  const l=await c.listTools();assert.equal(l._meta.unavailable_sources,1);assert.ok(!l.tools.some(x=>x.name==='kb_search'))
  assert.deepEqual(await data('google_accounts'),['demo'])
 })
+test('no-KB host filters the inherited policy, not other channels or tools',async t=>{
+ const config=await mkdtemp(join(tmpdir(),'policy-opt-')),dir=join(config,'antigravity-tools'),cwd=join(config,'work')
+ t.after(()=>rm(config,{recursive:true,force:true}))
+ await mkdir(dir,{mode:0o700});await mkdir(cwd)
+ const raw={version:1,skills:['kb','mail'],daily:['skill_list'],unattended:['kb_search','list_channels'],
+  sources:[{type:'http',url:'http://127.0.0.1:7777/mcp',read:['kb_search']},
+   {type:'http',url:'http://127.0.0.1:7711/mcp?name={mate}&mode=tools',read:['list_channels']}]}
+ await writeFile(join(dir,'.default.json'),JSON.stringify(raw),{mode:0o600})
+ assert.equal((await loadPolicy(config,'alpha',cwd)).sources.length,2)
+ await writeFile(join(config,'kb-disabled'),'')
+ const p=await loadPolicy(config,'alpha',cwd)
+ assert.equal(p.sources.length,1);assert.deepEqual(p.skills,['mail'])
+ assert.deepEqual(p.unattended,['list_channels']);assert.equal(parsePolicy(p).daily[0],'skill_list')
+})
 test('workshop permission defaults inherited, channel URL binds to actual mate, explicit review and invalid overrides win',async t=>{
  const root=await mkdtemp(join(tmpdir(),'policy-default-')),dir=join(root,'antigravity-tools'),work=join(root,'work')
  t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(work);await mkdir(dir,{mode:0o700})

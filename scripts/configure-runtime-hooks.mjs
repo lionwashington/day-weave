@@ -46,7 +46,7 @@ function shellQuote(value) {
 export function configureCodexHooks(data, hookPath) {
   const groups = withoutHandlers(stopGroups(data), handler =>
     isCodexCapture(handler) || isClaudeCapture(handler) || isReplySafety(handler))
-  groups.push({
+  if (hookPath !== '-') groups.push({
     hooks: [{ type: 'command', command: `node ${shellQuote(hookPath)}`, timeout: 10 }],
   })
   data.hooks.Stop = groups
@@ -56,7 +56,7 @@ export function configureCodexHooks(data, hookPath) {
 export function configureClaudeHooks(data, capturePath, replySafetyPath) {
   const groups = withoutHandlers(stopGroups(data), handler =>
     isCodexCapture(handler) || isClaudeCapture(handler) || isReplySafety(handler))
-  groups.push({
+  if (capturePath !== '-') groups.push({
     hooks: [{ type: 'command', command: `node ${shellQuote(capturePath)}`, timeout: 10 }],
   })
   groups.push({

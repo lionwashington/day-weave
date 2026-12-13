@@ -15,6 +15,44 @@ from service_plan import JOB, ROLES, digest
 from service_runtime import status
 
 
+def root_hidden():
+    """A user namespace cannot attest the host's UID 0 itself."""
+    rows = Path("/proc/self/uid_map").read_text().splitlines()
+    return not any(row.split()[:2] == ["0", "0"] for row in rows)
+
+
+def inventory(manager, jobs, *, host):
+    """One systemd query for all files. Evidence for diagnostics, never control."""
+    paths = {}
+    fingerprint = hashlib.sha256()
+    for role, job in sorted(jobs.items()):
+        for name, expected in sorted(job["files"].items()):
+            path = manager.file(role, name)
+            info = path.lstat()
+            if (path.is_symlink() or not path.is_file() or info.st_mode & 0o022
+                    or (host and info.st_uid != 0) or digest(path) != expected):
+                raise ValueError("cannot verify native unit: " + role)
+            paths[name] = str(path)
+            fingerprint.update(f"{name}:{expected}:{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}\n".encode())
+    probe = manager.p.label("probe") + ".service"
+    if probe not in paths:
+        raise ValueError("missing probe unit")
+    raw = manager.command(manager.ctl, "show", "-p",
+                          "Id,InvocationID,FragmentPath,DropInPaths,NeedDaemonReload", *paths)
+    invocation = ""
+    for block in raw.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines())
+        name = fields.get("Id")
+        if (name not in paths or paths.pop(name) != fields.get("FragmentPath")
+                or fields.get("DropInPaths") != "" or fields.get("NeedDaemonReload") != "no"):
+            raise ValueError("unexpected loaded native unit or override")
+        if name == probe:
+            invocation = fields.get("InvocationID", "")
+    if paths or not re.fullmatch("[a-f0-9]{32}", invocation):
+        raise ValueError("incomplete native unit evidence")
+    return {"invocation": invocation, "units": fingerprint.hexdigest()}
+
+
 class Manager:
     def __init__(self, plan):
         self.p = plan

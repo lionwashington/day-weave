@@ -55,6 +55,17 @@ export async function loadPolicy(config,mate,cwd){
      const u=new URL(source.url);if(u.searchParams.get('name')==='{mate}'){u.searchParams.set('name',mate);source.url=u.href}
    }
    const p=parsePolicy(raw)
+   const noKB=await lstat(join(config,'kb-disabled')).then(s=>s.isFile(),e=>{
+     if(e.code!=='ENOENT')throw e
+     return false
+   })
+   if(noKB){
+     const keep=name=>!name.startsWith('kb_')
+     p.skills=p.skills.filter(name=>name!=='kb')
+     p.unattended=p.unattended.filter(keep)
+     p.sources=p.sources.map(s=>({...s,read:s.read.filter(keep),confirm:s.confirm.filter(keep)}))
+       .filter(s=>s.read.length||s.confirm.length)
+   }
    for(const source of p.sources)if([...source.read,...source.confirm].some(n=>['reply','list_channels','send_to_channel'].includes(n))){
      if(source.type!=='http')fail();const q=new URL(source.url).searchParams;if(q.get('mode')!=='tools'||q.get('name')!==mate)fail()
    }

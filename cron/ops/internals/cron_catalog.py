@@ -115,10 +115,18 @@ class Catalog:
     def enabled(self, j):
         return j.get("enabled", self.defaults.get("enabled", "true")).lower()
 
-    def schedules(self):
+    def schedules(self, *, kb_disabled=False):
         for j in self.jobs:
             enabled = self.enabled(j) in TRUE and not legacy_start(j)
+            if kb_disabled and kb_task(j):
+                enabled = False
             yield j["name"], "yes" if enabled else "no", j["schedule"]
+
+
+def kb_task(job):
+    return job["name"] in ("kb-distill", "kb-retrieval-keepalive") or (
+        job.get("kind") == "ka-cli" and job.get("command", "").split()[:1] == ["kb"]
+    )
 
 
 def legacy_start(job):
@@ -128,7 +136,7 @@ def legacy_start(job):
 def emit(path, mode):
     cat = Catalog(Path(path).read_text(), strict=mode == "--schedule-only")
     if mode == "--schedule-only":
-        for name, enabled, schedule in cat.schedules():
+        for name, enabled, schedule in cat.schedules(kb_disabled=Path(path).with_name("kb-disabled").is_file()):
             print(name, enabled, schedule, sep="\t")
         return
     print("version", cat.version, sep="\t")

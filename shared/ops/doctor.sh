@@ -69,7 +69,10 @@ fi
 # backend, port from retrieval.daemon.port, default 7705). No auto-start (matches
 # the channel daemon), so visibility here is how a dead one gets noticed.
 KBPORT="$(ka_kb_retrieval_port)"
-if _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/dev/null)"; then
+if ! ka_kb_enabled; then
+    _kb_json=""
+    note_ok "kb daemon: disabled by host profile"
+elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/dev/null)"; then
     if printf '%s' "$_kb_json" | grep -q '"ready"[[:space:]]*:[[:space:]]*true'; then
         note_ok "kb daemon: up (port $KBPORT, ready)"
     else
@@ -243,7 +246,9 @@ if [ -f "$cfgcli" ] && [ -x "$node_bin" ]; then
     }
     cap="$("$node_bin" "$cfgcli" capture 2>/dev/null)"
     inj="$("$node_bin" "$cfgcli" inject 2>/dev/null)"
-    if [ -z "$cap" ]; then
+    if ! ka_kb_enabled; then
+        note_ok "KB capture disabled by host profile"
+    elif [ -z "$cap" ]; then
         note_warn "channels.capture not configured → no conversations are being captured"
         hint "to capture: set channels.capture: [main] in ~/.knowledge-assistant/config.yaml"
     else

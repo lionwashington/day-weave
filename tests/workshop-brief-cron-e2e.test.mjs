@@ -32,6 +32,7 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  t.after(async()=>{if(host&&host.exitCode===null&&host.signalCode===null){const done=new Promise(ok=>host.once('exit',ok));host.stdin.end();host.kill();const timeout=setTimeout(()=>host.kill('SIGKILL'),1500);await done;clearTimeout(timeout)}server.closeAllConnections();await new Promise(ok=>server.close(ok));await rm(dir,{recursive:true,force:true})})
  await mkdir(cwd);await mkdir(ka);for(const name of ['shared','workshop','cron'])await symlink(join(root,name),join(ka,name))
  await put(join(ka,'kb/core/dist/config-cli.js'),'console.log("main")')
+ if(process.env.KA_TEST_NO_KB==='1')await put(join(cfg,'kb-disabled'),'')
  await put(join(cfg,'cron.yaml'),'jobs:\n  - name: daily-brief\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: "/daily-brief"\n    enabled: "true"\n')
  await put(join(cfg,'antigravity-tools/main.json'),JSON.stringify({version:1,skills:['daily-brief'],daily:['skill_read','coros_wellness_refresh'],unattended:['skill_read']}))
  const marker=join(cfg,'antigravity-tools/main.local-cron')

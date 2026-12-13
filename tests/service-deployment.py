@@ -376,6 +376,64 @@ class Lab(unittest.TestCase):
         (self.root / "kb/mcp/kb/daemon.sh").unlink()
         self.assertEqual(set(plan.Plan("launchd").jobs), {"channel", "probe"})
 
+    def test_host_path_is_pinned_without_importing_it_into_the_caller(self):
+        for backend in ("systemd", "launchd"):
+            p = plan.Plan(backend)
+            m = FakeOS(p)
+            d = Deployment(p, m)
+            base = describe(p)
+            d.execute({}, base)
+            other = plan.Plan(backend)
+            other.env["PATH"] = other.service_path = "/synthetic/tools:/bin"
+            self.assertTrue(changes(base, describe(other)))
+            current = Deployment(other, m).current()
+            self.assertEqual(changes(current, describe(other)), [])
+            self.assertEqual(other.env["PATH"], "/synthetic/tools:/bin")
+            self.assertEqual(other.service_path, p.env["PATH"])
+            other.env["LANG"] = "C"
+            self.assertIn("channel", changes(current, describe(other)))
+            d.execute(base, {})
+
+    def test_no_kb_profile_preserves_catalog_and_other_services(self):
+        catalog = self.cfg / "cron.yaml"
+        catalog.write_text(TASKS + """
+  - name: kb-distill
+    schedule: "every 2h"
+    kind: ka-cli
+    command: "kb distill --background"
+  - name: renamed
+    kind: ka-cli
+    schedule: "daily 11:00"
+    command: "kb reindex"
+""")
+        before = catalog.read_bytes()
+        marker = self.cfg / "kb-disabled"
+        for backend in ("systemd", "launchd"):
+            for kind in ("telegram", "lark"):
+                self.channel(kind)
+                p = plan.Plan(backend)
+                self.assertIn("job.kb-distill", p.jobs)
+                marker.touch()
+                disabled = plan.Plan(backend)
+                self.assertEqual(set(p.jobs) - set(disabled.jobs),
+                                 {"kb", "job.kb-distill", "job.renamed"})
+                self.assertIn("job.sample", disabled.jobs)
+                self.assertNotIn(disabled.label("kb"), str(disabled.files("workshop")))
+                self.assertNotIn("kb", describe(disabled))
+                m = FakeOS(disabled)
+                d = Deployment(disabled, m)
+                d.execute({}, describe(disabled))
+                self.assertIn("disabled", self.run_cron(m, "status", "kb-distill")[1])
+                with self.assertRaises(ValueError):
+                    self.run_cron(m, "run", "renamed")
+                with self.assertRaises(ValueError):
+                    self.run_cron(m, "enable", "kb-distill")
+                self.assertIn("scheduled", self.run_cron(m, "status", "sample")[1])
+                d.execute(d.current(), {})
+                marker.unlink()
+                self.assertEqual(catalog.read_bytes(), before)
+                self.assertEqual(p.jobs, plan.Plan(backend).jobs)
+
     def test_health_counter(self):
         last = {}
         for t in (1, 60, 120, 3601, 3661, 3721):

@@ -75,8 +75,10 @@ verify pre-login storage, keychain and TCC access without relaxing permissions.
    Provision optional tools and credentials locally; no secrets in commands.
 2. Inspect `ka services plan` and optionally `ka services export NEW_DIRECTORY`.
    Export is for local inspection only. Job identity depends on UID and code
-   root. Do not rename that root under a deployment. Use the same install PATH
-   for future plans. A changed scheduler definition should touch only its job.
+   root. Do not rename that root under a deployment. On first install use a
+   trusted service PATH. Future renders reuse the receipt-matched Channel
+   definition's PATH, not a pane's transient tool lookup. This does not change
+   the caller's PATH or conceal a different interpreter or job definition.
 3. Review all local boot entries and dependencies. Drain old Workshop panes
    intentionally, retire old boot jobs plus their schedulers and verify ports
    and mounts are free. V1 must first be removed by its own host procedure,
@@ -110,6 +112,37 @@ verify pre-login storage, keychain and TCC access without relaxing permissions.
    manifest hashes and native manager. Restore the matching prior generation
    under host review. Never delete the journal as a way to bypass verification.
 
+### Optional knowledge services
+
+For a fresh Workshop without local knowledge services, preview
+`./install.sh --without-kb --dry-run`, then install with `--without-kb`.
+This creates the empty, host-local `config/kb-disabled` marker. It persists
+across upgrades. Do not infer this choice from a failed KB health check.
+
+* A marked host skips the KB retrieval bundle, native dependencies, KB skill
+  and capture bundles. The shared config CLI, inbox, reply safety, unrelated
+  MCP servers and other skills remain available. A hooks switch removes KA
+  capture handlers. The Antigravity broker filters KB sources at policy load.
+  Independently configured MCP clients, existing discovery links and user data
+  are not deleted. Review those independently when converting a host.
+* Both native backends omit the KB service, its Workshop dependency, the
+  standard distill job and `ka-cli` KB jobs (even with a different job name).
+  The original catalog is retained. Arbitrary shell scripts are not parsed:
+  review custom jobs, old external schedulers and site boot guards separately.
+* For a managed conversion, drain active work first. Run the installer with
+  the profile, review `ka services plan` and activate on the host with
+  `ka services apply --execute`. Switching the Linux Workshop dependency may
+  require draining panes. Installing files alone does not stop existing jobs.
+* To opt back in, remove only the empty marker, then deploy the retrieval
+  bundle with `./install.sh --only kb-mcp` (or the normal Node MCP group).
+  Restore desired hooks/skills and client subscriptions, preview and apply
+  the native changes. Neither direction rebuilds a knowledge store.
+
+Boot checks must use the exit code of `ka workshop check-defaults` rather
+than a fixed mate count. It resolves the current defaults and recognizes
+deliberate pauses; only `restore-defaults` launches missing mates. A site
+guard must still check the Channel when KB is disabled.
+
 ### Checking attachment health from a mate
 
 On the host, `ka services status` and `doctor` check the service owners
@@ -125,9 +158,16 @@ After a reboot or storage restart, allow a fresh probe before interpreting
 `unverified (host probe)`. If it persists, compare the host command, probe
 timer, and Channel attachment health. Never expose the private directory
 to a mate. These diagnostics do not grant lifecycle authority, replace
-unit integrity checks, or trigger storage restarts. Run the full `doctor`
-on the host: a user namespace may hide root ownership, in which case file
-verification must still fail even when the service is healthy.
+unit integrity checks, or trigger storage restarts.
+
+On systemd the same probe checks ownership, permissions, content against the
+installation receipt, loaded paths, reload flags and unexpected overrides.
+Where a Linux user namespace hides host UID 0, `ka services doctor` requires
+fresh host evidence for the current probe invocation and independently
+rechecks the unit files, inode/ctime and loaded paths. A stale or missing
+sample is not success. This is a same-account diagnostic, not a trust
+boundary or authorization for any change. Host controls still require
+direct root-ownership checks. launchd retains direct file checks.
 
 ### Schedule constraints
 

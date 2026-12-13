@@ -40,6 +40,13 @@ case "$CMD" in
         exec "$KA_CHANNELS_DIR/daemon.sh" "$@"
         ;;
     kb)              # knowledge-base ops cluster: kb daemon verbs | kb reindex | kb distill
+        if ! ka_kb_enabled; then
+            case "${1:-}" in
+                status) echo 'kb: disabled by host profile'; exit 0 ;;
+                stop) ;; # Allow draining an old unmanaged installation.
+                *) echo 'KB disabled by host profile (config/kb-disabled)' >&2; exit 2 ;;
+            esac
+        fi
         exec "$KA_KB_DIR/kb.sh" "$@"
         ;;
     cron)
