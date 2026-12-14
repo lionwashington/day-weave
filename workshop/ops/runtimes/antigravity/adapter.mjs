@@ -95,7 +95,8 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
     const features = {protocol:init.protocolVersion, name:init.agentInfo.name, loadSession:!!init.agentCapabilities?.loadSession,
       image:!!init.agentCapabilities?.promptCapabilities?.image, personalOAuth:true}
     let selectedOption
-    return { features, cwd, isAlive:()=>!stopped && proc.exitCode===null && proc.signalCode===null,
+    const version=/^v?(\d+\.\d+\.\d+)$/.exec(init.agentInfo.version)?.[1]
+    return { features, cwd, version, instance:randomUUID(), isAlive:()=>!stopped && proc.exitCode===null && proc.signalCode===null,
       progressStatus:()=>({native_idle_s:lastActivity===null?null:Math.max(0,Math.floor((Date.now()-lastActivity)/1000))}),
       advertisedGemini() {
         const {choices,current}=geminiSelection(options);return {choices,current}

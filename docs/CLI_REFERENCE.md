@@ -26,6 +26,10 @@ Use the Cron section matching the installed host profile.
 | `ka workshop startup-plan` | Print the default selection as JSON (read-only) | — |
 | `ka workshop restore-defaults` | Restore missing defaults serially, respecting pauses | — |
 | `ka workshop check-defaults` | Verify default bindings and readiness (read-only) | — |
+| `ka workshop update-check` | Cache stable runtime versions without installing or restarting | `--runtime <name>` Limit to one runtime (`codex`, `antigravity`) |
+| `ka workshop upgrade` | Preview runtime updates; --execute rolls opted-in idle mates serially | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction<br>`--execute` Apply the plan or explicitly reconcile with --recover<br>`--runtime <name>` Limit to one runtime (`codex`, `antigravity`) |
+| `ka workshop codex-check` | Shortcut for update-check --runtime codex | — |
+| `ka workshop codex-upgrade` | Shortcut for upgrade --runtime codex | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction<br>`--execute` Apply the plan or explicitly reconcile with --recover |
 | `ka workshop runtime-status <mate>` | Inspect the active runtime and its session | — |
 | `ka workshop new-session <mate>` | Rotate the Codex thread for this mate | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction |
 | `ka workshop switch-runtime <mate> <runtime>` | Keep workdir and separate native sessions | `--dry-run` Show the plan without executing<br>`--recover` Reconcile an interrupted transaction<br>`--model <id>` Target runtime model<br>`runtime`: codex or antigravity |

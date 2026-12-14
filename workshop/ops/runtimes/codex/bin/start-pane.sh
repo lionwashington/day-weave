@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+ROLLOUT_THREAD="${KA_CODEX_ROLLOUT_THREAD:-}"
+unset KA_CODEX_ROLLOUT_THREAD
 
 # The inbox launcher execs bwrap, which remains the verified pane group
 # leader. Never accept a PID outside this group or forward it to nested jobs.
@@ -148,6 +150,9 @@ CODEX_MCP_OVERRIDES=(
     -c "mcp_servers.${CHANNEL_MCP_SERVER}.url=\"${CHANNEL_MCP_URL}\""
 )
 # Resolve the explicit mate model as the sidecar startup default (never a Channel turn override).
+if [ -f "$KA_CONFIG_DIR/codex-auto-update" ]; then
+    CODEX_MCP_OVERRIDES+=(-c check_for_update_on_startup=false)
+fi
 startup_model=""
 MODEL_NEXT=0
 for arg in "$@"; do
@@ -270,6 +275,7 @@ if [ "$HAS_HOOK_TRUST_BYPASS" -eq 0 ]; then
 fi
 
 THREAD_SELECTOR="${KA_CODEX_THREAD_SELECTOR:-$KA_RUNTIMES_DIR/codex/select-thread.mjs}"
+[ -z "$ROLLOUT_THREAD" ] || REQUESTED_THREAD_ID="$ROLLOUT_THREAD"
 THREAD_OWNER_FILE="$SOCKET_DIR/$SAFE_NAME.thread"
 export KA_CODEX_SESSION_FILE="$SOCKET_DIR/$SAFE_NAME.session.json"
 # Output-only runtime record; selection defaults to the latest exact-cwd thread.
@@ -278,6 +284,10 @@ THREAD_JSON="$(node "$THREAD_SELECTOR" "$APP_SERVER_ENDPOINT" "$EXPECTED_CWD" "$
     exit 1
 }
 FRESH_THREAD="$(printf '%s' "$THREAD_JSON" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>process.stdout.write(JSON.parse(s).fresh?"1":"0"))')"
+if [ -n "$ROLLOUT_THREAD" ]; then
+    printf '%s' "$THREAD_JSON" | node -e 'const t=JSON.parse(require("node:fs").readFileSync(0)); if(t.fresh||t.id!==process.argv[1])process.exit(1)' -- "$ROLLOUT_THREAD" ||
+        { echo "[start-pane] refusing changed thread during upgrade" >&2; exit 1; }
+fi
 
 persist_thread_owner() {
     local thread_id="$1" owner_tmp

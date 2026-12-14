@@ -75,6 +75,8 @@ export function parseLeaf(cmd: Command, tokens: string[]) {
   cmd.hook('preSubcommand', invalid).action(() => {}).parse(tokens, { from: 'user' })
   const opts = cmd.opts()
   if (opts.recover && process.env.DRY_RUN === '1') invalid()
+  if (['upgrade','codex-upgrade'].includes(cmd.name()) && ((opts.recover && !opts.execute) ||
+    (opts.execute && process.env.DRY_RUN === '1'))) invalid()
   const operands = cmd.processedArgs.flat().filter(s => s !== undefined).map(value)
   if (cmd.name() === 'benchmark' && !operands.length && !process.env.KA_KB_EVAL_FIXTURE) invalid()
   if (cmd.name() === 'start' && operands.length && (opts.all || opts.only)) invalid()
@@ -108,6 +110,13 @@ function workshop(c: Command) {
   c.command('startup-plan').description('Print the default selection as JSON (read-only)')
   c.command('restore-defaults').description('Restore missing defaults serially, respecting pauses')
   c.command('check-defaults').description('Verify default bindings and readiness (read-only)')
+  const filter = () => new Option('--runtime <name>', 'Limit to one runtime').choices(['codex','antigravity'])
+  const upgrade = (cmd: Command) => recover(cmd).addOption(
+    new Option('--execute', 'Apply the plan or explicitly reconcile with --recover').conflicts('dryRun'))
+  c.command('update-check').description('Cache stable runtime versions without installing or restarting').addOption(filter())
+  upgrade(c.command('upgrade').description('Preview runtime updates; --execute rolls opted-in idle mates serially')).addOption(filter())
+  c.command('codex-check').description('Shortcut for update-check --runtime codex')
+  upgrade(c.command('codex-upgrade').description('Shortcut for upgrade --runtime codex'))
   c.command('runtime-status <mate>').description('Inspect the active runtime and its session')
   recover(c.command('new-session <mate>').description('Rotate the Codex thread for this mate'))
   recover(c.command('switch-runtime <mate>').description('Keep workdir and separate native sessions')

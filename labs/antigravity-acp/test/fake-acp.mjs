@@ -26,7 +26,7 @@ async function handle(msg){
   if(!msg.method && msg.id===777){delta(id,msg.result.outcome.outcome);result(permit,{stopReason:'end_turn'});return}
   if(msg.method==='initialize'){
     if(mode==='unresponsive-init')return
-    result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:'fixture'},
+    result(msg.id,{protocolVersion:1,agentInfo:{name:mode==='wrong'?'Other':'Antigravity ACP Server',version:process.argv[3]||'fixture'},
       agentCapabilities:{loadSession:mode!=='no-resume'},authMethods:[{id:'oauth-personal',name:'Personal'}]});return}
   if(msg.method==='session/new'||msg.method==='session/load'){
     if(p.cwd!==work||(['overlap','brief'].includes(mode)?p.mcpServers?.length!==1:p.mcpServers?.length)) throw Error('bad scope')

@@ -24,7 +24,9 @@ TARGET="${1:-}"
 WORKDIR_ARG="${2:-}"
 LAUNCHER="$KA_WORKSHOP_DIR/workshop.sh"
 case "$VERB" in
-    startup-plan|restore-defaults|check-defaults)
+    codex-check) exec node "$KA_RUNTIMES_DIR/update-host.mjs" check codex ;;
+    update-check) exec node "$KA_RUNTIMES_DIR/update-host.mjs" check "$TARGET" ;;
+    upgrade|codex-upgrade|startup-plan|restore-defaults|check-defaults)
         [ -z "${OPS_CONFIG:-}" ] || [ -f "$OPS_CONFIG" ] || { log_err 'explicit Workshop configuration missing'; exit 2; } ;;
     status) exec "$KA_SHARED_DIR/status.sh" ;;
 esac
@@ -748,7 +750,7 @@ cmd_runtime_control() {
         node "$KA_RUNTIMES_DIR/switch-runtime.mjs" "$VERB" "$TARGET" "${ENTRY_CHANNELS[0]}" "${ENTRY_CWDS[0]}" "${ENTRY_RUNTIMES[0]}" "$WORKDIR_ARG" "$SWITCH_MODEL" "$CONFIG" "$LAUNCHER" "$PORT" "$DRY_RUN" "$RECOVER_SESSION"
 }
 case "$VERB" in
-    startup-plan|restore-defaults|check-defaults)
+    upgrade|codex-upgrade|startup-plan|restore-defaults|check-defaults)
         [ "$CONFIG" != "$KA_CONFIG_DIR/workshop.example.yaml" ] || { log_err 'refusing recovery from the example config'; exit 2; }
         # A disabled alias with the same channel could be mistaken for a healthy
         # default. Reject ambiguous ownership before looking at running panes.
@@ -759,6 +761,22 @@ case "$VERB" in
             case "$seen_channels" in *" $configured_channel "*) log_err 'duplicate configured channel'; exit 2 ;; esac
             seen_channels+="$configured_channel "
         done
+        if [ "$VERB" = upgrade ] || [ "$VERB" = codex-upgrade ]; then
+            runtime_filter="$TARGET"
+            [ "$VERB" != codex-upgrade ] || runtime_filter=codex
+            TARGET=""
+            INCLUDE_OPTIONAL=1
+            build_entries
+            rows=()
+            for i in "${!ENTRY_NAMES[@]}"; do
+                launch_cfg="$(agy_launch_dir "${ENTRY_CHANNELS[$i]}")"
+                rows+=("${ENTRY_NAMES[$i]}" "${ENTRY_CHANNELS[$i]}" "${ENTRY_CWDS[$i]}" "${KA_AGY_BIN:-$launch_cfg/peer}")
+            done
+            [ "$DRY_RUN" != 1 ] || ASSUME_YES=0
+            binary="$(type -P codex || true)"
+            exec node "$KA_RUNTIMES_DIR/update-host.mjs" upgrade "$runtime_filter" "$ASSUME_YES" "$RECOVER_SESSION" \
+                "$SESSION" "$PORT" "$TMUX_BIN" "$binary" "${rows[@]}"
+        fi
         build_entries
         rows=()
         for i in "${!ENTRY_NAMES[@]}"; do

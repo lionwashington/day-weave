@@ -2,7 +2,7 @@ import {createServer} from 'node:http'
 import {paneConsole,safe} from './pane-console.mjs'
 import {realpath,stat,mkdir,readFile,chmod,unlink} from 'node:fs/promises'
 import {join,resolve,isAbsolute} from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
 import {receipts} from './turn-outcome.mjs'
@@ -148,8 +148,10 @@ try {
     try{await ready()}catch(err){if(!saved)throw err}
     let challengeNotice
     const profiles=[home,join(e.KA_CONFIG_DIR||join(ka,'config'),'antigravity-launch/.default/profile')]
+    const launcherId=createHash('sha256').update(e.KA_AGY_BIN).digest('hex')
     const store=()=>conversationStore(profiles,id)
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
+      launcherId,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName) {
       if(frozen||closing||busy)abort('busy')
@@ -266,7 +268,24 @@ try {
           }finally{jobs.drop(ref)}
         }
         if(req.url==='/freeze'){if(status().busy||recovering)return finish(409,{error:'busy'});frozen=true;return finish(200,status())}
-        if(req.url==='/unfreeze'){frozen=false;return finish(200,status())}
+        if(req.url==='/reload-peer'){
+          // Only the frozen generation can replace its own child. No caller
+          // supplies a binary, profile, model or session. Never replay a turn.
+          if(!frozen||status().busy||recovering||closing||!id||!model||status().verificationPending)
+            return finish(409,{error:'not_frozen_idle'})
+          const original=id,selected=model
+          control=true
+          try{
+            replace=true
+            await ready()
+            if(id!==original||model!==selected||!peer?.isAlive())abort('rebind_failed')
+          }finally{control=false}
+          return finish(200,status())
+        }
+        if(req.url==='/unfreeze'){
+          if(control||recovering||replace||!peer?.isAlive())return finish(409,{error:'peer_not_ready'})
+          frozen=false;return finish(200,status())
+        }
         if(req.url==='/decision'){
           let input='';for await(const b of req){input+=b;if(input.length>200)return finish(400,{ok:false})}
           const d=JSON.parse(input)

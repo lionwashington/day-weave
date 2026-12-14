@@ -15,19 +15,25 @@ codex::installed_version() {
 
 codex::respawn_updated_mate() {
     local pane="$1" name="$2" channel remain status=0
+    local -a options=(-k) stop_options=()
+    if [ -n "${3:-}" ]; then
+        # Do not kill a replacement if another operator took over the pane.
+        options=(-e "KA_CODEX_ROLLOUT_THREAD=$3")
+        stop_options=(--expected-pid "$4")
+    fi
     channel="$("$TMUX_BIN" show-options -p -v -t "$pane" @ka_channel)" || return 1
     [[ "$channel" =~ ^[a-z0-9_-]+$ ]] || { log_err 'missing/invalid Codex pane channel; refusing upgrade restart'; return 1; }
     # Keep the exact pane and its original start command/cwd/arguments. Verified
     # group shutdown must complete before respawn; never leave an old sidecar.
     remain="$("$TMUX_BIN" show-options -p -v -t "$pane" remain-on-exit 2>/dev/null || true)"
     "$TMUX_BIN" set-option -p -t "$pane" remain-on-exit on || return 1
-    if ! python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "$KA_HOME" "$channel" "$name" "$(ka_channel_port)"; then
+    if ! python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "$KA_HOME" "$channel" "$name" "$(ka_channel_port)" "${stop_options[@]}"; then
         status=1
     else
         "$TMUX_BIN" set-option -p -t "$pane" @ka_codex_tui_state starting || status=1
         "$TMUX_BIN" set-option -p -u -t "$pane" @ka_codex_app_server_endpoint || status=1
         if [ "$status" = 0 ]; then
-            "$TMUX_BIN" respawn-pane -k -t "$pane" || status=1
+            "$TMUX_BIN" respawn-pane "${options[@]}" -t "$pane" || status=1
         fi
     fi
     if [ -n "$remain" ]; then
@@ -37,6 +43,15 @@ codex::respawn_updated_mate() {
     fi
     return "$status"
 }
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    set -euo pipefail
+    source "$KA_HOME/shared/ops/common.sh"
+    source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
+    [ "$#" = 4 ] && [ -n "$3" ] && [ "$("$TMUX_BIN" display-message -p -t "$1" '#{pane_pid}')" = "$4" ] || exit 1
+    codex::respawn_updated_mate "$@"
+    exit
+fi
 
 runtime::post_launch() {
     local pane="$1" name="$2" allow_upgrade="${3:-0}" version pinned status=0 respawn=0

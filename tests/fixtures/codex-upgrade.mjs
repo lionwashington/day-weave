@@ -14,6 +14,13 @@ const args = process.argv.slice(2)
 const record = (kind, more = {}) => appendFileSync(join(root, 'journal.jsonl'), JSON.stringify({kind, version, pid: process.pid, cwd: process.cwd(), args,
   upgradePermissionLeaked: process.env.KA_CODEX_UPGRADE_ON_RESTART !== undefined, ...more}) + '\n')
 if (args.includes('--version')) {console.log('codex-cli ' + version); process.exit(0)}
+if (args[0] === 'update') {
+  record('install')
+  if (scenario !== 'auto' || process.env.CODEX_NON_INTERACTIVE !== '1') process.exit(2)
+  symlinkSync(join(root, 'release-new.mjs'), join(root, 'bin/codex.tmp'))
+  renameSync(join(root, 'bin/codex.tmp'), join(root, 'bin/codex'))
+  process.exit(0)
+}
 if (args.includes('app-server') && args.includes('--stdio')) {
   createInterface({input: process.stdin}).on('line', line => {
     const m = JSON.parse(line)
@@ -53,7 +60,7 @@ if (args.includes('app-server') && args.includes('--stdio')) {
   http.listen(Number(endpoint.port), '127.0.0.1')
 } else {
   record('tui')
-  const dialog = version === '1.2.3' || scenario === 'repeated-prompt'
+  const dialog = (version === '1.2.3' && !args.includes('check_for_update_on_startup=false')) || scenario === 'repeated-prompt'
   let selected = scenario === 'last-selected' ? 3 : ['skip-selected', 'selection-refuses'].includes(scenario) ? 2 : 1
   const render = () => {
     // Real TUIs render explicit CRLF after switching the PTY to raw mode;

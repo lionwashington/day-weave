@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, copyFileSync, chmodSync, symlinkSync, existsSync} from 'node:fs'
-import {spawnSync} from 'node:child_process'
+import {execFile, spawnSync} from 'node:child_process'
+import {promisify} from 'node:util'
+import {createServer,request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -54,14 +56,14 @@ test('one-shot updater rechecks selection; already-installed and symlink CLI pat
 })
 
 const tmux = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim()
-function fixture(scenario, fresh = false) {
+function fixture(scenario, fresh = false, port = 1) {
   const root = mkdtempSync(join(tmpdir(), 'ka-upgrade-e2e-')), runtime = join(root, 'runtime')
   mkdirSync(join(root, 'bin')); mkdirSync(join(root, 'home')); mkdirSync(join(root, 'work'))
   const env = {PATH: join(root, 'bin') + ':' + process.env.PATH, HOME: join(root, 'home'), CODEX_HOME: join(root, 'codex'),
     SHELL: '/bin/bash', TERM: 'xterm-256color', LANG: 'C.UTF-8', TMUX: '',
     KA_HOME: runtime, KA_STATE_DIR: join(runtime, 'state'), KA_CONFIG_DIR: join(runtime, 'config'),
     KA_CONFIG: join(runtime, 'config/config.yaml'), OPS_CONFIG: join(runtime, 'config/workshop.yaml'),
-    KA_CHANNEL_KIND: 'telegram', KA_CHANNEL_PORT: '1', KA_WORKSHOP_START_TIMEOUT: '20',
+    KA_CHANNEL_KIND: 'telegram', KA_CHANNEL_PORT: String(port), KA_WORKSHOP_START_TIMEOUT: '20',
     KA_CODEX_UPGRADE_TIMEOUT: scenario === 'timeout' ? '5' : '20',
     UPGRADE_FIXTURE_ROOT: root, UPGRADE_FIXTURE_SCENARIO: scenario,
     KA_CODEX_THREAD_SELECTOR: join(root, 'selector.mjs'),
@@ -70,11 +72,18 @@ function fixture(scenario, fresh = false) {
   assert.equal(installed.status, 0, installed.stderr)
   const config = `session: isolated\nruntime: codex\nmates:\n  - name: test-mate\n    main: true\n    cwd: ${join(root, 'work')}\n    args:\n      - --model\n      - synthetic-model\n      - -c\n      - model_reasoning_effort=medium\n`
   writeFileSync(env.OPS_CONFIG, config)
-  writeFileSync(env.KA_CONFIG, 'channel_kind: telegram\nchannels:\n  telegram:\n    port: 1\n')
+  writeFileSync(env.KA_CONFIG, 'channel_kind: telegram\nchannels:\n  telegram:\n    port: '+port+'\n')
   for (const release of ['release-old.mjs', 'release-new.mjs']) {
     copyFileSync(join(repo, 'tests/fixtures/codex-upgrade.mjs'), join(root, release)); chmodSync(join(root, release), 0o755)
   }
-  symlinkSync(join(root, 'release-old.mjs'), join(root, 'bin/codex'))
+  let initial = join(root,'release-old.mjs')
+  if (scenario==='auto') {
+    const dir = join(root,'packages/standalone/releases/release-old/bin')
+    mkdirSync(dir,{recursive:true})
+    copyFileSync(initial,join(dir,'codex'))
+    initial = join(dir,'codex')
+  }
+  symlinkSync(initial, join(root, 'bin/codex'))
   writeFileSync(join(root, 'broken-release'), '#!/bin/sh\nexit 77\n', {mode: 0o755})
   writeFileSync(env.KA_CODEX_THREAD_SELECTOR, `console.log(JSON.stringify({fresh:${fresh}&&process.argv[5]!=='wait',id:'synthetic-thread',path:'synthetic-rollout'}))\n`)
   const socket = `ka-upgrade-${process.pid}-${Date.now()}`
@@ -92,6 +101,198 @@ function fixture(scenario, fresh = false) {
       spawnSync('python3', [join(runtime, 'workshop/ops/runtimes/codex/stop-runtime.py'), runtime, 'main', 'test-mate', '1'], {env, timeout: 10000, stdio: 'ignore'})
       realTmux('kill-server'); rmSync(root, {recursive: true, force: true})
     }}
+}
+
+
+// Installed Workshop, real ACP host, SDK, Unix socket and tmux. Only the
+// vendor executable, release responses and Channel transport are synthetic.
+function installPeer(f) {
+  const launch=join(f.env.KA_CONFIG_DIR,'antigravity-launch/.default')
+  mkdirSync(join(launch,'profile/.gemini/antigravity-cli'),{recursive:true,mode:0o700})
+  writeFileSync(join(launch,'profile/.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
+  writeFileSync(join(launch,'profile/.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
+  const sdk='workshop/ops/runtimes/antigravity/node_modules'
+  symlinkSync(join(repo,sdk),join(f.runtime,sdk),'dir')
+  const bin=join(f.root,'bin/agy')
+  const peer=join(repo,'labs/antigravity-acp/test/fake-acp.mjs')
+  writeFileSync(bin,[
+    '#!/bin/sh','set -eu','dir="'+f.root+'"','v=$(cat "$dir/installed-version")',
+    'case "$1" in','--version) echo "Antigravity CLI v$v" ;;',
+    'update) echo update >> "$dir/updates"; echo 2.1.0 > "$dir/installed-version" ;;',
+    'acp) if test -f "$dir/refuse-peer" && test "$v" = 2.1.0; then exit 3; fi; exec "'+process.execPath+'" "'+peer+'" workbench "$v" ;;','*) exit 1 ;;','esac',
+  ].join('\n')+'\n',{mode:0o700})
+  writeFileSync(join(f.root,'installed-version'),'2.0.9')
+  symlinkSync(bin,join(launch,'peer'))
+  writeFileSync(join(f.env.KA_CONFIG_DIR,'antigravity-auto-update'),'')
+}
+
+function peerRequest(f,route='/status',generation='') {
+  return new Promise((ok,fail)=>{
+    const r=request({socketPath:join(f.env.KA_STATE_DIR,'antigravity/third.sock'),path:route,
+      method:generation?'POST':'GET',headers:{'x-workshop-generation':generation}},res=>{
+      let body='';res.on('data',data=>body+=data)
+      res.on('end',()=>res.statusCode===200?ok(JSON.parse(body)):fail(Error('peer refused')))
+    })
+    r.on('error',fail);r.end()
+  })
+}
+
+for (const scenario of ['mixed serial rollout','release failure','ACP restart failure']) {
+  const failRelease=scenario==='release failure'
+  test('isolated cron + installed Workshop: '+scenario, {skip:!tmux}, async t => {
+    const registrations = new Map(), held = new Set(), events = []
+    let busy = true, reject = failRelease
+    const server = createServer(async (req,res) => {
+      let text = ''
+      for await (const chunk of req) text += chunk
+      const body = JSON.parse(text || '{}')
+      const reply = result => res.end(JSON.stringify({ok:true,result}))
+      const refuse = error => res.writeHead(409).end(JSON.stringify({ok:false,error}))
+      if (req.url === '/api/status') return res.end(JSON.stringify({ok:true,
+        runtime_targets:Array.from(new Set([...registrations.keys(),...held]),name=>({
+          name,runtime:'codex',alive:true,holding:held.has(name),native_registered:registrations.has(name),
+        }))}))
+      if (req.url === '/api/runtimes/codex') {
+        registrations.set(body.name,body)
+        events.push('registered:'+body.name)
+        return reply({})
+      }
+      const name = req.url.split('/')[4]
+      if (req.url==='/api/runtimes/antigravity/third') {
+        if (req.method==='POST' && !registrations.has(name)) {
+          registrations.set(name,await peerRequest(f))
+          events.push('registered:'+name)
+        }
+        return reply({})
+      }
+      const registration = registrations.get(name)
+      if (req.method === 'DELETE') {
+        // TERM, EXIT and verified stop may all unregister the same generation.
+        if (registration) events.push((held.has(name)?'stop:':'unguarded_stop:')+name)
+        registrations.delete(name)
+        return reply({})
+      }
+      if (req.url.endsWith('/session-switch')) {
+        const agy=name==='third'
+        const state = {held:held.has(name),alive:!!registration,runtime:agy?'antigravity':'codex',
+          threadId:agy?registration.id:registration?.thread_id,cwd:registration?.cwd,model:registration?.model}
+        if (body.action === 'status') return reply(state)
+        if (body.thread_id!==state.threadId || body.cwd!==state.cwd) return refuse('identity')
+        if (body.action==='begin' && busy) return refuse('mate is not idle')
+        if (body.action==='release' && reject) return refuse('synthetic-private')
+        if (agy) {
+          if (body.next_runtime!=='antigravity') return refuse('runtime')
+          await peerRequest(f,body.action==='begin'?'/freeze':'/unfreeze',registration.generation)
+        }
+        events.push(body.action+':'+name)
+        if (body.action==='begin') held.add(name)
+        else setTimeout(()=>{held.delete(name);events.push('drained:'+name)},100)
+        return reply({...state,released:body.action==='release'})
+      }
+      res.writeHead(400).end()
+    })
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+    t.after(()=>server.close())
+    const f = fixture('auto',false,server.address().port)
+    t.after(()=>f.close())
+    const run = async (...args) => (await promisify(execFile)('bash',args,{env:f.env,timeout:60000})).stdout
+    const ka = (...args) => run(join(f.runtime,'shared/bin/ka'),'workshop',...args)
+    const cron = name => run(join(f.runtime,'cron/ops/cron-run.sh'),name,'--foreground')
+    const mock = join(f.root,'offline.mjs')
+    writeFileSync(mock, "const original=globalThis.fetch;globalThis.fetch=(u,o)=>String(u).startsWith('http://127.0.0.1:')?original(u,o):String(u)==='https://api.github.com/repos/openai/codex/releases/latest'?Response.json({tag_name:'rust-v1.2.4',draft:false,prerelease:false}):String(u).includes('/manifests/')?Response.json({version:'2.1.0',sha512:'a'.repeat(128)}):Promise.reject(Error('offline'))")
+    f.env.NODE_OPTIONS = '--import='+mock
+    writeFileSync(join(f.env.KA_CONFIG_DIR,'cron.yaml'), 'jobs:\n  - name: check-version\n    kind: ka-cli\n    schedule: "every 6h"\n    command: "workshop update-check"\n  - name: update\n    kind: ka-cli\n    schedule: "every 5m"\n    command: "workshop upgrade --execute"\n')
+    await cron('check-version')
+    assert.equal(f.journal().length,0)
+    const worker = () => ka('upgrade','--execute')
+    await assert.rejects(worker(),err=>err.stderr.includes('not_enabled'))
+    writeFileSync(join(f.env.KA_CONFIG_DIR,'codex-auto-update'),'')
+    installPeer(f)
+    const agyConfig='  - name: third\n    runtime: antigravity\n    cwd: '+join(f.root,'work')+'\n    args:\n      - --model\n      - gemini-b\n'
+    writeFileSync(f.env.OPS_CONFIG,f.config+agyConfig+'  - name: second\n    default: false\n    cwd: '+join(f.root,'work')+'\n  - name: offline\n    default: false\n    cwd: '+join(f.root,'work')+'\n')
+    // After the old version exits, selecting by cwd alone would choose a
+    // different conversation. Require the original id on every respawn.
+    writeFileSync(f.env.KA_CODEX_THREAD_SELECTOR,"import{realpathSync}from'node:fs';const newer=realpathSync(process.env.UPGRADE_FIXTURE_ROOT+'/bin/codex').includes('release-new');console.log(JSON.stringify({id:newer?(process.argv[4]||'wrong-thread'):process.env.KA_CHANNEL+'-thread',path:'synthetic-rollout'}))")
+    await ka('start','test-mate','--skip-daemon')
+    await ka('start','third','--skip-daemon')
+    for (let i=0;i<80&&!registrations.has('third');i++) await new Promise(resolve=>setTimeout(resolve,100))
+    const original=await peerRequest(f)
+    assert.equal(original.peerVersion,'2.0.9')
+    await assert.rejects(peerRequest(f,'/reload-peer',original.generation))
+    await ka('start','second','--skip-daemon')
+    const wrongOwner = spawnSync('python3',[join(f.runtime,'workshop/ops/runtimes/codex/stop-runtime.py'),
+      f.runtime,'main','test-mate',f.env.KA_CHANNEL_PORT,'--expected-pid','0'],{env:f.env,encoding:'utf8'})
+    assert.equal(wrongOwner.status,1)
+    assert.match(wrongOwner.stderr,/owner changed/)
+    f.realTmux('set-option','-p','-t',f.sibling,'@ka_runtime','cc')
+    writeFileSync(f.env.OPS_CONFIG,'  - name: sibling\n    default: false\n    runtime: cc\n    cwd: '+join(f.root,'work')+'\n',{flag:'a'})
+    const preview = async () => JSON.parse(await ka('codex-upgrade'))
+    assert.deepEqual((await preview()).candidates,['test-mate','second'])
+    const pause = join(f.env.KA_STATE_DIR,'service-deployment')
+    mkdirSync(pause,{recursive:true})
+    writeFileSync(join(pause,'pause-mate-second'),'')
+    assert.deepEqual((await preview()).candidates,['test-mate'])
+    rmSync(join(pause,'pause-mate-second'))
+    assert.deepEqual(JSON.parse(await ka('upgrade','--runtime','antigravity')).candidates,['third'])
+    assert.deepEqual(events,['registered:main','registered:third','registered:second'])
+    assert.deepEqual(JSON.parse(await worker()).deferred,['test-mate','third','second'])
+    assert.equal(f.journal().some(r=>r.kind==='install'),false)
+    busy=false
+    if (failRelease) {
+      await assert.rejects(cron('update'),e=>e.stdout.includes('channel_refused')&&!e.stdout.includes('synthetic-private'))
+      const count=events.length
+      assert.ok(held.has('main'))
+      assert.ok(!events.includes('begin:second'))
+      await assert.rejects(ka('upgrade','--runtime','antigravity','--execute'),e=>e.stderr.includes('recovery_required'))
+      assert.equal((await peerRequest(f)).peerInstance,original.peerInstance)
+      assert.equal(events.length,count)
+      reject=false
+      await ka('codex-upgrade','--recover','--execute')
+      assert.equal(held.size,0)
+      assert.ok(!events.includes('begin:second'))
+    }
+    if (scenario==='ACP restart failure') {
+      const refusal=join(f.root,'refuse-peer')
+      writeFileSync(refusal,'')
+      await assert.rejects(worker(),e=>e.stderr.includes('peer_refused'))
+      const failed=await peerRequest(f)
+      assert.equal(failed.frozen,true)
+      assert.equal(failed.alive,false)
+      assert.equal(failed.id,original.id)
+      assert.ok(held.has('third'))
+      assert.ok(!events.includes('begin:second'))
+      await assert.rejects(ka('codex-upgrade','--execute'),e=>e.stderr.includes('recovery_required'))
+      rmSync(refusal)
+      await new Promise(resolve=>setTimeout(resolve,1100))
+      await ka('upgrade','--recover','--execute')
+      assert.ok(!events.includes('begin:second'))
+      assert.equal((await peerRequest(f)).frozen,false)
+    }
+    await cron('update')
+    await worker()
+    assert.deepEqual(events,['registered:main','registered:third','registered:second',
+      'begin:main','stop:main','registered:main','release:main','drained:main',
+      'begin:third','release:third','drained:third',
+      'begin:second','stop:second','registered:second','release:second','drained:second'])
+    const next=await peerRequest(f)
+    for(const key of ['pid','generation','id','model','cwd']) assert.equal(next[key],original[key])
+    assert.notEqual(next.peerInstance,original.peerInstance)
+    assert.equal(next.peerVersion,'2.1.0')
+    assert.equal(next.frozen,false)
+    assert.equal(readFileSync(join(f.root,'updates'),'utf8'),'update\n')
+    for (const kind of ['server','tui']) {
+      const rows=f.journal().filter(r=>r.kind===kind)
+      assert.deepEqual(rows.map(r=>r.version),['1.2.3','1.2.3','1.2.4','1.2.4'])
+      assert.ok(rows.every(r=>r.args.includes('check_for_update_on_startup=false')))
+      for (const old of rows.slice(0,2)) assert.throws(()=>process.kill(old.pid,0),{code:'ESRCH'})
+    }
+    assert.equal(f.journal().filter(r=>r.kind==='install').length,1)
+    assert.equal(f.journal().some(r=>r.kind==='keys'),false)
+    for (const name of ['main','second']) assert.equal(registrations.get(name).thread_id,name+'-thread')
+    assert.equal(held.size,0)
+    assert.equal(f.realTmux('display-message','-p','-t',f.sibling,'#{pane_dead}').stdout.trim(),'0')
+    assert.doesNotMatch(f.realTmux('list-panes','-a','-F','#{pane_input_off}').stdout,/1/)
+  })
 }
 
 for (const [scenario, fresh] of [['success', false], ['success-exit', true], ['skip-selected', false], ['last-selected', false]]) {

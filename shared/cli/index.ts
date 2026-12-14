@@ -37,8 +37,8 @@ function run(command: ReturnType<typeof parseLeaf>, flags: string[]) {
     return bash('workshop/ops/workshop-actions.sh', verb,
       opts.dryRun || process.env.DRY_RUN === '1' ? '1' : '0',
       opts.all ? '1' : '0', opts.only ?? '', opts.skipDaemon ? '1' : '0',
-      opts.yes ? '1' : '0', opts.recover ? '1' : '0', opts.model ?? '',
-      opts.window ? 'window' : 'pane', ...operands)
+      opts.yes || opts.execute ? '1' : '0', opts.recover ? '1' : '0', opts.model ?? '',
+      opts.window ? 'window' : 'pane', ...(opts.runtime ? [opts.runtime] : []), ...operands)
   }
   if (group === 'status' || group === 'doctor') return bash('shared/ops/' + group + '.sh')
   const args = [verb, ...sub, ...operands, ...flags]

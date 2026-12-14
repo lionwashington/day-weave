@@ -93,6 +93,8 @@ ka workshop [<verb>] [<name> [<workdir>]] [flags]
 | `ka workshop restore-defaults` | restore missing defaults serially; respect managed pauses |
 | `ka workshop runtime-status <name>` | inspect configured and active runtime and session |
 | `ka workshop new-session <name> --dry-run` | preview [Codex thread rotation](components/workshop-session-switch.md) |
+| `ka workshop update-check [--runtime <name>]` | cache stable runtime versions; no pane, install or restart |
+| `ka workshop upgrade [--runtime <name>]` | preview [automatic runtime updates](components/workshop-updates.md); add `--execute` only after opt-in |
 | `ka workshop switch-runtime <name> <codex or antigravity> --dry-run` | preview [a runtime switch](components/workshop-antigravity.md) |
 | `ka workshop peek <name> [lines]` / `poke <name> <keys…>` | read private pane text / send recovery keystrokes deliberately |
 | `ka workshop` (bare) | = `ka workshop start` (no name): start all `default=true` mates |
@@ -186,6 +188,13 @@ A passive release-notice banner is not an upgrade confirmation dialog: it does
 not trigger keystrokes or block an otherwise usable composer.
 After an upgrade timeout, inspect the installer before repeating `restart`;
 an explicit restart stops that mate's process group, including its installer.
+
+For unattended Workshop hosts, use the [two independent cron jobs](components/workshop-updates.md)
+for Codex and Antigravity. Each runtime opts in independently; only Codex suppresses startup
+checks for Workshop Codex only. The worker defers busy mates, installs once,
+then verifies each eligible pane and its original Channel binding before moving
+on. A failed operation stops automatic retries; `ka workshop upgrade --recover --execute` reconciles the interrupted step only. Neither a KA install
+nor a version check enables this feature.
 
 Hook-review modals cannot count as ready. The launcher's existing one-off hook
 bypass is applied through exact invocation-local hook hashes, without changing

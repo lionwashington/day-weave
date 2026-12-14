@@ -1,0 +1,225 @@
+// Workshop-specific adapter. No pane content, installer output or Channel
+// response body is forwarded to cron. The worker never sends TUI keystrokes.
+import {execFileSync, spawn} from 'node:child_process'
+import {existsSync, realpathSync} from 'node:fs'
+import {join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import {checkRelease, runUpgrade} from './auto-update.mjs'
+
+import * as codex from './codex/update.mjs'
+import * as antigravity from './antigravity/update.mjs'
+
+const providers = new Map(Object.entries({codex,antigravity}))
+const env = process.env
+const dir = join(env.KA_STATE_DIR,'workshop-updates')
+const enabled = runtime => existsSync(join(env.KA_CONFIG_DIR,runtime+'-auto-update'))
+function run(file,args,timeout=5000) {
+  return execFileSync(file,args,{timeout,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
+}
+
+function launch(binary,started,extra={}) {
+  return new Promise((resolve,reject)=>{
+    const child = spawn(binary,['update'],{stdio:'ignore',env:{...env,...extra}})
+    const timer = setTimeout(()=>{
+      child.unref()
+      reject(Error('installer_timeout'))
+    },300000)
+    child.once('error',()=>{clearTimeout(timer); reject(Error('installer_failed'))})
+    child.once('exit',code=>{clearTimeout(timer); code===0 ? resolve() : reject(Error('installer_failed'))})
+    if (child.pid) started(child.pid)
+  })
+}
+
+function workshop(session,port,tmuxBin,binary,rows,execute) {
+  if (!/^\d+$/.test(port) || !session || rows.length % 4) throw Error('invalid_config')
+  const adapters = new Map(Array.from(providers,([key,m])=>[key,m.adapter({env,run,launch,binary})]))
+  const adapter=p=>{
+    if (!adapters.has(p.runtime)) throw Error('unsupported_runtime')
+    return adapters.get(p.runtime)
+  }
+  const entries = new Map()
+  for (let i=0;i<rows.length;i+=4) {
+    const [name,channel,cwd,peer] = rows.slice(i,i+4)
+    if (!/^[a-zA-Z0-9_-]+$/.test(name) || !/^[a-z0-9_-]+$/.test(channel) || entries.has(channel))
+      throw Error('invalid_config')
+    entries.set(channel,{name,channel,cwd,peer})
+  }
+  const tmux = (...args) => run(tmuxBin,args)
+  const paused = p => ['pause-all','pause-mate-'+p.name].some(f=>existsSync(join(env.KA_STATE_DIR,'service-deployment',f)))
+  const switching = p => existsSync(join(env.KA_STATE_DIR,'codex-app-servers',p.channel+'.session-switch.lock')) ||
+    existsSync(join(env.KA_STATE_DIR,'mate-runtimes',p.name+'.lock'))
+  function panes() {
+    const fmt = '#{pane_id}|#{@ka_channel}|#{pane_pid}|#{@ka_runtime}|#{@ka_codex_version}|#{pane_dead}|#{@ka_codex_tui_state}|#{pane_input_off}'
+    const found = new Map()
+    for (const line of tmux('list-panes','-s','-t','='+session+':','-F',fmt).split('\n')) {
+      const [id,channel,pid,runtime,pinned,dead,state,disabled] = line.split('|')
+      const entry = entries.get(channel)
+      if (!entry || dead==='1' || paused(entry)) continue
+      if (found.has(channel)) throw Error('duplicate_pane')
+      found.set(channel,{...entry,id,pid,runtime,pinned,state,disabled})
+    }
+    return Array.from(entries.keys(),k=>found.get(k)).filter(p=>p && adapters.has(p.runtime))
+  }
+  async function list(runtime) {
+    const items=[]
+    for (const p of panes()) {
+      if ((runtime && p.runtime!==runtime) || (execute && !enabled(p.runtime))) continue
+      if (switching(p) || p.id===env.TMUX_PANE || p.disabled!=='0') items.push({...p,deferred:true})
+      else items.push({...p,...await adapter(p).discover(p)})
+    }
+    return items
+  }
+  async function current(p,version,pid) {
+    const live = panes().find(item=>item.channel===p.channel)
+    if (!live || live.runtime!==p.runtime || live.name!==p.name || live.id!==p.id || !/^%\d+$/.test(p.id) ||
+        (pid && live.pid!==pid) || switching(p) || realpathSync(live.cwd)!==p.cwd) throw Error('identity_changed')
+    const evidence=await adapter(p).inspect(p,live)
+    if (version && evidence.version!==version) throw Error('version_changed')
+    return {...live,...evidence}
+  }
+  async function api(p,action) {
+    const res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
+      method:'POST', redirect:'error', signal:AbortSignal.timeout(10000), headers:{'content-type':'application/json'},
+      body:JSON.stringify({action,cwd:p.cwd,thread_id:p.threadId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}),
+    })
+    const body = await res.json()
+    if (action==='begin' && res.status===409 && ['mate is busy','mate is not idle','mate is offline or busy',
+      'current thread has not persisted; complete its first turn before rotating'].includes(body.error)) return null
+    if (!res.ok || !body.ok || !body.result) throw Error('channel_refused')
+    return body.result
+  }
+  function identity(p,s) {
+    if (!s.alive || s.runtime!==p.runtime || s.threadId!==p.threadId || s.cwd!==p.cwd) throw Error('identity_changed')
+    return s
+  }
+  function input(p,enable) {
+    if (tmux('display-message','-p','-t',p.id,'#{@ka_channel}')!==p.channel) throw Error('identity_changed')
+    tmux('select-pane',enable?'-e':'-d','-t',p.id)
+    if (tmux('display-message','-p','-t',p.id,'#{pane_input_off}')!==(enable?'0':'1')) throw Error('input_guard_failed')
+  }
+  async function source(p) {
+    if (p.disabled!=='0' || switching(p) || p.id===env.TMUX_PANE) return null
+    const status = await api(p,'status')
+    if (!status.alive || status.held) return null
+    if (!/^[\w-]{1,128}$/.test(status.threadId || '')) throw Error('invalid_thread')
+    const pane = {...p,cwd:realpathSync(p.cwd),threadId:status.threadId}
+    identity(pane,status)
+    await current(pane,p.version,p.pid)
+    return pane
+  }
+  async function hold(p) {
+    if ((await current(p,p.version,p.pid)).disabled!=='0') return false
+    input(p,false)
+    let result
+    try {result = await api(p,'begin')}
+    catch (error) {
+      // Local input may have started a turn after discovery. A 409 by itself
+      // can also mean a stale identity. Recheck both before deferring.
+      const state=identity(p,await api(p,'status'))
+      if (!state.held) {
+        const live=await current(p,p.version,p.pid)
+        input(p,true)
+        if (live.busy && !live.frozen) return false
+      }
+      throw error
+    }
+    if (!result) {input(p,true); return false}
+    if (result.threadId!==p.threadId || result.cwd!==p.cwd) throw Error('identity_changed')
+    return true
+  }
+  function version(p) {return adapter(p).version(p)}
+  function install(p,started) {
+    if (!enabled(p.runtime)) throw Error('not_enabled')
+    return adapter(p).install(p,started)
+  }
+  async function reload(p,target) {
+    const s=identity(p,await api(p,'status'))
+    if (!enabled(p.runtime) || !s.held || version(p)!==target || (await current(p,p.version,p.pid)).disabled!=='1')
+      throw Error('restart_guard_failed')
+    await adapter(p).reload(p)
+    input(p,false)
+  }
+  let checked
+  async function verify(p,target,recovery=false) {
+    const before=panes().find(item=>item.channel===p.channel)
+    if (!before || before.id!==p.id || before.runtime!==p.runtime) throw Error('pane_missing')
+    // Codex needs time to start and register; the ACP host replies only once
+    // it has finished opening the original session on the replacement child.
+    await adapter(p).wait?.(p,target)
+    const live=await current(p,target,before.pid)
+    adapter(p).verify(p,target,live,recovery)
+    for (let n=0;n<40;n++) {
+      const state = await api(p,'status')
+      if (state.alive) {
+        if (!identity(p,state).held && !recovery) throw Error('hold_lost')
+        checked={name:p.name,pid:live.pid,version:target,peerInstance:live.peerInstance}
+        return
+      }
+      await delay(250)
+    }
+    throw Error('registration_timeout')
+  }
+  async function release(p) {
+    const expected=checked?.name===p.name?checked:p
+    const live=await current(p,expected.version,expected.pid)
+    if (live.peerInstance!==expected.peerInstance) throw Error('identity_changed')
+    if (!identity(p,await api(p,'status')).held) throw Error('hold_lost')
+    await api(p,'release')
+    input(p,true)
+    for (let i=0;i<600;i++) {
+      if (!identity(p,await api(p,'status')).held) return
+      await delay(250)
+    }
+    throw Error('drain_timeout')
+  }
+  async function recover(p,phase,target,installer) {
+    const live=panes().find(item=>item.name===p.name && item.channel===p.channel && item.runtime===p.runtime)
+    if (!live) throw Error('identity_changed')
+    if (phase==='inspect') {
+      const found=await adapter(live).discover(live)
+      if (found.deferred || !await source({...live,...found})) throw Error('inspection_failed')
+      return
+    }
+    if (installer) {
+      try {process.kill(installer,0); throw Error('installer_running')}
+      catch (e) {if (e.code!=='ESRCH') throw Error('installer_running')}
+    }
+    if (!['hold','install','reload','verify','release'].includes(phase)) throw Error('invalid_state')
+    if (phase==='reload' && adapter(p).reconcile) {
+      if (!(await api(p,'status')).held || switching(p)) throw Error('hold_lost')
+      await adapter(p).reconcile(p,live,target)
+    }
+    const {version}=await current(p)
+    if (![p.version,target].includes(version)) throw Error('identity_changed')
+    await verify(p,version,true)
+    const state=identity(p,await api(p,'status'))
+    if (state.held) {
+      if (phase==='hold') throw Error('ambiguous_hold')
+      await release(p)
+    } else input(p,true)
+  }
+  return {version,list,source,hold,install,reload,verify,release,recover}
+}
+
+const [action,filter,apply,recover,session,port,tmux,binary,...rows] = process.argv.slice(2)
+try {
+  if (filter && !providers.has(filter)) throw Error('unsupported_runtime')
+  const selected=filter?[filter]:Array.from(providers.keys())
+  if (action==='check') {
+    const releases={}
+    for (const name of selected) {
+      try {releases[name]=await checkRelease(dir,name,providers.get(name).latest)}
+      catch {releases[name]={error:'check_failed'};process.exitCode=1}
+    }
+    console.log(JSON.stringify(releases))
+  } else if (action==='upgrade') {
+    const execute=apply==='1'
+    if (execute && recover!=='1' && !selected.some(enabled)) throw Error('not_enabled')
+    const host=workshop(session,port,tmux,binary,rows,execute)
+    console.log(JSON.stringify(await runUpgrade({dir,host,runtime:filter,execute,recover:recover==='1'})))
+  } else throw Error('invalid_command')
+} catch (error) {
+  const code = /^[a-z]+(_[a-z]+)+$/.test(error.message) ? error.message : 'upgrade_failed'
+  console.error(JSON.stringify({error:code,recovery_required:existsSync(join(dir,'pending.json'))}))
+  process.exitCode=1
+}

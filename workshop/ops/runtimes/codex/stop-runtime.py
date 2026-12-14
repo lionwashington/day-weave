@@ -25,7 +25,7 @@ def processes():
     return result
 
 
-def stop(home, name, pane_name, port):
+def stop(home, name, pane_name, port, expected_pid=None):
     if not name or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in name):
         raise ValueError('invalid channel name')
     lock = home / 'state/codex-app-servers' / (name + '.instance.lock')
@@ -33,6 +33,8 @@ def stop(home, name, pane_name, port):
     if lock.is_symlink() or owner.is_symlink():
         raise ValueError('unsafe owner lock')
     pid = int(owner.read_text().strip()) if owner.exists() else None
+    if expected_pid is not None and pid != expected_pid:
+        raise ValueError('pane owner changed; no processes signalled')
     table = processes()
     if pid not in table:
         # A vanished wrapper is not proof that its children exited. Do not
@@ -109,9 +111,10 @@ if __name__ == '__main__':
     parser.add_argument('channel')
     parser.add_argument('pane')
     parser.add_argument('port', type=int)
+    parser.add_argument('--expected-pid', type=int)
     args = parser.parse_args()
     try:
-        stop(args.home, args.channel, args.pane, args.port)
+        stop(args.home, args.channel, args.pane, args.port, args.expected_pid)
         print('Codex runtime stopped and verified')
     except Exception as error:
         print(f'Codex runtime stop failed: {error}', file=__import__('sys').stderr)

@@ -108,7 +108,7 @@ test('help is inert, even with no socket, disabled KB or missing settings', t =>
     services: 'plan export install apply uninstall status doctor start stop restart',
     channel: 'start stop restart status config hook-report',
     kb: 'start stop restart status distill lint benchmark reindex',
-    workshop: 'start stop restart attach status startup-plan check-defaults restore-defaults new-session runtime-status switch-runtime remove-mate spawn-mates peek poke',
+    workshop: 'start stop restart attach status startup-plan check-defaults restore-defaults update-check upgrade codex-check codex-upgrade new-session runtime-status switch-runtime remove-mate spawn-mates peek poke',
     cron: 'add update list status history run enable disable remove',
   })) {
     for (const verb of verbs.split(' ')) {
@@ -147,6 +147,10 @@ test('reject typos, ambiguous scopes and missing values before dispatch; valid s
     'workshop start --only', 'workshop --only=', 'workshop start --only --all',
     'workshop --only first,', 'workshop --only first --all', 'workshop stop --only first',
     'workshop stop --all', 'workshop restart one two', 'workshop stop --yes',
+    'workshop codex-check --execute', 'workshop codex-upgrade --recover', 'workshop codex-upgrade first',
+    'workshop codex-upgrade --execute --dry-run', 'workshop codex-upgrade --execute --execute',
+    'workshop update-check --execute', 'workshop upgrade --runtime unknown', 'workshop upgrade --recover',
+    'workshop upgrade --runtime codex --runtime antigravity', 'workshop upgrade --dry-run --execute',
     'workshop new-session first --dry-run --recover', 'workshop switch-runtime first codex --model',
     'workshop start --window --pane', 'workshop start first --only second', 'workshop peek first abc',
     'workshop status --what', 'workshop unknown', 'workshop remove-mate --yes',
