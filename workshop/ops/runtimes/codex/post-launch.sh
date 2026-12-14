@@ -15,19 +15,21 @@ codex::installed_version() {
 
 codex::respawn_updated_mate() {
     local pane="$1" name="$2" channel remain status=0
-    local -a options=(-k) stop_options=()
+    local -a options=(-k) stop_args
+    channel="$("$TMUX_BIN" show-options -p -v -t "$pane" @ka_channel)" || return 1
+    [[ "$channel" =~ ^[a-z0-9_-]+$ ]] || { log_err 'missing/invalid Codex pane channel; refusing upgrade restart'; return 1; }
+    # Bash 3.2 treats an empty array as unset under nounset. Keep required args in it.
+    stop_args=("$KA_HOME" "$channel" "$name" "$(ka_channel_port)")
     if [ -n "${3:-}" ]; then
         # Do not kill a replacement if another operator took over the pane.
         options=(-e "KA_CODEX_ROLLOUT_THREAD=$3")
-        stop_options=(--expected-pid "$4")
+        stop_args+=(--expected-pid "$4")
     fi
-    channel="$("$TMUX_BIN" show-options -p -v -t "$pane" @ka_channel)" || return 1
-    [[ "$channel" =~ ^[a-z0-9_-]+$ ]] || { log_err 'missing/invalid Codex pane channel; refusing upgrade restart'; return 1; }
     # Keep the exact pane and its original start command/cwd/arguments. Verified
     # group shutdown must complete before respawn; never leave an old sidecar.
     remain="$("$TMUX_BIN" show-options -p -v -t "$pane" remain-on-exit 2>/dev/null || true)"
     "$TMUX_BIN" set-option -p -t "$pane" remain-on-exit on || return 1
-    if ! python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "$KA_HOME" "$channel" "$name" "$(ka_channel_port)" "${stop_options[@]}"; then
+    if ! python3 "$KA_RUNTIMES_DIR/codex/stop-runtime.py" "${stop_args[@]}"; then
         status=1
     else
         "$TMUX_BIN" set-option -p -t "$pane" @ka_codex_tui_state starting || status=1
