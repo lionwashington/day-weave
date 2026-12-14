@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   appendFileSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -138,7 +139,11 @@ test('Stop and audited reader accept response-only turns; mixed encodings do not
   const content = readFileSync(join(raw,saved),'utf8')
   assert.match(content,/sample question\n\n## Assistant\n\nsample answer/)
   assert.doesNotMatch(content,/OMIT|second answer/)
-  const audit = JSON.parse(execFileSync(process.execPath, [join(dist,'rollout-reader-cli.js'),
+  // Match core-cli installation: only the renamed JS and ESM boundary ship.
+  const reader = join(root,'codex-rollout-reader-cli.js')
+  copyFileSync(join(dist,'rollout-reader-cli.js'), reader)
+  writeFileSync(join(root,'package.json'), '{"type":"module"}')
+  const audit = JSON.parse(execFileSync(process.execPath, [reader,
     '--jsonl',file,'--format','json'], {encoding:'utf8'}))
   assert.deepEqual(audit.messages.map(m=>m.content),['sample question','sample answer','sample question','second answer'])
 })
