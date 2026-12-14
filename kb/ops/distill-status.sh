@@ -69,6 +69,13 @@ if (j.progress) {
   console.log(fmt("plan.batches", j.progress.batches));
   console.log(fmt("plan.parallel_limit", j.progress.parallel));
   console.log(fmt("plan.review_records", j.progress.reviews));
+  if (j.progress.lanes) {
+    console.log(fmt("plan.retry_calls", j.progress.retries));
+    console.log(fmt("plan.isolated", j.progress.isolated));
+    for (const l of j.progress.lanes) {
+      console.log(fmt("batch."+l.batch, l.phase+" validated="+l.accepted+"/"+l.size+" calls="+l.calls+" issue="+(l.issue??"none")));
+    }
+  }
 }
 if (j.capture) {
   console.log(fmt("capture.source", j.capture.source));

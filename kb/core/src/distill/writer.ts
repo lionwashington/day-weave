@@ -142,6 +142,16 @@ export class Writer {
     atomicUpdateText(this.intent,()=>JSON.stringify(this.saved)+'\n')
   }
 
+  // Checkpoint validated output before waiting for another model call.
+  // No projection or acknowledgement is made until ordered publication.
+  remember(rows:Row[]) {
+    for (const {job,notes} of rows) {
+      if (this.saved[job.key]) throw Error('duplicate write intent')
+      this.saved[job.key]=notes
+    }
+    this.flush()
+  }
+
   commit(rows:Row[]) {
     const docs=new Map<string,Entry[]>(), days=new Map<string,Entry[]>()
     for (const {job,notes} of rows) {

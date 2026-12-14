@@ -35,6 +35,8 @@ if(process.env.SIMULATE==='retry')console.log(JSON.stringify({type:'error',messa
 if(process.env.SIMULATE==='fatal')console.log(JSON.stringify({type:'error',message:'authentication failed'}))
 const rows=records.map(({id,text})=>{
   assert(text.includes('PRIVATE_FIXTURE'))
+  if (process.env.SIMULATE==='one-bad' && text.includes('PRIVATE_FIXTURE 2'))
+    return {id,notes:[{topic:'',kind:'noise',detail:'PRIVATE_FIXTURE',brief:'Trial',anchor:'events'}]}
   return {id,notes:[{topic:'garden',kind:'fact',detail:'Water the garden',brief:'Trial',anchor:'events'}]}
 })
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({rows})}}))
@@ -72,7 +74,7 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
     return JSON.parse(read('state/status.json'))
   }
   assert.equal(run('missing',7).status,'failed')
-  assert.equal(read('state/attempts').trim().split('\n').length,2)
+  assert.deepEqual(read('state/attempts').trim().split('\n').map(Number).sort(),[1,1,1,1,2,2])
   assert.equal(read('memory/topics/garden.md'),'# Garden\n')
   assert.doesNotMatch(read('state/distill-last-failure.json'),/PRIVATE_FIXTURE/)
   assert.equal(run('fatal',7).status,'failed')
@@ -85,7 +87,7 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
   assert.equal(result.raw_added,4)
   assert.equal(result.codex_batches,2)
   assert.equal(result.progress.acknowledged,4)
-  assert.equal(read('state/attempts').trim().split('\n').length,9)
+  assert.equal(read('state/attempts').trim().split('\n').length,13)
   const doc=read('memory/topics/garden.md')
   assert.equal(doc.match(/Water the garden/g).length,1)
   assert.equal(doc.match(/\[\[/g).length,4)
@@ -103,4 +105,20 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
   assert.equal(mixed.progress.acknowledged,2)
   assert.equal(mixed.raw_added,2)
   assert.equal(readdirSync(at('memory/raw')).filter(x=>x.endsWith('.md')).length,6)
+  for(let i=0;i<6;i++) writeFileSync(at('memory/raw/lane-'+i+'.md'),
+    '---\nid: lane-'+i+'\nsource: codex\ntimestamp: 2025-01-02T12:00:00Z\ndistilled: false\nmetadata: {codex_session_id: test, rollout_end_offset: 20}\n---\n## User\n\nGarden PRIVATE_FIXTURE '+i+'\n')
+  env.KA_CODEX_DISTILL_PARALLEL='3'
+  const partial=run('one-bad',7)
+  assert.equal(partial.status,'failed')
+  assert.equal(partial.progress.acknowledged,5)
+  assert.equal(partial.progress.isolated,1)
+  assert.deepEqual(partial.progress.lanes.map(l=>l.phase),['written','partial','written'])
+  assert.equal(partial.progress.lanes[1].issue,'noise')
+  assert.match(read('state/log'),/partial:1\/2:2:noise/)
+  assert.doesNotMatch(read('state/distill-last-failure.json'),/PRIVATE_FIXTURE/)
+  assert.doesNotMatch(read('memory/topics/garden.md'),/\[\[lane-2\]\]/)
+  const last=run()
+  assert.equal(last.raw_added,1)
+  assert.equal(last.progress.total,1)
+  assert.equal(read('memory/topics/garden.md').match(/\[\[lane-\d\]\]/g).length,6)
 })

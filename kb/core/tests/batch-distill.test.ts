@@ -74,7 +74,7 @@ test('out-of-order extractors, one ordered writer, shared topics, continuation r
   expect(peak).toBe(2)
   expect(finished).toEqual(['0.md','1.md'])
   expect(read(at('topics/garden.md'))).toMatch(/Result 1.md[\s\S]*Result 0.md/)
-  expect(counts).toEqual([0,1,2])
+  expect([...new Set(counts)]).toEqual([0,1,2])
   expect(res.batches).toBe(2)
   expect(pendingDistill(plan).complete).toBe(true)
   expect(parseFrontmatter(read(at('raw/0.md'))).data.distilled).toBe(false)
@@ -87,11 +87,26 @@ test('out-of-order extractors, one ordered writer, shared topics, continuation r
   expect(day.match(/## Thread/g)).toHaveLength(2)
   expect(day.indexOf('## TL;DR')).toBeLessThan(day.indexOf('# '+job.day))
 },15000)
-test('invalid parallel result or altered raw cannot mark anything done',async()=>{
+test('bad sibling stays pending, healthy lane commits once and only residual is retried',async()=>{
+  const {plan,root,at}=setup(3)
+  const calls:string[]=[]
+  const limits={parallel:3,size:1,bytes:4096}
+  await expect(drain(plan,root,limits,async ([j])=>{
+    calls.push(j.file)
+    return j.file==='1.md'?{}:response()
+  },noop)).rejects.toThrow('incomplete plan')
+  expect(pendingDistill(plan).pending.length).toBe(1)
+  expect(calls.sort()).toEqual(['0.md','1.md','1.md','2.md'])
+  const result=await drain(plan,root,limits,async ([j])=>{
+    expect(j.file).toBe('1.md')
+    return response()
+  },noop)
+  expect(result.acknowledged).toBe(3)
+  expect(read(at('topics/garden.md')).match(/\[\[/g)).toHaveLength(3)
+},15000)
+test('altered raw cannot be silently committed',async()=>{
   const {plan,root,at}=setup()
   const before=read(at('topics/garden.md'))
-  await expect(drain(plan,root,limits,async ([j])=>j.file==='0.md'?{}:response(),noop)).rejects.toThrow()
-  expect(pendingDistill(plan).pending.length).toBe(2)
   await expect(drain(plan,root,limits,async ([j])=>{
     if (j.file==='1.md') writeFileSync(at('raw/1.md'),read(at('raw/1.md')).replace('Garden','Changed'))
     return response()
@@ -99,6 +114,41 @@ test('invalid parallel result or altered raw cannot mark anything done',async()=
   expect(read(at('topics/garden.md'))).toEqual(before)
   expect(pendingDistill(plan).pending.length).toBe(2)
 })
+test('retry only rejected notes, split an untrustworthy envelope, report safe codes',async()=>{
+  const {plan,root}=setup(4)
+  const counts:number[]=[],events:string[]=[]
+  const res=await drain(plan,root,{...limits,size:4},async jobs=>{
+    counts.push(jobs.length)
+    if(counts.length===1) return {rows:jobs.map((_,id)=>({id:0,notes:[fact()]}))}
+    return {rows:jobs.map((_,id)=>({id,notes:[counts.length===2&&id===0?{...fact(),kind:'known',detail:'UNTRUSTED_TEXT'}:fact()]}))}
+  },p=>events.push(JSON.stringify(p)))
+  expect(counts).toEqual([4,2,2,1])
+  expect(res.acknowledged).toBe(4)
+  expect(res.retries).toBe(3)
+  expect(events.join()).toMatch(/coverage/)
+  expect(events.join()).toMatch(/evidence/)
+  expect(events.join()).not.toMatch(/UNTRUSTED_TEXT/)
+},15000)
+test('a permanent bad row does not block later waves',async()=>{
+  const {plan,root}=setup(5)
+  await expect(drain(plan,root,limits,async([job])=>job.file==='4.md'?{}:response(),noop))
+    .rejects.toThrow('incomplete plan')
+  expect(pendingDistill(plan).pending).toHaveLength(1)
+},15000)
+test('executor error does not fan out; trusted sibling already published',async()=>{
+  const {plan,root}=setup(4)
+  let calls=0
+  const seen:string[]=[]
+  await expect(drain(plan,root,limits,async ([job])=>{
+    calls++
+    if(job.file==='3.md')throw Error('PRIVATE_FIXTURE')
+    return response()
+  },p=>seen.push(JSON.stringify(p)))).rejects.toThrow('executor stopped')
+  expect(calls).toBe(2)
+  expect(pendingDistill(plan).pending).toHaveLength(3)
+  expect(seen.join()).toContain('executor')
+  expect(seen.join()).not.toContain('PRIVATE_FIXTURE')
+},15000)
 test('a failed daily write is resumable without re-extraction or duplicates',async()=>{
   const {plan,root,at,jobs}=setup(1)
   const dest=at('conversations/'+jobs[0].day+'.md')

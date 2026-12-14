@@ -115,10 +115,31 @@ Use parallelism 1 for serial extraction. The previous tool-using Codex
 adapter requires explicit `KA_CODEX_DISTILL_PIPELINE=agent`; never switch to
 it automatically on a failed extraction. Resolve partial writes first.
 The batch adapter requires a Codex CLI with JSON output schemas, read-only
-sandbox and tool disabling. A bad response or changed snapshot fails closed.
+sandbox and tool disabling. Each lane first checks exact row coverage. A
+missing or duplicate ID invalidates the whole response. With an intact ID
+map, valid rows are checkpointed under private state and only rejected
+rows are retried. A rejected group is split in half; each lane has a
+budget of seven extraction calls per wave, including its first call.
+The executor's bounded transport retries are separate. Authentication,
+tool use or an exhausted transport failure do not fan out into smaller
+requests. Valid siblings are still published in order by a single writer.
+
+Unresolved rows remain unacknowledged. Later waves can continue past a
+bad row, but a plan with leftovers exits nonzero. A wave with no usable
+output across at least twice the parallel limit stops further spending.
+Changed sources, checkpoint errors and publication conflicts stop the
+writer. On retry only pending snapshots are eligible; matching private
+write intents replay without another model call. Never delete intents or
+advance acknowledgements by hand. Investigate any repeatable failure before
+rerunning. Lane diagnostics contain counts and reason codes, not payloads.
 
 `ka kb capture status --json` reports live `total`, `acknowledged` and
 `pending`. Never use `inspected` as the total: it excludes cached completions.
 `ka kb distill status --json` reports the frozen plan in `progress`: total,
-acknowledged, batches, parallel limit and review-record count. A plan can
+acknowledged, batches, parallel limit and review-record count. Inspect
+`progress.lanes` for current batch, phase, accepted/size, calls, last issue
+and call start time in Unix milliseconds. Accepted means validated, not
+written. `progress.retries` counts extra extraction calls; `isolated` counts
+unresolved records after processing their lanes. Review records are saved
+for human review and are distinct from failed records. A plan can
 finish with a live backlog. Run `pnpm test:kb:batch` for isolated validation.

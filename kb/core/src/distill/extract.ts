@@ -12,9 +12,14 @@ export const Note = z.object({
   kind:z.enum(kinds), topic:plain, detail:plain, anchor:z.enum(anchors), brief:plain,
 }).strict()
 export type Note = z.infer<typeof Note>
-const Result = z.object({ rows:z.array(z.object({
-  id:z.number().int(), notes:z.array(Note).min(1).max(12),
-}).strict()) }).strict()
+// Prove the mapping before accepting even one note. A forged/duplicate id
+// invalidates the envelope, not just the offending row.
+const Envelope = z.object({rows:z.array(z.object({
+  id:z.number().int(), notes:z.unknown(),
+}).strict())}).strict()
+const Notes=z.array(Note).min(1).max(12)
+export type Rejection='schema'|'coverage'|'noise'|'evidence'|'note'
+export type Checked={notes:Note[]} | {issue:Rejection}
 
 const object = (properties:Record<string,unknown>) => ({
   type:'object', properties, required:Object.keys(properties), additionalProperties:false,
@@ -27,23 +32,35 @@ export const schema = object({rows:{type:'array',items:object({
   })},
 })}})
 
-export function validate(reply:unknown, jobs:Job[], context:Context) {
-  const rows = Result.parse(reply).rows.sort((a,b)=>a.id-b.id)
-  if (rows.length!==jobs.length) throw Error('incomplete response')
-  return rows.map(({id,notes},i)=>{
-    if (id!==i) throw Error('unmatched id')
+export function checkRows(reply:unknown, jobs:Job[], context:Context):Checked[] {
+  const parsed=Envelope.safeParse(reply)
+  if (!parsed.success) return jobs.map(()=>({issue:'schema'}))
+  const rows=parsed.data.rows.sort((a,b)=>a.id-b.id)
+  if (rows.length!==jobs.length || rows.some(({id},i)=>id!==i))
+    return jobs.map(()=>({issue:'coverage'}))
+  return rows.map(({notes:raw},i):Checked=>{
+    const result=Notes.safeParse(raw)
+    if (!result.success) return {issue:'schema'}
+    const notes=result.data
     for (const n of notes) {
       const doc = context.find(c=>c.topic===n.topic)
       if (n.kind==='noise') {
         if (notes.length!==1 || n.topic || jobs[i].text.length>240 ||
             !/^(ok|test|ping|pong|ack|thanks|收到|好的?|谢谢|测试|明白|待命|了解|确认收到|[.!。！👍\s])+$/iu.test(
-              jobs[i].text.replace(/^## (User|Assistant)$/gm,'').trim())) throw Error('unsafe skip')
+              jobs[i].text.replace(/^## (User|Assistant)$/gm,'').trim())) return {issue:'noise'}
       } else if (n.kind==='known') {
-        if (!doc || n.detail.trim().length<8 || !doc.excerpt.includes(n.detail)) throw Error('unverified match')
+        if (!doc || n.detail.trim().length<8 || !doc.excerpt.includes(n.detail)) return {issue:'evidence'}
       } else if (!n.detail.trim() || !n.brief.trim() || n.brief.length>70 ||
-          (n.kind==='fact' ? !doc : !!n.topic)) throw Error('unsafe note')
+          (n.kind==='fact' ? !doc : !!n.topic)) return {issue:'note'}
     }
-    return notes
+    return {notes}
+  })
+}
+
+export function validate(reply:unknown, jobs:Job[], context:Context) {
+  return checkRows(reply,jobs,context).map(row=>{
+    if ('issue' in row) throw Error(row.issue)
+    return row.notes
   })
 }
 
@@ -54,8 +71,10 @@ const instructions = 'Extract durable knowledge for a private Markdown KB. Outpu
   'Use the source language. One or more notes per row. Use kind fact with the EXACT relevant topic key supplied; ' +
   'for a new topic, ambiguity, conflict, incomplete context or possible duplicate use review with topic empty. ' +
   'Keep personal facts separate from reusable procedures. For known require an exact excerpt quote >=8 chars in detail ' +
-  'that proves the same fact, no changed details. Noise is ONLY a literal short test, greeting ping/pong or ack, ' +
-  'topic empty; prefer review if unsure. Plain single-line detail up to 1800 chars (no links/angle brackets/control chars). ' +
+  'that proves the same fact, no changed details. Avoid known unless absolutely certain. Noise is ONLY for an entire ' +
+  'record consisting of literal ping/pong/ok/test or a simple acknowledgement. Prefer review with empty topic for ' +
+  'anything else uncertain. All fields must be single-line plain text (no links, markup, angle brackets or controls). ' +
+  'Use concise detail up to 1800 characters. ' +
   'Give each note its TL;DR anchor and a compact brief up to 60 characters. No invented facts.\n'
 
 export function input(jobs:Job[], context:Context) {
@@ -117,14 +136,15 @@ export function codexExtractor(planDir:string) {
             }
             if (['command_execution','mcp_tool_call','file_change','web_search'].includes(e.item?.type)) forbidden=true
           }
-          if (forbidden) throw Error('unexpected tool')
+          if (forbidden) return reject(Error('unexpected tool'))
           if (code!==0 || !done || failed || reconnecting) {
             if (reconnecting && !failed) return reject(Error('transient'))
             if (signal==='SIGKILL'||/rate.?limit|server overloaded|temporar|timed? out|connection reset|service unavailable/i.test(error))
               return reject(Error('transient'))
             throw Error('executor failed')
           }
-          resolve(JSON.parse(result))
+          try { resolve(JSON.parse(result)) }
+          catch { reject(Error('malformed response')) }
         } catch { reject(Error('invalid executor result')) }
       })
     })
