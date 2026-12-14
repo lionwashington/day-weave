@@ -31,11 +31,14 @@ if(process.env.SIMULATE==='retry'&&!fs.existsSync(state+'retry')){
   process.exit(1)
 }
 if(process.env.SIMULATE==='missing')records.pop()
+if(process.env.SIMULATE==='retry')console.log(JSON.stringify({type:'error',message:'Reconnecting... 2/5 (broken stream)'}))
+if(process.env.SIMULATE==='fatal')console.log(JSON.stringify({type:'error',message:'authentication failed'}))
 const rows=records.map(({id,text})=>{
   assert(text.includes('PRIVATE_FIXTURE'))
   return {id,notes:[{topic:'garden',kind:'fact',detail:'Water the garden',brief:'Trial',anchor:'events'}]}
 })
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({rows})}}))
+if(process.env.SIMULATE==='lost')console.log(JSON.stringify({type:'error',message:'Reconnecting... 4/5'}))
 console.log(JSON.stringify({type:'turn.completed'}))
 `
 
@@ -72,12 +75,17 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
   assert.equal(read('state/attempts').trim().split('\n').length,2)
   assert.equal(read('memory/topics/garden.md'),'# Garden\n')
   assert.doesNotMatch(read('state/distill-last-failure.json'),/PRIVATE_FIXTURE/)
+  assert.equal(run('fatal',7).status,'failed')
+  env.KA_DISTILL_MAX_ATTEMPTS='1'
+  assert.equal(run('lost',7).status,'failed')
+  delete env.KA_DISTILL_MAX_ATTEMPTS
+  assert.equal(read('memory/topics/garden.md'),'# Garden\n')
   const result=run('retry')
   assert.equal(result.status,'done')
   assert.equal(result.raw_added,4)
   assert.equal(result.codex_batches,2)
   assert.equal(result.progress.acknowledged,4)
-  assert.equal(read('state/attempts').trim().split('\n').length,5)
+  assert.equal(read('state/attempts').trim().split('\n').length,9)
   const doc=read('memory/topics/garden.md')
   assert.equal(doc.match(/Water the garden/g).length,1)
   assert.equal(doc.match(/\[\[/g).length,4)

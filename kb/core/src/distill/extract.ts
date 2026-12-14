@@ -98,16 +98,28 @@ export function codexExtractor(planDir:string) {
       child.once('close',(code,signal)=>{
         clearTimeout(timer)
         try {
-          let result, done=false, failed=false, forbidden=false
+          let result, done=false, failed=false, forbidden=false, reconnecting=false
           for (const line of out.split('\n').filter(Boolean)) {
             const e=JSON.parse(line)
+            // Codex emits these as error events while it is still retrying.
+            // Only a subsequent answer and clean completion can recover.
+            if (e.type==='error' && !done && typeof e.message==='string' &&
+                /^Reconnecting\.\.\. \d+\/\d+(?:\s|$)/.test(e.message)) {
+              reconnecting=true
+              result=undefined
+              continue
+            }
             if (e.type==='turn.completed') done=true
             if (e.type==='turn.failed'||e.type==='error') { failed=true; error+=' '+line }
-            if (e.type==='item.completed' && e.item?.type==='agent_message') result=e.item.text
+            if (e.type==='item.completed' && !done && e.item?.type==='agent_message') {
+              result=e.item.text
+              reconnecting=false
+            }
             if (['command_execution','mcp_tool_call','file_change','web_search'].includes(e.item?.type)) forbidden=true
           }
           if (forbidden) throw Error('unexpected tool')
-          if (code!==0 || !done || failed) {
+          if (code!==0 || !done || failed || reconnecting) {
+            if (reconnecting && !failed) return reject(Error('transient'))
             if (signal==='SIGKILL'||/rate.?limit|server overloaded|temporar|timed? out|connection reset|service unavailable/i.test(error))
               return reject(Error('transient'))
             throw Error('executor failed')
