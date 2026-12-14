@@ -11,10 +11,21 @@ graph described here, so the findings only make sense once this model is clear.
 Codex and Antigravity capture [per mate and turn](kb-turn-capture.md).
 Never use an old `last_parsed_offset` to measure their progress. The worker
 creates a bounded plan across authorized mates and their sessions. Only legacy
-Codex recovery is bound to a single session and rollout byte size. It processes
-bounded batches (default 16, `KA_CODEX_DISTILL_BATCH_SIZE`, maximum 64), then
-independently verifies snapshot acknowledgements. Missing acknowledgement fails
-the run even if the model exits successfully or writes a statistics file.
+Codex recovery is bound to a single session and rollout byte size. The built-in
+Codex executor uses [bounded parallel extraction](kb-turn-capture.md#batch-execution).
+It reads only new snapshot sections and sends relevant topic excerpts and
+local row numbers over stdin, not paths or shell arguments. Extractors return
+structured notes; they do not edit Markdown or choose arbitrary destinations.
+Claude and custom adapters keep their existing agent protocol.
+
+The single writer checks row coverage, source identity, evidence for existing
+knowledge and the allowed destination set. It saves a private write intent
+in state, merges dated source links and daily anchors, verifies the files,
+and acknowledges each snapshot. Ambiguity goes to `pending-topics/`, not an
+automatically approved topic. Writes are atomic per file, not across the KB.
+After a partial write the same snapshot reuses its intent. The final independent
+plan verification fails the run on any missing acknowledgement, even with a
+successful model exit. Keep the state directory private during recovery.
 
 Later captures and continuations are left for the next run. A continuation may
 remain pending while the frozen prefix is acknowledged. Restarting after a

@@ -40,6 +40,12 @@ Execute knowledge distillation on unprocessed conversations.
 
 To inspect a running or finished worker later, use `ka kb distill status` (or `ka kb distill status --json` for machine-readable output). On startup, sessions should run `ka kb distill status` once and surface any `failed` or recent `done` state to the user so background runs aren't invisible.
 
+Use capture `acknowledged/total` for the live queue; `inspected` excludes cache hits.
+The built-in Codex worker uses read-only structured extraction and one ordered
+writer. Its `progress.acknowledged/total` measures only this frozen plan.
+`progress.reviews` counts records sent for review, not approved new topics.
+Never launch another writer to speed up a live worker or bypass failed validation.
+
 **Main-side failure notification contract (the single Telegram egress).** Because the background worker never touches Telegram, the main session is responsible for notifying the user of background-distill failures. On startup AND at the start of every `/kb distill`, the main session must:
 1. Read `~/.knowledge-assistant/state/distill-last-failure.json` if it exists.
 2. If `acked` is `false`, Telegram-push the failure to the user (include `error_excerpt`, `exit_code`, `attempts`, and `log_path`).

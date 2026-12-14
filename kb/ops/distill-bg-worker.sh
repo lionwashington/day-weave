@@ -371,6 +371,12 @@ if [ "$USE_SNAPSHOTS" = yes ]; then
     fi
     CODEX_BATCH="$CODEX_PLAN_DIR/batch.json"
     pass=0
+    if [ "$DISTILL_RUNTIME" = codex ] && declare -F distill_runtime_batch >/dev/null &&
+       [ "${KA_CODEX_DISTILL_PIPELINE:-batch}" != agent ]; then
+        distill_runtime_batch "$CODEX_PLAN_DIR" "$KNOWLEDGE_BASE_PATH" "$STATUS_FILE" \
+          > "$CODEX_PLAN_DIR/batches" 2>> "$LOG_PATH" || { mark_failed 7 'batch pipeline failed'; exit 7; }
+        read -r pass < "$CODEX_PLAN_DIR/batches" || { mark_failed 7 'missing batch count'; exit 7; }
+    else
     while :; do
         node "$SNAPSHOT_CLI" pending --plan "$CODEX_PLAN_DIR/plan.json" > "$CODEX_PLAN_DIR/pending.json" || { mark_failed 7 'turn verification failed'; exit 7; }
         COUNT="$(node -e 'console.log(require(process.argv[1]).pending.length)' "$CODEX_PLAN_DIR/pending.json")"
@@ -385,6 +391,7 @@ if [ "$USE_SNAPSHOTS" = yes ]; then
         node -e 'const pending=new Set(require(process.argv[1]).pending);if(require(process.argv[2]).some(j=>pending.has(j)))process.exit(1)' \
           "$CODEX_PLAN_DIR/after.json" "$CODEX_BATCH" || { mark_failed 7 'turn batch has unacknowledged snapshots'; exit 7; }
     done
+    fi
     # Deterministic completion count. The result parser scans changed knowledge
     # files; do not publish only the last model batch statistics as whole-run totals.
     node -e 'const fs=require("fs"),path=require("path"); const p=require(process.argv[1]);const files=p.jobs.map(j=>require(j).file); const changed=kind=>{const d=path.join(process.argv[3],kind);return fs.existsSync(d)?fs.readdirSync(d).filter(f=>f.endsWith(".md")&&fs.statSync(path.join(d,f)).mtimeMs>=Number(process.argv[4])*1000):[]};const c=changed("conversations"),t=changed("topics");fs.writeFileSync(process.argv[2],JSON.stringify({raw_added:files.length,raw_files:files,conversations_updated:c.length,topics_updated:t.length,conversations_files:c,topics_files:t}));' \

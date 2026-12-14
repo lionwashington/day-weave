@@ -36,7 +36,12 @@ distiller:
   # auto = turns for Codex executor, legacy JSONL for Claude Code.
   # Select turns explicitly to use Claude Code to process Workshop turns.
   source: auto
-  max_turns: 32
+  # Optional per-plan limit (Codex defaults to 96, Claude to 32), 1..256.
+  # max_turns: 96
+  # Built-in Codex snapshot extractor only. First limit reached closes the batch.
+  batch_size: 48      # 1..64
+  batch_bytes: 98304  # 4096..196608; a large individual record may run alone
+  parallelism: 2      # 1..3 read-only extractors; one serial writer
   stale_hours: 24
 
 # RAG retrieval

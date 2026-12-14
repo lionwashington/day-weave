@@ -17,6 +17,9 @@ const ConfigSchema = z.object({
     runtime: z.enum(['cc', 'codex']).default('cc'),
     source: z.enum(['auto', 'turns', 'legacy']).optional(),
     max_turns: z.number().int().min(1).max(256).optional(),
+    batch_size: z.number().int().min(1).max(64).optional(),
+    batch_bytes: z.number().int().min(4096).max(196608).optional(),
+    parallelism: z.number().int().min(1).max(3).optional(),
     stale_hours: z.number().int().min(1).max(8760).optional(),
   }).default({}),
   retrieval: z.object({

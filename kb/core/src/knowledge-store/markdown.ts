@@ -6,7 +6,9 @@ export interface ParsedMarkdown {
 }
 
 export function parseFrontmatter(raw: string): ParsedMarkdown {
-  const { data, content } = matter(raw)
+  // gray-matter's optionless cache shallow-copies the wrapper but shares
+  // mutable data. A failed CAS must never mark a later parse acknowledged.
+  const { data, content } = matter(raw, {})
   return { data, content }
 }
 

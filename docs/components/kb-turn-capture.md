@@ -59,7 +59,10 @@ channels:
 distiller:
   runtime: codex       # executor: codex or cc
   source: turns        # auto | turns | legacy
-  max_turns: 32        # 1..256 per run, oldest first
+  max_turns: 96        # 1..256 per plan; defaults: Codex 96, Claude 32
+  batch_size: 48       # built-in Codex: 1..64 per extraction
+  batch_bytes: 98304   # serialized input budget, 4096..196608
+  parallelism: 2       # 1..3 read-only extractors, always one writer
   stale_hours: 24      # 1..8760; warnings, not automatic retries
 ```
 
@@ -96,3 +99,26 @@ Run `pnpm build:cli`, build `@ka/core` then `@ka/adapter-codex`, then
 `pnpm test:kb:turns`, `pnpm --filter @ka/core test` and `pnpm test:cli`
 with isolated configuration. The tests use synthetic peers and an offline
 distiller fixture, not a paid model or production accounts.
+
+## Batch execution
+
+The plan limit is distinct from the extraction limit. Existing smaller
+`max_turns` settings win. In each wave the built-in Codex adapter schedules
+at most `parallelism` batches. A batch closes at either the item or byte
+limit. A record larger than the budget runs alone; above 256 KiB it stops
+the plan for review rather than truncating input. Model and reasoning defaults
+are unchanged. The worker uses the host timezone for dated daily notes.
+
+For a single invocation, `KA_CODEX_DISTILL_BATCH_SIZE`,
+`KA_CODEX_DISTILL_BATCH_BYTES` and `KA_CODEX_DISTILL_PARALLEL` override YAML.
+Use parallelism 1 for serial extraction. The previous tool-using Codex
+adapter requires explicit `KA_CODEX_DISTILL_PIPELINE=agent`; never switch to
+it automatically on a failed extraction. Resolve partial writes first.
+The batch adapter requires a Codex CLI with JSON output schemas, read-only
+sandbox and tool disabling. A bad response or changed snapshot fails closed.
+
+`ka kb capture status --json` reports live `total`, `acknowledged` and
+`pending`. Never use `inspected` as the total: it excludes cached completions.
+`ka kb distill status --json` reports the frozen plan in `progress`: total,
+acknowledged, batches, parallel limit and review-record count. A plan can
+finish with a live backlog. Run `pnpm test:kb:batch` for isolated validation.

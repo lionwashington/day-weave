@@ -4,6 +4,7 @@ import { parseFrontmatter, serializeWithFrontmatter } from '../knowledge-store/m
 import { atomicUpdateText, textHash } from './atomic-update.js'
 
 export interface CaptureSnapshot {
+  timestamp?: string
   schema: 1
   source: 'codex' | 'antigravity'
   rawDir: string
@@ -28,7 +29,9 @@ export function createCaptureSnapshot(rawDir: string, file: string, job: string)
   if (data.source !== 'codex' && data.source !== 'antigravity') throw new Error('expected a turn capture')
   if (typeof data.id !== 'string' || !data.id) throw new Error('missing capture id')
   const body = content.trim()
+  const timestamp = data.timestamp instanceof Date ? data.timestamp.toISOString() : data.timestamp
   const snapshot: CaptureSnapshot = { schema: 1, source: data.source, rawDir: realpathSync(rawDir), file,
+    ...(typeof timestamp === 'string' && { timestamp }),
     id: String(data.id), body, hash: textHash(body), processedPrefix: Number(data.distilled_message_count ?? 0) }
   if (!Number.isSafeInteger(snapshot.processedPrefix) || snapshot.processedPrefix < 0 || snapshot.processedPrefix > body.split(/^## (?:User|Assistant)$/m).length - 1)
     throw new Error('invalid processed prefix')

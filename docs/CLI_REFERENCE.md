@@ -76,12 +76,12 @@ Use the Cron section matching the installed host profile.
 | `ka kb restart` | Immediate restart; delegates to the manager when enabled | — |
 | `ka kb status` | Check retrieval readiness or show disabled profile | — |
 | `ka kb capture` | Inspect turn capture independently of retrieval | — |
-| `ka kb capture status` | Per-mate capture freshness, pending turns and source warnings | `--json` Emit counts and timestamps only, never turn text |
+| `ka kb capture status` | Capture freshness, acknowledged/total turns, pending work and warnings | `--json` Emit counts and timestamps only, never turn text |
 | `ka kb reindex` | Refresh the selected index | `--full` Full refresh<br>`--mode <mode>` Index selection (`embedding`, `fts5`, `all`) |
 | `ka kb benchmark [fixture] [mode]` | Compare retrieval on a private fixture (default KA_KB_EVAL_FIXTURE) | `mode`: embedding, fts5 or both |
 | `ka kb lint` | Check KB structure; read-only unless --fix | `--kb <path>` KB root<br>`--config <path>` Config file<br>`--json` Machine-readable report<br>`--fix` Regenerate the catalog INDEX only |
 | `ka kb distill` | Distill pending mate turns or the configured legacy source | `--dry-run` Show the plan without executing<br>`--jsonl <path>` Explicit native transcript for legacy recovery only<br>`--session-id <id>` Override the derived session ID<br>`--background` Compatibility flag; background is already the default |
-| `ka kb distill status` | Inspect the last background run | `--json` Emit JSON |
+| `ka kb distill status` | Inspect the background run and verified batch progress | `--json` Emit JSON |
 
 ## Cron — managed v2
 

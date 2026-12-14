@@ -216,7 +216,7 @@ function kb(c: Command) {
   lifecycle(c)
   c.command('status').description('Check retrieval readiness or show disabled profile')
   c.command('capture').description('Inspect turn capture independently of retrieval')
-    .command('status').description('Per-mate capture freshness, pending turns and source warnings')
+    .command('status').description('Capture freshness, acknowledged/total turns, pending work and warnings')
     .option('--json', 'Emit counts and timestamps only, never turn text')
   c.command('reindex').description('Refresh the selected index')
     .option('--full', 'Full refresh')
@@ -230,6 +230,6 @@ function kb(c: Command) {
     .option('--jsonl <path>', 'Explicit native transcript for legacy recovery only', once)
     .option('--session-id <id>', 'Override the derived session ID', once)
     .option('--background', 'Compatibility flag; background is already the default')
-  distill.command('status').description('Inspect the last background run')
+  distill.command('status').description('Inspect the background run and verified batch progress')
     .option('--json', 'Emit JSON')
 }

@@ -1,6 +1,11 @@
 #!/bin/bash
 # Codex CLI executor for ephemeral, headless KB distillation.
 
+# Opt in only the built-in adapter. Custom adapters and Claude keep their protocol.
+distill_runtime_batch() {
+    node "$KA_HOME/kb/core/dist/distill-batch-cli.js" "$@"
+}
+
 distill_runtime_run() {
     local prompt="$1" output_file="$2" log_file="$3"
     # The configured KB and the worker stats live under KA_HOME and may be

@@ -121,7 +121,7 @@ describe('Distiller', () => {
       expect(result.processedConversations).toBe(0)
     })
 
-    it('marks conversations as distilled', () => {
+    it('only marks a conversation after a successful extraction, not an empty result', () => {
       capture.save({
         id: 'conv-1', source: 'claude-code', sessionId: 's1',
         timestamp: '2026-04-07T14:00:00+08:00',
@@ -129,7 +129,11 @@ describe('Distiller', () => {
       })
 
       distiller.processResult(JSON.stringify({ extractions: [] }), ['conv-1'])
-
+      expect(capture.getUnprocessed()).toHaveLength(1)
+      distiller.processResult(JSON.stringify({ extractions: [{
+        topicName: 'health', isNew: false, content: 'Synthetic observation',
+        tags: [], sourceConversationId: 'conv-1',
+      }] }), ['conv-1'])
       expect(capture.getUnprocessed()).toHaveLength(0)
     })
   })

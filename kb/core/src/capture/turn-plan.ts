@@ -65,11 +65,14 @@ export function scanTurns(planDir?: string) {
   const warnings = rows.filter(m => m.health !== 'ok').map(m => m.name + ':' + m.health)
   if (!mates.length) warnings.push('no-mates')
   if (!policy.turns) warnings.push('legacy-source')
-  const limit = config.distiller.max_turns ?? 32
+  const limit = config.distiller.max_turns ?? (policy.executor === 'codex' ? 96 : 32)
+  // inspected is cache work, not a denominator. Include previously verified hits.
+  const total = rows.reduce((n, m) => n + m.codex + m.antigravity, 0)
   const report = {
     mode: disabled ? 'disabled' : paused ? 'paused' : enabled ? 'enabled' : 'unconfigured',
     source: policy.turns ? 'turns' : 'legacy', executor: policy.executor,
     stale_hours: ageHours, mates: rows, warnings, pending: pending.length, inspected,
+    total, acknowledged: total - pending.length,
     selected: Math.min(limit, pending.length), deferred: Math.max(0, pending.length - limit),
   }
   if (planDir) {

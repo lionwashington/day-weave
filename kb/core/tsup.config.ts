@@ -28,6 +28,7 @@ export default defineConfig([
   { entry: { 'topics-splitter-cli': 'src/topics/splitter-cli.ts' }, ...cli },
   { entry: { 'config-cli': 'src/config-cli.ts' }, ...cli },
   { entry: { 'capture-snapshot-cli': 'src/capture/capture-snapshot-cli.ts' }, ...cli },
+  { entry: { 'distill-batch-cli': 'src/distill/batch-cli.ts' }, ...cli },
   { entry: { 'capture-turn-cli': 'src/capture/turn-cli.ts' }, ...cli },
   { entry: { 'lint-cli': 'src/lint/lint-cli.ts' }, ...cli },
 ])

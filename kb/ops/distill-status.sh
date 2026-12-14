@@ -64,6 +64,12 @@ console.log("distill-current.json:");
 console.log(fmt("verdict",          verdict));
 console.log(fmt("pid",              j.pid));
 console.log(fmt("status",           j.status));
+if (j.progress) {
+  console.log(fmt("plan.acknowledged", j.progress.acknowledged + "/" + j.progress.total));
+  console.log(fmt("plan.batches", j.progress.batches));
+  console.log(fmt("plan.parallel_limit", j.progress.parallel));
+  console.log(fmt("plan.review_records", j.progress.reviews));
+}
 if (j.capture) {
   console.log(fmt("capture.source", j.capture.source));
   console.log(fmt("capture.selected", j.capture.selected));
