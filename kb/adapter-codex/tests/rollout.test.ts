@@ -131,7 +131,8 @@ describe('Codex Stop capture', () => {
     const saved = parseFrontmatter(readFileSync(join(rawDir, files[0]), 'utf8'))
     expect(saved.data.source).toBe('codex')
     expect(saved.data.session_id).toBe('session-1:turn-1')
-    expect(Number(saved.data.metadata.rollout_bytes_read)).toBeLessThan(statSync(rollout).size * 3)
+    const metadata = saved.data.metadata as { rollout_bytes_read: number }
+    expect(Number(metadata.rollout_bytes_read)).toBeLessThan(statSync(rollout).size * 3)
     expect(saved.content).toContain('First question')
     expect(saved.content).toContain('First answer')
   })

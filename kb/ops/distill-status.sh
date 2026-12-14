@@ -64,10 +64,17 @@ console.log("distill-current.json:");
 console.log(fmt("verdict",          verdict));
 console.log(fmt("pid",              j.pid));
 console.log(fmt("status",           j.status));
-console.log(fmt("session_id",       j.session_id));
+if (j.capture) {
+  console.log(fmt("capture.source", j.capture.source));
+  console.log(fmt("capture.selected", j.capture.selected));
+  console.log(fmt("capture.deferred", j.capture.deferred));
+  console.log(fmt("capture.warnings", j.capture.warnings.join(", ") || "none"));
+  console.log(fmt("verified_batches", j.turn_batches));
+}
+if (!j.capture) console.log(fmt("session_id", j.session_id));
 console.log(fmt("start_time",       j.start_time));
 console.log(fmt("end_time",         j.end_time));
-console.log(fmt("snapshot_offset",  j.snapshot_offset));
+if (!j.capture) console.log(fmt("snapshot_offset", j.snapshot_offset));
 console.log(fmt("snapshot_count",   j.snapshot_count));
 console.log(fmt("raw_added",        j.raw_added));
 console.log(fmt("conversations_updated", j.conversations_updated));

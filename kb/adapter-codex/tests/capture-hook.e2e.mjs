@@ -81,7 +81,8 @@ test('built Stop hook incrementally captures a tail turn and emits JSON stdout',
     transcript_path: rollout,
     cwd: '/synthetic/workspace',
     hook_event_name: 'Stop',
-  }, { KA_HOME: root, KA_CHANNEL: 'main' })
+  }, { KA_HOME: root, KA_CHANNEL: 'main', KA_CONFIG_DIR: configDir,
+    KA_CONFIG: join(configDir, 'config.yaml'), KA_STATE_DIR: stateDir })
 
   assert.equal(result.code, 0, result.stderr)
   assert.equal(result.signal, null)

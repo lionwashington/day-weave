@@ -10,6 +10,8 @@ channel_kind: telegram
 # Secrets (bot token, owner chat id, lark webhooks) live in secrets.yaml under
 # the SAME channels.<kind> keys — never here.
 channels:
+  # Explicit mate names, not shared workdirs. Empty disables capture.
+  capture: []
   telegram:
     port: 9877
     poll_timeout: 25            # getUpdates long-poll seconds
@@ -31,6 +33,11 @@ distiller:
   interval: "2h"
   # Headless executor: cc (default) or codex
   runtime: cc
+  # auto = turns for Codex executor, legacy JSONL for Claude Code.
+  # Select turns explicitly to use Claude Code to process Workshop turns.
+  source: auto
+  max_turns: 32
+  stale_hours: 24
 
 # RAG retrieval
 retrieval:

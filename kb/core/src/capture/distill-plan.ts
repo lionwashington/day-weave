@@ -15,6 +15,7 @@ export function planDistill(rawDir: string, session: string, upper: number, dir:
   const jobs: string[] = []
   let deferred = 0
   for (const file of readdirSync(rawDir).filter(f => f.endsWith('.md')).sort()) {
+    if (/^turn-[a-zA-Z0-9_-]+-[a-f0-9]{64}\.md$/.test(file)) continue // scoped planner only
     const { data } = parseFrontmatter(readFileSync(join(rawDir, file), 'utf8'))
     const metadata = data.metadata as Record<string, unknown> | undefined
     if (data.source !== 'codex' || metadata?.codex_session_id !== session || data.distilled === true) continue
@@ -43,9 +44,10 @@ export function pendingDistill(planFile: string) {
     const { data, content } = parseFrontmatter(readFileSync(join(s.rawDir, s.file), 'utf8'))
     const body = content.trim()
     const count = s.body.split(/^## (?:User|Assistant)$/m).length - 1
-    const acknowledged = data.source === 'codex' && data.id === s.id &&
+    const acknowledged = (s.source === 'codex' || s.source === 'antigravity') && data.source === s.source && data.id === s.id &&
       (body === s.body || body.startsWith(s.body + '\n\n## ')) &&
-      typeof data.distilled_content_hash === 'string' &&
+      (data.distilled_content_hash === s.hash ||
+       (Number(data.distilled_message_count) > count && data.distilled_content_hash === textHash(body))) &&
       Number(data.distilled_message_count ?? 0) >= count
     if (!acknowledged) pending.push(job)
   }

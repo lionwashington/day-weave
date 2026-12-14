@@ -17,6 +17,7 @@ interface RolloutRecord {
 }
 
 export interface CodexRollout {
+  turnId?: string
   messages: ConversationMessage[]
   malformedLines: number
   startOffset: number
@@ -112,7 +113,8 @@ function scanTurn(
   startOffset: number,
   endOffset: number,
   turnId: string | undefined,
-): { messages: ConversationMessage[]; malformedLines: number; bytesRead: number } {
+): { messages: ConversationMessage[]; malformedLines: number; bytesRead: number; turnId?: string } {
+  let foundTurn: string | undefined
   const messages: ConversationMessage[] = []
   let malformedLines = 0
   let bytesRead = 0
@@ -133,6 +135,7 @@ function scanTurn(
     }
     const payload = record.payload
     if (record.type === 'event_msg' && payload?.type === 'task_started') {
+      foundTurn ??= payload.turn_id
       if (sawStart && turnId !== undefined && payload.turn_id !== turnId) done = true
       sawStart = true
       return
@@ -171,7 +174,7 @@ function scanTurn(
     position += count
   }
   if (!done && leftover.length) consume(leftover)
-  return { messages, malformedLines, bytesRead }
+  return { messages, malformedLines, bytesRead, turnId: foundTurn }
 }
 
 /**

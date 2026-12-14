@@ -281,9 +281,15 @@ chmod 600 ~/.knowledge-assistant/config/secrets.yaml
 
 ## /kb 命令与数据流水线
 
+在私有 `config/config.yaml` 的现有 `channels` 下设置 `capture`（mate 名称列表，默认不采集）。
+Codex、Antigravity 可共用工作目录，不共享授权和会话。设置 `distiller.source: turns` 按轮蒸馏；
+`distiller.runtime` 仅指定执行器。兼容默认值 `auto` 对 Codex 使用按轮模式，对 Claude Code
+保留旧流程。先看 `ka kb capture status --json`、`ka kb distill --dry-run`，再检查
+`ka kb distill status` 与 `ka kb status`。[配置示例与迁移边界](../components/kb-turn-capture.md)。
+
 | 命令 | 说明 |
 |---------|-------------|
-| `/kb distill` | 捕获本次会话记录，然后提炼所有未处理的 `raw/` 文件 |
+| `/kb distill` | 在后台按配置处理已授权的待蒸馏记录 |
 | `/kb search <query>` | 搜索知识库 |
 | `/kb topics` / `/kb read <topic>` | 列出 / 读取主题 |
 | `/kb status` / `/kb config` | 知识库状态 / 当前配置 |
@@ -294,10 +300,10 @@ chmod 600 ~/.knowledge-assistant/config/secrets.yaml
 
 | 触发器 | 执行内容 |
 |---------|--------------|
-| `/kb distill`（手动） | 把当前会话捕获到 `raw/`，然后把未处理的 `raw/` 处理成 `conversations/` + `topics/` + `INDEX.md` + RAG 索引 |
+| `/kb distill`（手动） | 固定本批快照，核验逐项确认，更新每日记录、主题并尝试增量刷新索引 |
 | `kb-distill` cron | 与手动相同 —— 在有未处理内容时按调度运行 |
-| Stop hook（会话结束） | `kb/hooks` 脚本把原始会话记录写入 `raw/`，按 `session_id` 去重 |
-| PostCompact hook | 把原始会话记录写入 `raw/`，然后触发提炼 |
+| Codex 完成事件 / Stop | 按 mate、运行时、会话、轮次去重，写入私有 `raw/` |
+| Antigravity 宿主 | 成功完成后保存用户文字和模型答复，不扫描原生历史 |
 
 LLM 即是提炼引擎 —— 无任何外部 API 调用。知识库是纯 Markdown，兼容 Obsidian，对 git 友好，且可移植。
 

@@ -6,7 +6,7 @@
 import express from 'express'
 import { createServer, type Server as HttpServer } from 'http'
 import { spawn, type ChildProcess } from 'child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs'
 import { join, dirname } from 'path'
 import { tmpdir } from 'os'
 import { fileURLToPath } from 'url'
@@ -154,6 +154,7 @@ async function getFreePort(): Promise<number> {
 }
 
 export async function startDaemon(opts: {
+  captureFixture?: string
   inboxConfig?:string
   apiRoot: string
   ownerChatId?: string
@@ -189,6 +190,13 @@ export async function startDaemon(opts: {
     TELEGRAM_API_ROOT: opts.apiRoot,
     KA_DAEMON_DATA_DIR: dataDir,
     KA_CONFIG_DIR: dataDir,
+  }
+  if (opts.captureFixture) {
+    env.KA_HOME = opts.captureFixture
+    env.KA_STATE_DIR = join(dataDir, 'state')
+    env.KA_CONFIG = join(dataDir, 'config.yaml')
+    writeFileSync(env.KA_CONFIG, readFileSync(env.KA_CONFIG, 'utf8').replace('channels:\n',
+      'knowledge_base_path: ' + JSON.stringify(join(dataDir, 'memory')) + '\nchannels:\n  capture: [codex-main]\n'))
   }
   if (bundle) {
     cmd = ['node', bundle]

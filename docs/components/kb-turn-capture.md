@@ -1,0 +1,93 @@
+# Workshop → KB: turn capture and acceptance plan
+
+A mate is a policy identity, not a directory, thread or model. The allowlist is
+`channels.capture` in the private KA config. Empty/missing means nobody.
+Two mates can share a cwd without sharing consent. A runtime change starts a
+different native history, not a different KB. The distiller's runtime is only
+the executor; choosing Codex does not mean selecting its last main.thread.
+
+## Contract
+
+- Capture at successful turn completion, before a transport acknowledgement.
+  Codex App Server final + native Stop (also covers the console); Antigravity
+  host after ACP success (also covers the console). Do not use polling, profile
+  scraping, tool traces, thought streams, binary attachments or an additional
+  daemon. Never replay an inference on capture failure.
+- Stable identity = SHA-256 of [mate, runtime, session, turn]. Two observations
+  of a Codex turn share a file, including across midnight. Different threads,
+  runtimes and mates cannot alias. Raw Markdown is the durable record under
+  the private KB, not under the runtime workdir. Only the approved mate may
+  enter a plan; switching away does not strand its old unacknowledged turns.
+- Snapshot a bounded, chronological set. Keep the existing private immutable
+  job + read/ack protocol; require source, identity, revision and prefix checks.
+  A later continuation stays pending. Check every ack independently of model
+  exit. Rebuildable metadata cache, never an authoritative second transcript.
+  Claude native JSONL, unscoped legacy Codex records and explicit historical
+  recovery are separate. Do not infer ownership from cwd or copy old history.
+- Observe capture separately from retrieval. No records / old records / paused /
+  empty allowlist / backlog must be distinguishable from a healthy empty pass.
+  Age alone is a warning, not proof of dropped messages. Only topics are indexed.
+
+## Sandbox acceptance matrix
+
+1. Fake Telegram and Lark ingress → actual adapters with synthetic peers;
+   test pane input too. Omit guides and media payloads; failed turns and
+   denied mates must not appear. A broken KB must not break delivery.
+2. Same cwd, two mates, same native IDs across runtimes, new session, duplicate
+   delivery/Stop, continuation racing acknowledgement; disabled, paused,
+   removed mate and malformed policy. No real profiles, credentials or data.
+3. Use installed CLI layout and real background worker with a deterministic
+   offline executor. No main.thread or native history required. Fail a missing
+   ack, retry, drain only outstanding work, repeat to prove no-op, then test
+   incremental FTS5 retrieval. Keep explicit legacy and Claude regression tests.
+4. Check generated CLI reference, dry runs, doctor hints, no body in summary
+   output, state cache loss, isolation, and rollback without deleting history.
+
+## Operator guide
+
+Merge keys into the existing private config; do not replace transport settings.
+Example names are illustrative. Never enable a mate just because it shares a cwd.
+
+```yaml
+channels:
+  capture: [alpha, beta]
+distiller:
+  runtime: codex       # executor: codex or cc
+  source: turns        # auto | turns | legacy
+  max_turns: 32        # 1..256 per run, oldest first
+  stale_hours: 24      # 1..8760; warnings, not automatic retries
+```
+
+With the default `auto`, Codex uses turns and Claude Code keeps the legacy
+reader. Use `turns` explicitly when changing executor. Native Claude JSONL
+is not an input to this planner. Set `legacy` for the previous main binding
+workflow. An explicit `--jsonl` also selects legacy recovery. Never remove
+old history to force adoption. Missing turns from before cutover need a
+separate, source-verified audit, not automatic replay or reindexing.
+
+1. Ship the CLI/ops, core CLI, hook, KB skill and Channel together. Reload
+   affected processes only after promotion. Keep previous artifacts and
+   configuration for rollback. Do not start independent capture daemons.
+2. `ka kb capture status --json` shows per-mate totals by runtime, last
+   capture, pending and warnings. `unseen` means no scoped records yet;
+   `stale` means older than the threshold. Paused/disabled is not a gap to
+   backfill. After changing consent, verify with a benign turn per mate.
+3. `ka kb distill --dry-run` previews the eligible count. A real run fixes
+   its own selection at worker start. `ka kb distill status --json` records
+   that selection and verified batches, not the live backlog. The normal
+   scheduler still invokes `ka kb distill --background`. Recheck capture
+   after the run; verify topic retrieval separately.
+4. Private `raw/turn-<mate>-<sha256>.md` files retain the source, session,
+   turn, timestamp and acknowledgement. Keep these in the private KB. The
+   local `state/capture-index.json` is disposable metadata only; plans in
+   private state contain text. Never copy either into the public repository.
+   A damaged record stops planning; inspect privately instead of guessing.
+5. For rollback restore matching artifacts and source selection together.
+   Scoped records are retained. Re-enabling turn mode drains only eligible
+   unacknowledged entries. Removing a mate from the list excludes it from
+   future plans; it does not erase history or revoke a batch already launched.
+
+Run `pnpm build:cli`, build `@ka/core` then `@ka/adapter-codex`, then
+`pnpm test:kb:turns`, `pnpm --filter @ka/core test` and `pnpm test:cli`
+with isolated configuration. The tests use synthetic peers and an offline
+distiller fixture, not a paid model or production accounts.

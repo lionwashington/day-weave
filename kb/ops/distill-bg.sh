@@ -19,6 +19,7 @@
 #   2 — file/env error (jsonl missing, can't write state dir, etc.)
 
 set -euo pipefail
+umask 077
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 source "$KA_HOME/shared/ops/common.sh"
 
@@ -64,7 +65,7 @@ USAGE
     ka kb distill [--background] [--jsonl <abs path>] [--session-id <uuid>] [--dry-run]
 
 FLAGS
-    --jsonl <path>        Explicit session .jsonl (otherwise resolve the main session)
+    --jsonl <path>        Legacy recovery only (scheduled turns need no transcript)
     --session-id <uuid>   Override (default: derive from jsonl filename)
     --dry-run             Print the planned spawn but do not actually spawn
     -h, --help            Show this help
@@ -87,6 +88,16 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+ka_kb_enabled && [ ! -f "$KA_STATE_DIR/paused" ] || { log_err "KB paused or disabled"; exit 2; }
+export KA_DISTILL_SOURCE=legacy
+if [ -z "$JSONL" ]; then
+    [ -z "$SESSION_ID" ] || { log_err "--session-id requires --jsonl"; exit 2; }
+    TURN_CLI="$KA_HOME/kb/core/dist/capture-turn-cli.js"
+    KA_DISTILL_SOURCE="$(node "$TURN_CLI" source)" || exit 2
+fi
+if [ "$KA_DISTILL_SOURCE" = turns ]; then
+    SESSION_ID="mate-turns"
+else
 # Scheduled runtime-neutral distillation has no interactive caller to provide a
 # transcript path. Resolve the canonical main session recorded by Workshop.
 # Explicit --jsonl always wins and remains useful for recovery/debug runs.
@@ -117,8 +128,17 @@ if [ -z "$SESSION_ID" ]; then
     SESSION_ID="$(basename "$JSONL" .jsonl)"
 fi
 
+fi
 STATE_DIR="$KA_STATE_DIR"
-mkdir -p "$STATE_DIR" || { log_err "cannot create $STATE_DIR"; exit 2; }
+if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p "$STATE_DIR" || { log_err "cannot create $STATE_DIR"; exit 2; }
+    # The detached worker inherits the open file description. The OS releases
+    # the lock on exit, even after SIGKILL (Linux and macOS, no flock(1)).
+    exec 8>>"$STATE_DIR/distill-worker.lock"
+    python3 -c 'import fcntl
+try: fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError: raise SystemExit(1)' || { log_err "another distill is active or lock unavailable"; exit 2; }
+fi
 
 # Log rotation: each real background distill leaves a distill-<ts>.log. Dry-run
 # must remain strictly read-only and therefore skips pruning.
@@ -142,6 +162,9 @@ if [ -f "$STATUS_FILE" ]; then
     fi
 fi
 
+if [ "$KA_DISTILL_SOURCE" = turns ]; then
+    SNAPSHOT_LINE="$(printf '0\t\t0')"
+else
 # Locate ka-jsonl-reader CLI bundle. Core CLI bundle (self-contained tsup output, deployed verbatim to /kb/core/dist).
 # layout) or kb/core/dist (repo layout) — try both.
 if [ "$KA_DISTILL_RUNTIME" = "codex" ]; then
@@ -163,6 +186,7 @@ SNAPSHOT_LINE="$(node "$JSONL_READER" --jsonl "$JSONL" --format snapshot 2>/dev/
     | node -e 'let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{try{const j=JSON.parse(d); process.stdout.write(`${j.progress.offset}\t${j.progress.lastEntryUuid}\t${j.progress.messageCount}`)}catch{process.exit(2);}})' || true)"
 fi
 
+fi
 if [ -z "$SNAPSHOT_LINE" ]; then
     log_err "failed to capture snapshot from $JSONL"
     exit 2
@@ -179,8 +203,13 @@ WORKER="$KA_KB_DIR/distill-bg-worker.sh"
 [ -f "$WORKER" ] || { log_err "worker missing: $WORKER"; exit 2; }
 
 if [ "$DRY_RUN" -eq 1 ]; then
+    if [ "$KA_DISTILL_SOURCE" = turns ]; then
+        printf 'distill-bg dry-run: source=turns runtime=%s\n' "$KA_DISTILL_RUNTIME"
+        exec node "$TURN_CLI" status --json
+    fi
     cat <<EOF
 distill-bg dry-run:
+  source=$KA_DISTILL_SOURCE
   jsonl=$JSONL
   session_id=$SESSION_ID
   snapshot.offset=$SNAPSHOT_OFFSET
@@ -211,6 +240,7 @@ cat > "$STATUS_FILE" <<EOF
   "jsonl_path": "$JSONL",
   "log_path": "$LOG_PATH",
   "workspace_cwd": "$WORKSPACE_CWD",
+  "source": "$KA_DISTILL_SOURCE",
   "runtime": "$KA_DISTILL_RUNTIME"
 }
 EOF
@@ -229,23 +259,13 @@ nohup "$WORKER" \
     </dev/null >/dev/null 2>&1 &
 WORKER_PID=$!
 
-# Record the child pid but leave status=`starting`. The worker changes it to
-# `running` only after argument parsing and runtime-adapter initialization.
-TMP_STATUS="${STATUS_FILE}.tmp.$$"
-node -e '
-const fs = require("fs");
-const f = process.argv[1];
-const pid = Number(process.argv[2]);
-const j = JSON.parse(fs.readFileSync(f, "utf-8"));
-j.pid = pid;
-fs.writeFileSync(f, JSON.stringify(j, null, 2));
-' "$STATUS_FILE" "$WORKER_PID"
-
+# Only the worker publishes its pid and running state; a parent-side
+# read/modify/write here races fast no-op workers.
 # Bounded startup handshake. A missing runtime adapter, bad shebang, or other
 # preflight failure must be reported now instead of leaving stale `running`
 # state for every later scheduled run.
 WORKER_STATUS="starting"
-for _ in $(seq 1 20); do
+for _ in $(seq 1 60); do
     WORKER_STATUS="$(awk -F'"' '/"status":/ {print $4; exit}' "$STATUS_FILE" 2>/dev/null || true)"
     [ "$WORKER_STATUS" != "starting" ] && break
     kill -0 "$WORKER_PID" 2>/dev/null || break

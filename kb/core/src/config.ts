@@ -15,6 +15,9 @@ const ConfigSchema = z.object({
   distiller: z.object({
     interval: z.string().default('2h'),
     runtime: z.enum(['cc', 'codex']).default('cc'),
+    source: z.enum(['auto', 'turns', 'legacy']).optional(),
+    max_turns: z.number().int().min(1).max(256).optional(),
+    stale_hours: z.number().int().min(1).max(8760).optional(),
   }).default({}),
   retrieval: z.object({
     max_results: z.number().default(5),

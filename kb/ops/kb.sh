@@ -21,6 +21,9 @@ case "$SUB" in
         [[ $# -le 2 && "${1:-}" != -* ]] || ka_usage_error kb
         exec node "$OPS/kb-benchmark.mjs" "$@" ;;
     lint)      exec "$OPS/kb-lint.sh" "$@" ;;
+    capture)
+        [ "${1:-}" = status ] || ka_usage_error kb
+        exec node "$KA_HOME/kb/core/dist/capture-turn-cli.js" "$@" ;;
     distill)
         # Background distill is the only mode (synchronous distill lives inside
         # /kb distill --foreground). `ka kb distill status` shows the last run.
@@ -34,7 +37,7 @@ case "$SUB" in
         exec "$OPS/distill-bg.sh" ${FILTERED[@]+"${FILTERED[@]}"}
         ;;
     *)
-        echo "ka kb: unknown subcommand '$SUB' (start|stop|restart|status|reindex|benchmark|distill|lint)" >&2
+        echo "ka kb: unknown subcommand '$SUB' (start|stop|restart|status|reindex|benchmark|capture|distill|lint)" >&2
         exit 2
         ;;
 esac

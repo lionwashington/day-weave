@@ -1,5 +1,7 @@
 import type { AppServerClient } from './app-server-client.ts'
 import {dirname,join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {existsSync} from 'node:fs'
 import {projected} from '../copyparty.ts'
 import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
@@ -406,6 +408,18 @@ export class CodexChannelTarget implements RuntimeTarget {
       }).catch(() => {})
       const result = await completed
       const finalText = result.text || finalAgentText(result.turn)
+      // An App Server final may have no Stop hook. Both observers use the
+      // native turn id; a missing/failed optional KB never retries delivery.
+      if (!source.meta.source && result.turn.status === 'completed' && finalText && process.env.KA_HOME) {
+        const module = join(process.env.KA_HOME, 'kb/core/dist/capture-turn-cli.js')
+        if (existsSync(module)) {
+          try {
+            const {recordTurn} = await import(pathToFileURL(module).href)
+            await recordTurn({mate:this.name, source:'codex', session:binding.runtimeSessionId, turn:turnId,
+              user:source.content, assistant:finalAgentText(result.turn) || finalText})
+          } catch { console.warn('[ka] KB capture failed; check ka kb capture status') }
+        }
+      }
       if (finalText) await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId, turnId, text: finalText }, source)
       await this.options.onEvent({ type: 'turn-completed', threadId: binding.runtimeSessionId, turnId, status: result.turn.status }, source)
       if (source.meta.source === 'cron' && (result.turn.status !== 'completed' || !finalText.trim())) {

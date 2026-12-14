@@ -344,6 +344,7 @@ backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
 | `ka kb stop` | stop it |
 | `ka kb restart` | stop + start |
 | `ka kb status` | health check (`/api/status`: pid / ready / engine) |
+| `ka kb capture status [--json]` | read-only per-mate counts, last capture (UTC), freshness, pending and deferred work; no body text |
 | `ka kb reindex [--full] [--mode embedding\|fts5\|all]` | rebuild the selected search index |
 | `ka kb benchmark [fixture] [embedding\|fts5\|both]` | compare quality, latency, CPU and daemon RSS; defaults to both modes |
 | `ka kb lint [--kb PATH] [--config PATH] [--json] [--fix]` | structural self-check; only `--fix` writes a catalog INDEX |
@@ -496,8 +497,11 @@ For managed deployment see [service design](components/service-design.md).
 ## `ka kb distill` — background knowledge-base distillation
 
 Runs the configured distill worker (Claude Code or Codex) in the background.
-No foreground mode is implied. Scheduled runs can resolve a configured session;
-supply an explicit transcript for controlled recovery.
+No foreground mode is implied. [Turn mode](components/kb-turn-capture.md)
+processes eligible captures across runtime and session changes. It does not
+select a newest transcript. `ka kb capture status` inspects the queue;
+`ka kb distill status` inspects the worker; `ka kb status` inspects retrieval.
+An empty verified batch does not prove that any recent conversation was captured.
 
 ```
 ka kb distill [--background] [--jsonl <abs path>] [--session-id <uuid>] [--dry-run]
@@ -506,11 +510,14 @@ ka kb distill [--background] [--jsonl <abs path>] [--session-id <uuid>] [--dry-r
 | Flag | Effect |
 |---|---|
 | `--jsonl <path>` | explicit absolute transcript path; overrides automatic selection |
-| `--session-id <uuid>` | override (default derived from the jsonl filename) |
+| `--session-id <uuid>` | requires `--jsonl`; specify the exact native ID for Codex recovery |
 | `--dry-run` | print the plan but don't actually spawn |
 
-**Snapshot protection**: before spawning, capture the jsonl's current byte size + the uuid of the last entry; the worker runs with
-`--upper-offset <snapshot>` — messages appended after the snapshot are left for the next distillation, avoiding a race.
+**Snapshot protection**: a worker fixes its selected turns once, then checks each
+acknowledgement. New arrivals and excess work remain for the next run.
+Only legacy Claude uses a JSONL byte offset and UUID; explicit Codex recovery
+selects matching legacy raw snapshots within the file size, not a full rescan.
+`--dry-run` does not create jobs. Use `ka doctor` for capture freshness hints.
 
 The worker state is written to `~/.knowledge-assistant/state/distill-current.json`, and each run also leaves a
 `distill-<timestamp>.log`. Use `ka kb distill status [--json]` to view the status of the last / current background distillation.

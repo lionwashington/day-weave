@@ -26,6 +26,7 @@ test('Telegram routes an owner message through a persistent Codex target', async
   writeFileSync(statePath, JSON.stringify({ threads: { 'thread-1': { id: 'thread-1', ephemeral: false, path: '/tmp/thread-1.jsonl', cwd: workspace } } }))
   const appServer = await startFakeSocketServer({ socketPath, fakePath: fake, statePath })
   const daemon = await startDaemon({
+    captureFixture: process.env.KA_TEST_TURN_ROOT,
     apiRoot: telegram.url,
   })
   try {
@@ -60,6 +61,15 @@ test('Telegram routes an owner message through a persistent Codex target', async
     const log = (() => { try { return readFileSync(join(daemon.dataDir, 'channel.log'), 'utf8') } catch { return '' } })()
     assert.equal(replied, true, `sent=${JSON.stringify(telegram.sent())}\nlog=${log}`)
     assert.equal(telegram.sent().filter(message => message.text.includes('echo:hello')).length, 1)
+    if (process.env.KA_TEST_TURN_ROOT) {
+      const raw = join(daemon.dataDir, 'memory/raw')
+      assert.ok(await waitFor(() => existsSync(raw) && readdirSync(raw).some(f => f.endsWith('.md')), 5000))
+      const files = readdirSync(raw).filter(name => name.endsWith('.md'))
+      assert.equal(files.length, 1, 'only the user turn, not the scheduled prompt')
+      const captured = readFileSync(join(raw, files[0]), 'utf8')
+      assert.match(captured, /source: codex/)
+      assert.match(captured, /echo:hello/)
+    }
     const routed = JSON.parse(readFileSync(statePath, 'utf8')).requests.filter((r: any) => r.method === 'turn/start')
     assert.equal(routed.length, 2) // scheduled and owner messages
     assert.ok(routed.every((r: any) => r.params.threadId === 'thread-1' && !Object.hasOwn(r.params, 'model')))

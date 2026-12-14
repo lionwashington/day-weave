@@ -14,7 +14,7 @@ function main(): void {
   const key = process.argv[2]
   let out: string[] = []
   try {
-    const config = loadConfig()
+    const config = loadConfig(process.env.KA_CONFIG || undefined)
     if (key === 'capture') out = config.channels?.capture ?? []
     else if (key === 'inject') out = injectChannels(config)
     else if (key === 'distill-runtime') {

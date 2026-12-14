@@ -7,6 +7,7 @@ Lifecycle hooks are registered by runtime. They are not a shared pool:
 | Runtime | Stop hooks |
 | --- | --- |
 | Codex | `codex-capture-hook.js` |
+| Antigravity | None. The ACP host observes successful turns. |
 | Claude Code | `capture-hook.js`, `reply-safety-hook.py` |
 
 The installer removes known KA hooks for the other runtime while preserving
@@ -25,10 +26,10 @@ The backwards search is bounded to 64 MiB. If the turn boundary is not found,
 capture fails closed; it never falls back to reading the complete rollout.
 Diagnostic offsets and bytes read are stored with the captured turn.
 
-Session-wide distillation remains a separate offset/watermark pipeline. The
-Stop hook provides immediate per-turn capture; distillation advances the
-canonical cross-turn session watermark and catches content produced while the
-hook was disabled or unavailable.
+For Workshop turns, Channel also observes completed Codex replies. The native
+turn ID deduplicates the two observers. A hook-only continuation can extend
+its own prefix. Distillation verifies immutable snapshots; it never fills
+historical gaps by guessing a transcript. See [turn capture](components/kb-turn-capture.md).
 
 ## Reply safety algorithm
 

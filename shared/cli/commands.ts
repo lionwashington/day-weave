@@ -74,6 +74,7 @@ export function parseLeaf(cmd: Command, tokens: string[]) {
   // after flags silently turn a status query into its parent's write action.
   cmd.hook('preSubcommand', invalid).action(() => {}).parse(tokens, { from: 'user' })
   const opts = cmd.opts()
+  if (cmd.name() === 'distill' && opts.sessionId && !opts.jsonl) invalid()
   if (opts.recover && process.env.DRY_RUN === '1') invalid()
   if (['upgrade','codex-upgrade'].includes(cmd.name()) && ((opts.recover && !opts.execute) ||
     (opts.execute && process.env.DRY_RUN === '1'))) invalid()
@@ -214,6 +215,9 @@ function kb(c: Command) {
   c.description('Optional KB; FTS5 by default, embedding opt-in. Disabled is not down.')
   lifecycle(c)
   c.command('status').description('Check retrieval readiness or show disabled profile')
+  c.command('capture').description('Inspect turn capture independently of retrieval')
+    .command('status').description('Per-mate capture freshness, pending turns and source warnings')
+    .option('--json', 'Emit counts and timestamps only, never turn text')
   c.command('reindex').description('Refresh the selected index')
     .option('--full', 'Full refresh')
     .addOption(new Option('--mode <mode>', 'Index selection').choices(['embedding', 'fts5', 'all']))
@@ -222,8 +226,8 @@ function kb(c: Command) {
   c.command('lint').description('Check KB structure; read-only unless --fix')
     .option('--kb <path>', 'KB root', once).option('--config <path>', 'Config file', once)
     .option('--json', 'Machine-readable report').option('--fix', 'Regenerate the catalog INDEX only')
-  const distill = dry(c.command('distill').description('Start the configured background distiller'))
-    .option('--jsonl <path>', 'Explicit transcript instead of the main session', once)
+  const distill = dry(c.command('distill').description('Distill pending mate turns or the configured legacy source'))
+    .option('--jsonl <path>', 'Explicit native transcript for legacy recovery only', once)
     .option('--session-id <id>', 'Override the derived session ID', once)
     .option('--background', 'Compatibility flag; background is already the default')
   distill.command('status').description('Inspect the last background run')

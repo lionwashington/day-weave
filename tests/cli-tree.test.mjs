@@ -36,12 +36,14 @@ test('default commands and native runtime selectors preserve semantics', () => {
   assert.deepEqual(switcher.operands, ['example', 'codex'])
   assert.deepEqual(switcher.opts, { model: 'demo', dryRun: true })
   assert.deepEqual(parse(['kb', 'distill', 'status', '--json']).path, ['kb', 'distill', 'status'])
+  assert.deepEqual(parse(['kb', 'capture', 'status', '--json']).path, ['kb', 'capture', 'status'])
   assert.deepEqual(parse(['workshop', 'poke', 'demo', 'a b', 'Enter']).operands, ['demo', 'a b', 'Enter'])
 })
 
 test('reject invalid nested commands and duplicate options without reinterpreting parent actions', () => {
   for (const example of [
     'kb distill --background status', 'kb distill --dry-run status --json',
+    'kb distill --session-id other', 'kb capture status --execute', 'kb capture status --json --json',
     'kb distill bad --help', 'help channel missing', 'workshop --all --all',
     'kb reindex --mode fts5 --mode all', 'services stop --', 'cron history demo --limit 101',
     'workshop switch-runtime demo unknown', 'channel hook-report --hours 3 --since today',

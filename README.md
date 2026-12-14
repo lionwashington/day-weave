@@ -46,7 +46,9 @@ orchestration / communication / scheduling) plus shared / config / tests:
 
 ## How it fits together
 
-- **Capture → distill → KB.** Conversations are captured and distilled into
+- **[Capture → distill → KB](docs/components/kb-turn-capture.md).** Authorized
+  Codex and Antigravity mates share a turn queue, not a session. Check
+  `ka kb capture status` separately from retrieval. Conversations are distilled into
   the configured knowledge workspace as Obsidian-compatible Markdown (daily logs auto-split when
   they grow past a threshold; topics get hub + sub-topic files).
 - **MCP servers** expose the KB and the domain tools to any MCP-capable agent.

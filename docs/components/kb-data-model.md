@@ -6,12 +6,12 @@ graph described here, so the findings only make sense once this model is clear.
 
 ## The four layers
 
-### Codex distill completion (turn snapshots)
+### Workshop distill completion (turn snapshots)
 
-Codex raw captures are per-turn, not Claude's per-session reader file. Never use
-an old `last_parsed_offset` record to measure Codex distill progress. The worker
-creates a private immutable plan of pending Codex captures for the selected
-session, bounded by the launch snapshot's `rollout_end_offset`. It processes
+Codex and Antigravity capture [per mate and turn](kb-turn-capture.md).
+Never use an old `last_parsed_offset` to measure their progress. The worker
+creates a bounded plan across authorized mates and their sessions. Only legacy
+Codex recovery is bound to a single session and rollout byte size. It processes
 bounded batches (default 16, `KA_CODEX_DISTILL_BATCH_SIZE`, maximum 64), then
 independently verifies snapshot acknowledgements. Missing acknowledgement fails
 the run even if the model exits successfully or writes a statistics file.
@@ -20,7 +20,7 @@ Later captures and continuations are left for the next run. A continuation may
 remain pending while the frozen prefix is acknowledged. Restarting after a
 failure selects only remaining work; completed knowledge is not regenerated.
 Plans and their private text stay under runtime state, never in public Git.
-`codex_pending: 0` means the fixed plan is complete, not that future live turns
+`turn_pending_in_plan: 0` means the fixed plan is complete, not that future live turns
 are already distilled. Claude's existing byte-cursor path remains separate.
 
 Before retiring a main session, audit capture coverage against its original
@@ -131,20 +131,23 @@ The layers are a one-way pipeline, each arrow gated by a **watermark** so the st
 incremental and never redoes work:
 
 ```
-session .jsonl ──[offset/uuid watermark]──▶ raw/*.md ──[distilled: flag]──▶ topics/ + conversations/ ──[mtime manifest]──▶ LanceDB index
+mate turns → raw/*.md → snapshot/ack → topics/ → FTS5 (or embedding)
+                                     ↳ conversations/ (not indexed)
 ```
 
-1. **Capture** (Stop hook / distill Phase 0): the live transcript is appended to
+1. **Capture**: completed Workshop turns publish `raw/turn-<mate>-<digest>.md`.
+   Only for legacy Claude, the live transcript is appended to
    `raw/<date>-<id>.md`. The `ka-jsonl-reader` CLI seeks to `last_parsed_offset` and returns
    only the delta (so a 50MB jsonl isn't re-read). New raw starts `distilled: false`.
-2. **Distill** (background Opus, or foreground): reads every `distilled: false` raw and, per
+2. **Distill** (configured executor): reads only eligible unacknowledged snapshots and, per
    conversation, the LLM (a) appends knowledge to a matching `topics/*.md` with a
    `[[wikilink]]` citation **or** proposes a new topic into `pending-topics/` for approval;
    (b) writes/updates `conversations/<date>.md` (TL;DR + threads, auto-split at 1000 lines);
    (c) stamps the raw `distilled: true` + fills its `topics:` back-ref; (d) triggers reindex.
 3. **Approve** (`/kb approve-topic`): moves a proposed topic from `pending-topics/` into
    `topics/` (and into a catalog INDEX, if that's the style).
-4. **Reindex** (out-of-band): `incrementalReindex` re-embeds only topics whose `mtime` is
+4. **Reindex** (out-of-band): FTS5 compares topic content fingerprints. In
+   embedding mode, `incrementalReindex` re-embeds only topics whose `mtime` is
    newer than the index manifest's `source_mtime_max`, bumps the manifest version; the
    resident daemon reopens the table. Runs after distill for both modes; daemon
    startup self-heal runs only in embedding mode. FTS5 performs only a one-time

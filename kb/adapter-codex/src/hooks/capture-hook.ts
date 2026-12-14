@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicUpdateText, isCaptureChannelAllowed, loadConfig, parseFrontmatter, serializeWithFrontmatter } from '@ka/core'
+import { atomicUpdateText, capturePolicy, recordTurn, parseFrontmatter, serializeWithFrontmatter } from '@ka/core'
 import type { Conversation } from '@ka/core'
 import { parseCodexRollout } from '../rollout.js'
 
@@ -59,7 +59,7 @@ function saveCodexTurn(conversation: Conversation, rawDir: string): void {
   })
 }
 
-export async function handleCodexStopEvent(input: CodexStopHookInput, rawDir: string): Promise<boolean> {
+export async function handleCodexStopEvent(input: CodexStopHookInput, rawDir: string, mate?: string): Promise<boolean> {
   if (!input.transcript_path) return false
   const parsed = parseCodexRollout(input.transcript_path, input.turn_id)
   if (parsed.messages.length === 0) {
@@ -67,6 +67,19 @@ export async function handleCodexStopEvent(input: CodexStopHookInput, rawDir: st
     return false
   }
   const now = new Date().toISOString()
+  if (mate) {
+    const user = parsed.messages.find(m => m.role === 'user')
+    const assistant = parsed.messages.filter(m => m.role === 'assistant').at(-1)
+    const turn = input.turn_id || parsed.turnId
+    if (!user || !assistant || !turn) return false
+    await recordTurn({ mate, source: 'codex', session: input.session_id, turn,
+      user: user.content, assistant: assistant.content, hook: {
+        start: parsed.startOffset, end: parsed.endOffset, bytes: parsed.bytesRead,
+        timestamp: parsed.messages[0].timestamp || now,
+        body: parsed.messages.map(m => (m.role === 'user' ? '## User' : '## Assistant') + '\n\n' + m.content).join('\n\n'),
+      } })
+    return true
+  }
   const captureKey = `${input.session_id}:${input.turn_id ?? parsed.startOffset}`
   const conversation: Conversation = {
     id: createHash('sha256').update(captureKey).digest('hex').slice(0, 12),
@@ -96,12 +109,12 @@ async function main(): Promise<void> {
   for await (const chunk of process.stdin) data += chunk.toString()
   try {
     const input = JSON.parse(data) as CodexStopHookInput
-    const config = loadConfig()
-    if (existsSync(join(config.state_dir, 'paused'))) return
-    if (!isCaptureChannelAllowed(process.env.KA_CHANNEL, config)) return
-    await handleCodexStopEvent(input, join(config.knowledge_base_path, 'raw'))
-  } catch (error) {
-    console.error('[ka] codex capture hook error:', error)
+    const policy = capturePolicy()
+    const mate = process.env.KA_CHANNEL
+    if (!mate || !policy.enabled || !policy.mates.includes(mate)) return
+    await handleCodexStopEvent(input, policy.raw, mate)
+  } catch {
+    console.error('[ka] codex capture hook failed; check ka kb capture status')
   } finally {
     // Codex Stop hooks expect JSON on stdout for a successful exit.
     process.stdout.write('{}\n')

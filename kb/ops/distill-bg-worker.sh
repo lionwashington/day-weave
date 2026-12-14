@@ -20,6 +20,8 @@
 # kb/skills/kb.md for the main-side read contract.
 
 set -uo pipefail
+umask 077
+unset KA_CHANNEL # never recapture a headless distiller as a Workshop mate
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 
 JSONL=""
@@ -39,6 +41,9 @@ WORKSPACE_CWD=""
 # times with exponential backoff. All overridable via env so experiments (e.g.
 # trying claude-opus-4-8, tuning attempts) need no code edit.
 DISTILL_RUNTIME="${KA_DISTILL_RUNTIME:-cc}"
+SOURCE_MODE="${KA_DISTILL_SOURCE:-legacy}"
+USE_SNAPSHOTS=no
+if [ "$SOURCE_MODE" = turns ] || [ "$DISTILL_RUNTIME" = codex ]; then USE_SNAPSHOTS=yes; fi
 DISTILL_MAX_ATTEMPTS="${KA_DISTILL_MAX_ATTEMPTS:-3}"
 DISTILL_RETRY_BASE_SEC="${KA_DISTILL_RETRY_BASE_SEC:-5}"
 # Backlog self-heal: each run also drains up to N OLDEST stranded distilled:false raws
@@ -61,7 +66,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$JSONL" ]            || { echo "worker: --jsonl required" >&2; exit 1; }
+[ "$SOURCE_MODE" = turns ] || [ -n "$JSONL" ] || { echo "worker: --jsonl required" >&2; exit 1; }
 [ -n "$SESSION_ID" ]       || { echo "worker: --session-id required" >&2; exit 1; }
 [ -n "$SNAPSHOT_OFFSET" ]  || { echo "worker: --snapshot-offset required" >&2; exit 1; }
 [ -n "$LOG_PATH" ]         || { echo "worker: --log-path required" >&2; exit 1; }
@@ -169,10 +174,10 @@ KB_SKILL_PATH="$KA_HOME/kb/skills/kb/SKILL.md"
 # pass, or a chunk boundary when a huge snapshot is split, see the chunk loop).
 build_prompt() {
   local PASS_UPPER="$1"
-  if [ "$DISTILL_RUNTIME" = codex ]; then
+  if [ "$USE_SNAPSHOTS" = yes ]; then
     cat <<EOF
 You are an offline-first KB distiller. Read $KB_SKILL_PATH for the knowledge
-quality and daily TL;DR rules, but use ONLY the Codex protocol below for capture.
+quality and daily TL;DR rules, but use ONLY the turn snapshot protocol below for capture.
 KB root: $KNOWLEDGE_BASE_PATH
 Immutable snapshot jobs for THIS batch: $CODEX_BATCH
 CLI: $KA_HOME/kb/core/dist/capture-snapshot-cli.js
@@ -232,6 +237,7 @@ When calling ka-jsonl-reader you MUST pass:
     --batch <existing batch + 1, or 1 on first run>
 
 [Steps]
+NEVER read or process turn-*.md here. They are reserved for the mate snapshot planner.
 IMPORTANT source separation: the numbered transcript-reader/append steps below
 apply only to Claude-format raw records. Never append Claude markdownDelta or
 Claude last_parsed_* fields into a raw record whose source is codex.
@@ -349,32 +355,45 @@ printf '[distill-worker] start_iso=%s snapshot=%s session=%s\n' \
 cd "$WORKSPACE_CWD" || { mark_failed 99 "chdir failed: $WORKSPACE_CWD"; exit 99; }
 
 EXIT_CODE=0
-if [ "$DISTILL_RUNTIME" = codex ]; then
+if [ "$USE_SNAPSHOTS" = yes ]; then
     SNAPSHOT_CLI="$KA_HOME/kb/core/dist/capture-snapshot-cli.js"
     CODEX_PLAN_DIR="$(mktemp -d "$(dirname "$STATUS_FILE")/capture-snapshots-distill.XXXXXX")"
-    node "$SNAPSHOT_CLI" plan --raw-dir "$KNOWLEDGE_BASE_PATH/raw" --session "$SESSION_ID" \
-      --upper "$SNAPSHOT_OFFSET" --dir "$CODEX_PLAN_DIR" >> "$LOG_PATH" 2>&1 || { mark_failed 7 'Codex capture plan failed'; exit 7; }
+    [ -d "$CODEX_PLAN_DIR" ] || { mark_failed 7 'private snapshot directory unavailable'; exit 7; }
+    if [ "$SOURCE_MODE" = turns ]; then
+        CAPTURE_REPORT="$(node "$KA_HOME/kb/core/dist/capture-turn-cli.js" plan "$CODEX_PLAN_DIR" 2>>"$LOG_PATH")" ||
+          { mark_failed 7 'mate capture unavailable; check ka kb capture status'; exit 7; }
+        apply_status_patch "$(node -e 'const capture=JSON.parse(process.argv[1]);console.log(JSON.stringify({
+          capture, snapshot_count:capture.selected, snapshot_offset:null, snapshot_uuid:null, jsonl_path:null, session_id:null
+        }))' "$CAPTURE_REPORT")"
+    else
+        node "$SNAPSHOT_CLI" plan --raw-dir "$KNOWLEDGE_BASE_PATH/raw" --session "$SESSION_ID" \
+          --upper "$SNAPSHOT_OFFSET" --dir "$CODEX_PLAN_DIR" >> "$LOG_PATH" 2>&1 || { mark_failed 7 'Codex capture plan failed'; exit 7; }
+    fi
     CODEX_BATCH="$CODEX_PLAN_DIR/batch.json"
     pass=0
     while :; do
-        node "$SNAPSHOT_CLI" pending --plan "$CODEX_PLAN_DIR/plan.json" > "$CODEX_PLAN_DIR/pending.json" || { mark_failed 7 'Codex verification failed'; exit 7; }
+        node "$SNAPSHOT_CLI" pending --plan "$CODEX_PLAN_DIR/plan.json" > "$CODEX_PLAN_DIR/pending.json" || { mark_failed 7 'turn verification failed'; exit 7; }
         COUNT="$(node -e 'console.log(require(process.argv[1]).pending.length)' "$CODEX_PLAN_DIR/pending.json")"
         [ "$COUNT" -eq 0 ] && break
         node -e 'const fs=require("fs"); const p=require(process.argv[1]); const n=Number(process.argv[3]); if(!Number.isInteger(n)||n<1||n>64)process.exit(2); fs.writeFileSync(process.argv[2],JSON.stringify(p.pending.slice(0,n)),{mode:0o600});' \
-          "$CODEX_PLAN_DIR/pending.json" "$CODEX_BATCH" "${KA_CODEX_DISTILL_BATCH_SIZE:-16}" || { mark_failed 7 'Invalid Codex batch size'; exit 7; }
+          "$CODEX_PLAN_DIR/pending.json" "$CODEX_BATCH" "${KA_CODEX_DISTILL_BATCH_SIZE:-16}" || { mark_failed 7 'Invalid turn batch size'; exit 7; }
         pass=$((pass + 1))
-        printf '[distill-worker] Codex batch %d pending=%d\n' "$pass" "$COUNT" >> "$LOG_PATH"
+        printf '[distill-worker] turn batch %d pending=%d\n' "$pass" "$COUNT" >> "$LOG_PATH"
         run_distill_pass "$SNAPSHOT_OFFSET"
-        [ "$EXIT_CODE" -eq 0 ] || { mark_failed "$EXIT_CODE" 'Codex batch runtime failed'; exit "$EXIT_CODE"; }
-        node "$SNAPSHOT_CLI" pending --plan "$CODEX_PLAN_DIR/plan.json" > "$CODEX_PLAN_DIR/after.json" || { mark_failed 7 'Codex verification failed'; exit 7; }
+        [ "$EXIT_CODE" -eq 0 ] || { mark_failed "$EXIT_CODE" 'turn batch runtime failed'; exit "$EXIT_CODE"; }
+        node "$SNAPSHOT_CLI" pending --plan "$CODEX_PLAN_DIR/plan.json" > "$CODEX_PLAN_DIR/after.json" || { mark_failed 7 'turn verification failed'; exit 7; }
         node -e 'const pending=new Set(require(process.argv[1]).pending);if(require(process.argv[2]).some(j=>pending.has(j)))process.exit(1)' \
-          "$CODEX_PLAN_DIR/after.json" "$CODEX_BATCH" || { mark_failed 7 'Codex batch has unacknowledged snapshots'; exit 7; }
+          "$CODEX_PLAN_DIR/after.json" "$CODEX_BATCH" || { mark_failed 7 'turn batch has unacknowledged snapshots'; exit 7; }
     done
     # Deterministic completion count. The result parser scans changed knowledge
     # files; do not publish only the last model batch statistics as whole-run totals.
     node -e 'const fs=require("fs"),path=require("path"); const p=require(process.argv[1]);const files=p.jobs.map(j=>require(j).file); const changed=kind=>{const d=path.join(process.argv[3],kind);return fs.existsSync(d)?fs.readdirSync(d).filter(f=>f.endsWith(".md")&&fs.statSync(path.join(d,f)).mtimeMs>=Number(process.argv[4])*1000):[]};const c=changed("conversations"),t=changed("topics");fs.writeFileSync(process.argv[2],JSON.stringify({raw_added:files.length,raw_files:files,conversations_updated:c.length,topics_updated:t.length,conversations_files:c,topics_files:t}));' \
       "$CODEX_PLAN_DIR/plan.json" "$STATS_OUT" "$KNOWLEDGE_BASE_PATH" "$START_TS"
-    apply_status_patch "{\"codex_pending\":0,\"codex_batches\":$pass,\"codex_plan\":\"$CODEX_PLAN_DIR/plan.json\"}"
+    if [ "$SOURCE_MODE" = turns ]; then
+        apply_status_patch "{\"turn_batches\":$pass,\"turn_pending_in_plan\":0}"
+    else
+        apply_status_patch "{\"codex_pending\":0,\"codex_batches\":$pass,\"codex_plan\":\"$CODEX_PLAN_DIR/plan.json\"}"
+    fi
 else
 CUR_OFFSET="$(read_cur_offset)"
 if [ "$(( SNAPSHOT_OFFSET - CUR_OFFSET ))" -le "$CHUNK_BYTES" ]; then
@@ -441,8 +460,8 @@ let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
 # message says that a write was denied. For the Codex adapter, the mandatory
 # stats file (or observable KB writes recovered by the parser) is therefore the
 # completion signal. Never turn an unknown/no-write result into false success.
-if [ "$DISTILL_RUNTIME" = "codex" ] && [ "$TIER" = "unknown" ]; then
-    mark_failed 6 "Codex distill completed without mandatory stats or observable KB writes"
+if [ "$USE_SNAPSHOTS" = yes ] && [ "$TIER" = "unknown" ]; then
+    mark_failed 6 "turn distill completed without mandatory stats or observable KB writes"
     exit 6
 fi
 
@@ -497,6 +516,8 @@ PHASE1="$(printf '%s' "$RAW" | cut -d'|' -f5)"
 printf '[distill-worker] success status=%s raw=%s conv=%s topics=%s tier=%s phase1=%s\n' \
     "$FINAL_STATUS" "$RAW_ADDED" "$CONV_UPDATED" "$TOPICS_UPDATED" "$TIER_OUT" "$PHASE1" >> "$LOG_PATH"
 
+# Do not leak the launcher lock to a long-lived retrieval daemon.
+exec 8>&-
 # Sync the configured search index so newly distilled/updated topics show up in
 # kb_search within seconds. Ensure the retrieval daemon is available first: after
 # the one-time missing-index build, distill owns each FTS5 incremental refresh.

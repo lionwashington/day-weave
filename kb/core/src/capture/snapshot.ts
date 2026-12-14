@@ -1,11 +1,11 @@
-import { readFileSync, realpathSync, mkdirSync } from 'node:fs'
+import { readFileSync, realpathSync, mkdirSync, lstatSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { parseFrontmatter, serializeWithFrontmatter } from '../knowledge-store/markdown.js'
 import { atomicUpdateText, textHash } from './atomic-update.js'
 
 export interface CaptureSnapshot {
   schema: 1
-  source: 'codex'
+  source: 'codex' | 'antigravity'
   rawDir: string
   file: string
   id: string
@@ -17,6 +17,7 @@ export interface CaptureSnapshot {
 function rawPath(rawDir: string, file: string): string {
   if (basename(file) !== file || !file.endsWith('.md')) throw new Error('invalid raw basename')
   const root = realpathSync(rawDir)
+  if (!lstatSync(join(root, file)).isFile()) throw new Error('unsafe raw entry')
   const path = realpathSync(join(root, file))
   if (dirname(path) !== root) throw new Error('raw path escapes root')
   return path
@@ -24,10 +25,10 @@ function rawPath(rawDir: string, file: string): string {
 
 export function createCaptureSnapshot(rawDir: string, file: string, job: string): CaptureSnapshot {
   const { data, content } = parseFrontmatter(readFileSync(rawPath(rawDir, file), 'utf8'))
-  if (data.source !== 'codex') throw new Error('snapshot command only accepts Codex captures; use the Claude workflow for Claude')
+  if (data.source !== 'codex' && data.source !== 'antigravity') throw new Error('expected a turn capture')
   if (typeof data.id !== 'string' || !data.id) throw new Error('missing capture id')
   const body = content.trim()
-  const snapshot: CaptureSnapshot = { schema: 1, source: 'codex', rawDir: realpathSync(rawDir), file,
+  const snapshot: CaptureSnapshot = { schema: 1, source: data.source, rawDir: realpathSync(rawDir), file,
     id: String(data.id), body, hash: textHash(body), processedPrefix: Number(data.distilled_message_count ?? 0) }
   if (!Number.isSafeInteger(snapshot.processedPrefix) || snapshot.processedPrefix < 0 || snapshot.processedPrefix > body.split(/^## (?:User|Assistant)$/m).length - 1)
     throw new Error('invalid processed prefix')
@@ -41,7 +42,7 @@ export function createCaptureSnapshot(rawDir: string, file: string, job: string)
 
 export function acknowledgeCaptureSnapshot(job: string, topics: string[]): { status: 'acknowledged' | 'unchanged' | 'conflict'; complete: boolean } {
   const snapshot = JSON.parse(readFileSync(job, 'utf8')) as CaptureSnapshot
-  if (snapshot.schema !== 1 || snapshot.source !== 'codex' || typeof snapshot.body !== 'string' || textHash(snapshot.body) !== snapshot.hash)
+  if (snapshot.schema !== 1 || !['codex','antigravity'].includes(snapshot.source) || typeof snapshot.body !== 'string' || textHash(snapshot.body) !== snapshot.hash)
     throw new Error('invalid capture snapshot')
   if (!Array.isArray(topics) || topics.some(t => typeof t !== 'string')) throw new Error('invalid topics')
   let status: 'acknowledged' | 'unchanged' | 'conflict' = 'conflict'
@@ -51,7 +52,7 @@ export function acknowledgeCaptureSnapshot(job: string, topics: string[]): { sta
     if (raw === null) return null
     const { data, content } = parseFrontmatter(raw)
     const current = content.trim()
-    if (data.source !== 'codex' || String(data.id) !== snapshot.id ||
+    if (data.source !== snapshot.source || String(data.id) !== snapshot.id ||
       (current !== snapshot.body && !current.startsWith(snapshot.body + '\n\n## '))) {
       status = 'conflict'; return null
     }

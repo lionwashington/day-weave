@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync,symlinkSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync,symlinkSync,readdirSync} from 'node:fs'
 import {spawn,execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
@@ -25,6 +25,10 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     const ka=join(dir,'ka'),pol=join(ka,'config/antigravity-tools')
     mkdirSync(pol,{recursive:true,mode:0o700});mkdirSync(join(ka,'kb'),{recursive:true})
     symlinkSync(fileURLToPath(new URL('../../kb/ops',import.meta.url)),join(ka,'kb/ops'))
+    if(process.env.KA_TEST_TURN_ROOT){
+      symlinkSync(join(process.env.KA_TEST_TURN_ROOT,'kb/core'),join(ka,'kb/core'))
+      writeFileSync(join(ka,'config/config.yaml'),'channels: {capture: [fixture]}\nknowledge_base_path: '+JSON.stringify(join(work,'memory'))+'\n')
+    }
     const policyFile=join(pol,normal?'.default.json':'fixture.json')
     writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{peerShell:true,peerReplies:{fixture:['other-mate']}}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
     mkdirSync(join(ka,'kb/skills/daily-brief'),{recursive:true})
@@ -108,6 +112,17 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     }finally{await other.close();await tools.close();writeFileSync(join(work,'finish-turn'),'1')}
     const finals=()=>vendor.sent().filter((m:any)=>m.text.includes('first:gemini-b'))
     assert.equal(await tg.waitFor(()=>finals().length>0,10000),true)
+    if(process.env.KA_TEST_TURN_ROOT){
+      const raw=join(work,'memory/raw')
+      assert.ok(await tg.waitFor(()=>existsSync(raw)&&readdirSync(raw).some(n=>n.endsWith('.md')),5000))
+      const files=readdirSync(raw).filter(n=>n.endsWith('.md'))
+      assert.equal(files.length,1)
+      const captured=readFileSync(join(raw,files[0]),'utf8')
+      assert.match(captured,/source: antigravity/)
+      assert.match(captured,/hello/)
+      assert.match(captured,/first:gemini-b/)
+      assert.doesNotMatch(captured,/Workshop:|skill_list|SYNTHETIC-one/)
+    }
     await new Promise(ok=>setTimeout(ok,350));assert.equal(finals().length,1)
     if(kind==='lark')assert.match(daemon.apiCalls(),/cardkit/)
     const active=await status();assert.equal(active.runtime_targets.find((t:any)=>t.name==='fixture').runtime,'antigravity')
@@ -139,6 +154,12 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
       assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text.includes('Google 要求本人验证')),8000))
       assert.ok(consoleOutput.includes('[waiting]'))
       assert.ok(!vendor.sent().some((m:any)=>JSON.stringify(m).includes('SYNTHETIC-one')))
+    }
+    if(process.env.KA_TEST_TURN_ROOT){
+      const raw=join(work,'memory/raw'),notes=()=>readdirSync(raw).filter(n=>n.endsWith('.md'))
+      assert.equal(notes().length,1,'verification challenge must not be captured')
+      child.stdin!.write('synthetic-console-turn\n')
+      assert.ok(await tg.waitFor(()=>notes().some(f=>readFileSync(join(raw,f),'utf8').includes('synthetic-console-turn')),6000))
     }
     if(kind==='telegram'){
       const doc=async(bytes:Buffer,name='paper.pdf',kind='document')=>{
@@ -184,6 +205,13 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
       if(scenario==='timeout')assert.doesNotMatch(visible.join(''),/已拒绝/)
     }
     await check('brief','BOARD_OK; MAIL_UNAVAILABLE; CALENDAR_UNAVAILABLE')
+    if(process.env.KA_TEST_TURN_ROOT){
+      const raw=join(work,'memory/raw')
+      for(const f of readdirSync(raw).filter(f=>f.endsWith('.md')))
+        assert.doesNotMatch(readFileSync(join(raw,f),'utf8'),/Original attachments in|Attachment data \(in original order\)|Telegram original files|SYNTHETIC-one/)
+      // A broken optional KB must not block subsequent model replies.
+      writeFileSync(join(ka,'config/config.yaml'),'channels: {capture: [fixture]}\nknowledge_base_path: '+JSON.stringify(board)+'\n')
+    }
     await check('blank','模型未返回正文')
     await check('deny','本地控制台已拒绝','deny')
     await check('partial','PARTIAL_OK','deny')

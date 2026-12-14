@@ -2,6 +2,8 @@ import {createServer} from 'node:http'
 import {paneConsole,safe} from './pane-console.mjs'
 import {realpath,stat,mkdir,readFile,chmod,unlink} from 'node:fs/promises'
 import {join,resolve,isAbsolute} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {existsSync} from 'node:fs'
 import {createHash,randomUUID} from 'node:crypto'
 import {connect,withMate} from './adapter.mjs'
 import {channelWorkflowRule,normalWorkflowRule} from './workflow-guides.mjs'
@@ -155,7 +157,7 @@ try {
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
-    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName) {
+    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0) {
       if(frozen||closing||busy)abort('busy')
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
       ui.write('['+source+']'+(ui.show()?' '+(Array.isArray(input)?input.find(x=>x.type==='text')?.text||'[media]':input):' (private)'))
@@ -214,7 +216,19 @@ try {
           await generate(composeBriefGuide(clock))
         }
         if(cancelled||closing)abort('cancelled')
-        return finish()
+        const answer=finish()
+        // Use only the pre-guide user text. The channel supplies its original
+        // length before attaching any file manifests, extracted text or images.
+        const user=source==='pane'?input:source==='channel'&&Number.isSafeInteger(captureLength)&&captureLength>0
+          ? input[0].text.slice(0,captureLength) : ''
+        const module=join(ka,'kb/core/dist/capture-turn-cli.js')
+        if(user&&body.trim()&&!looksLikeChallenge(body)&&existsSync(module)){
+          try{
+            const {recordTurn}=await import(pathToFileURL(module).href)
+            await recordTurn({mate:name,source:'antigravity',session:id,turn:turnKey,user,assistant:body})
+          }catch{ui.write('[kb] capture failed; check ka kb capture status')}
+        }
+        return answer
       }catch(err){
         if(err.message==='provider_verification_required'){
           ui.end();ui.write('[waiting] Google 要求本人验证；本轮未完成，未自动重试。')
@@ -296,7 +310,7 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false}=JSON.parse(s)
+        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -318,7 +332,7 @@ try {
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength)
         })
         return finish(200,{kind:'final',text:answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}

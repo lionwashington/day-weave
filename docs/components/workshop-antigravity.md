@@ -177,8 +177,11 @@ controller keeps its lock. If the YAML changed concurrently, inspect/reconcile
 before recovery. Do not delete a hold, an ambiguous delivery, a native binding
 or a workspace file as a shortcut. Antigravity with an orphaned native lock
 fails closed rather than stealing a potentially active session. No automatic
-conversation handoff, Antigravity KB capture, or import of Codex credentials,
+conversation handoff or import of Codex credentials,
 plugins or global tool settings is performed by this adapter.
+
+The host can [capture completed turns](kb-turn-capture.md) for explicitly
+allowed mates, independently of MCP tools. It does not export native history.
 
 ## Daily tools for a mate
 
@@ -297,7 +300,7 @@ Do not delete the native session.
   `pdfPython` and named top-level workspace folders in `documents`. Only bounded
   PDF text pages are returned (no OCR); absolute paths, traversal and symlinks are
   rejected. Native shell/files replace Codex exec/apply_patch, not its API/handles.
-  Desktop-only node_repl, Codex plugins, conversation capture, and media
+  Desktop-only node_repl, Codex plugins, capture permission, and media
   transcription are not implied by registering MCP.
 
 Validation: `labs/antigravity-acp/daily-sandbox.sh` runs offline contracts.

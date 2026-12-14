@@ -32,8 +32,8 @@ Execute knowledge distillation on unprocessed conversations.
 
 #### Background mode (default)
 
-1. Spawn `ka kb distill --background`. The KB launcher resolves the canonical main transcript for the configured runtime and current workspace; do not guess a transcript by global modification time.
-2. For an explicit recovery/debug run only, pass `--jsonl <abs-path> --session-id <id>`.
+1. Inspect `ka kb capture status --json` separately from retrieval. In turn mode the launcher plans the configured mates across sessions and runtimes, not the last Codex main.thread. Report unseen/stale sources as unverified coverage (idle is possible). No pending work is NOT proof of successful capture. Spawn `ka kb distill --background`.
+2. Only for authorized legacy recovery, pass `--jsonl <abs-path> --session-id <id>`. Never guess ownership by cwd or newest transcript. Never scrape an Antigravity profile.
 3. Capture the one-line stdout (`distill-bg: pid=N log=PATH status=STATEFILE snapshot=BYTES`) and surface it to the user.
 4. Done — do NOT execute Phase 0/1 yourself; the worker process handles them.
 5. If launching exits non-zero, inspect `ka kb distill status` first. An existing live worker is not a reason to start a second distiller. Use foreground recovery only after confirming no worker is active and resolving the launch failure.
@@ -49,12 +49,13 @@ To inspect a running or finished worker later, use `ka kb distill status` (or `k
 
 **Workflow:**
 
-**Choose the source protocol first.** Codex Stop capture already persists per-turn
-raws. Its progress is acknowledged immutable snapshots, **not** the legacy
+**Choose the source protocol first.** For Workshop `turns`, use the background
+worker; never scan raw/ or use a native reader to reconstruct a mate's history.
+Codex and Antigravity persist per-turn raws. Progress is acknowledged immutable snapshots, **not** the legacy
 `last_parsed_offset` cursor. Claude Code retains the reader/cursor workflow below.
 Never advance a Claude cursor to claim Codex knowledge was saved.
 
-**Codex foreground recovery:** resolve the canonical main thread and its rollout,
+**Legacy Codex foreground recovery only:** confirm the exact authorized thread and its rollout,
 then create a private job directory under the runtime state directory. Use
 `capture-snapshot-cli.js plan --raw-dir <raw-dir> --session <thread-id>
 --upper <rollout-size-in-bytes> --dir <new-private-directory>` to fix the pending
@@ -71,7 +72,7 @@ be reported, not forced past. Missing-message recovery is a separate audited
 operation using the normal runtime reader, not a routine full-rollout scan.
 
 **Phase 0 — Claude Code only: Capture current session to raw/ (incremental)**
-1. Find the current runtime's canonical transcript: Claude Code uses its project JSONL; Codex uses the canonical thread rollout under `$CODEX_HOME/sessions`. Never select the newest transcript across unrelated working directories.
+1. Use Claude Code's project JSONL. Never select the newest transcript across unrelated working directories.
 2. Check if this session is already captured in `raw/` (by matching `session_id` in frontmatter).
 3. **Always use the `ka-jsonl-reader` CLI** to extract messages — do NOT read the jsonl yourself (jsonl can reach 50MB+ and re-reading wastes tokens; the CLI does incremental seek-read in Node).
 
@@ -125,10 +126,10 @@ operation using the normal runtime reader, not a routine full-rollout scan.
    Body: append `markdownDelta` to existing body (or replace on fallback). Each batch is delimited by `<!-- batch N @ timestamp -->` for human review.
 
 **Phase 1 — Process raw → conversations + topics**
-For Codex, apply these knowledge-quality rules only to the selected snapshot jobs;
+For turn sources, apply these knowledge-quality rules only to the selected snapshot jobs;
 do not expand the run to unrelated raw files or re-capture the rollout.
 5. Read the knowledge base config from `~/.knowledge-assistant/config/config.yaml`
-6. Read all unprocessed raw files from `raw/` directory (files with `distilled: false` in frontmatter)
+6. Read the selected job delta only. A legacy Claude pass may process authorized Claude records; it must never process `turn-*.md`.
 7. If no unprocessed content, report "Nothing to distill" and exit
 8. Read existing topics via `kb_list_topics` MCP tool
 9. For each unprocessed conversation, analyze its content and extract knowledge:
@@ -195,7 +196,7 @@ do not expand the run to unrelated raw files or re-capture the rollout.
 
     Idempotent: re-running the CLI on an already-small file is a no-op. TL;DR is preserved only in the main file; part files include a `← [[YYYY-MM-DD]] (main file has TL;DR)` back-link.
 
-12. For Claude raws, update frontmatter: set `distilled: true` and list matched topics. For Codex raws, use only the snapshot acknowledgement above; never directly mark them distilled.
+12. For Claude raws, update frontmatter: set `distilled: true` and list matched topics. For Codex and Antigravity raws, use only snapshot acknowledgement; never directly mark them distilled.
 13. Report: how many conversations processed, which topics updated, any new topic suggestions, and any part-split actions (e.g. "2026-05-26 daily split into part1+part2 at line 612").
 
 **Important:** You (the terminal tool) ARE the LLM. Read the conversations, understand the content, and write the distilled knowledge directly. Do not call any external API.

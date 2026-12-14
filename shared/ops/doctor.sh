@@ -92,6 +92,13 @@ else
     hint "$(ka_recovery_hint kb)"
 fi
 
+if ka_kb_enabled && [ -f "$KA_HOME/kb/core/dist/capture-turn-cli.js" ]; then
+    if ! node "$KA_HOME/kb/core/dist/capture-turn-cli.js" doctor >/dev/null 2>&1; then
+        note_warn "KB capture: review policy or freshness (idle mates can be stale)"
+        hint "ka kb capture status; ka kb distill status"
+    fi
+fi
+
 # 4. workshop session + per-pane invariants
 if tmux_has_session "$SESSION" 2>/dev/null; then
     pc="$(tmux_pane_count "$SESSION")"

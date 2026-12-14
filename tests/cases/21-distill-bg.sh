@@ -37,7 +37,7 @@ fi
 grep -q '"status": "failed"' "$TMP/broken-state/distill-current.json"
 grep -q 'exited before startup handshake' "$TMP/broken-state/distill-current.json"
 
-# --- 1b. Scheduled Codex run resolves Workshop's canonical main thread ------
+# --- 1b. Legacy opt-in still resolves Workshop's canonical main thread ------
 CODEX_HOME_TEST="$TMP/codex-home"
 THREAD_ID="019f0000-0000-7000-8000-000000000001"
 mkdir -p "$TMP/state/codex-app-servers" "$CODEX_HOME_TEST/sessions/2026/07/20"
@@ -47,12 +47,13 @@ CODEX_JSONL="$CODEX_HOME_TEST/sessions/2026/07/20/rollout-$THREAD_ID.jsonl"
     printf '%s\n' '{"timestamp":"2026-07-20T01:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"hello from Codex"}}'
     printf '%s\n' '{"timestamp":"2026-07-20T01:00:01Z","type":"event_msg","payload":{"type":"agent_message","message":"hello back"}}'
 } > "$CODEX_JSONL"
-out="$(KA_HOME="$REPO" KA_STATE_DIR="$TMP/state" KA_DISTILL_RUNTIME=codex \
+printf 'distiller: {runtime: codex, source: legacy}\n' > "$TMP/config.yaml"
+out="$(KA_HOME="$REPO" KA_CONFIG="$TMP/config.yaml" KA_STATE_DIR="$TMP/state" KA_DISTILL_RUNTIME=codex \
     CODEX_HOME="$CODEX_HOME_TEST" WORKSPACE_CWD="$TMP" \
     bash "$REPO/kb/ops/distill-bg.sh" --dry-run)"
 echo "$out" | grep -q "session_id=$THREAD_ID"
 echo "$out" | grep -q "jsonl=.*rollout-$THREAD_ID.jsonl"
-echo "$out" | grep -q "snapshot.count=2"
+echo "$out" | grep -q "snapshot.count=0" # Codex snapshot is byte bounded, not a transcript scan
 
 # --- 2. Distill-status with no state file ------------------------------------
 HOME_BAK="$HOME"
