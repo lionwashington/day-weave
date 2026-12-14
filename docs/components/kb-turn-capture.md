@@ -118,7 +118,11 @@ The batch adapter requires a Codex CLI with JSON output schemas, read-only
 sandbox and tool disabling. Each lane first checks exact row coverage. A
 missing or duplicate ID invalidates the whole response. With an intact ID
 map, valid rows are checkpointed under private state and only rejected
-rows are retried. A rejected group is split in half; each lane has a
+rows are retried. A rejected skip (unproven match or nonliteral noise)
+gets a fresh extraction restricted to review notes with no topic. Only a
+valid, saved review can be acknowledged; never relabel an invalid reply.
+Retries carry per-row validation hints, never previous model output.
+Repeatedly rejected groups are split in half; each lane has a
 budget of seven extraction calls per wave, including its first call.
 The executor's bounded transport retries are separate. Authentication,
 tool use or an exhausted transport failure do not fan out into smaller

@@ -33,8 +33,14 @@ if(process.env.SIMULATE==='retry'&&!fs.existsSync(state+'retry')){
 if(process.env.SIMULATE==='missing')records.pop()
 if(process.env.SIMULATE==='retry')console.log(JSON.stringify({type:'error',message:'Reconnecting... 2/5 (broken stream)'}))
 if(process.env.SIMULATE==='fatal')console.log(JSON.stringify({type:'error',message:'authentication failed'}))
-const rows=records.map(({id,text})=>{
+const rows=records.map(({id,text,repair})=>{
   assert(text.includes('PRIVATE_FIXTURE'))
+  if(process.env.SIMULATE==='repair-evidence'){
+    if(!repair)return {id,notes:[{kind:'known',topic:'garden',detail:'NO_QUOTE_FIXTURE',brief:'Trial',anchor:'events'}]}
+    assert.match(repair,/exact supporting quote.*only kind review/)
+    assert(!prompt.includes('NO_QUOTE_FIXTURE'))
+    return {id,notes:[{kind:'review',topic:'',detail:'Check the planting dates',brief:'Trial',anchor:'events'}]}
+  }
   if (process.env.SIMULATE==='one-bad' && text.includes('PRIVATE_FIXTURE 2'))
     return {id,notes:[{topic:'',kind:'noise',detail:'PRIVATE_FIXTURE',brief:'Trial',anchor:'events'}]}
   return {id,notes:[{topic:'garden',kind:'fact',detail:'Water the garden',brief:'Trial',anchor:'events'}]}
@@ -121,4 +127,14 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
   assert.equal(last.raw_added,1)
   assert.equal(last.progress.total,1)
   assert.equal(read('memory/topics/garden.md').match(/\[\[lane-\d\]\]/g).length,6)
+  const prior=read('memory/topics/garden.md')
+  writeFileSync(at('memory/raw/review.md'),
+    '---\nid: review\nsource: codex\ntimestamp: 2025-01-03T12:00:00Z\ndistilled: false\nmetadata: {codex_session_id: test, rollout_end_offset: 30}\n---\n## User\n\nGarden PRIVATE_FIXTURE\n')
+  const fixed=run('repair-evidence')
+  assert.equal(fixed.progress.retries,1)
+  assert.equal(fixed.progress.reviews,1)
+  assert.equal(fixed.raw_added,1)
+  assert.equal(read('memory/topics/garden.md'),prior)
+  assert.match(read('memory/pending-topics/2025-01-03-review.md'),/Check the planting dates/)
+  assert.doesNotMatch(read('state/log'),/NO_QUOTE_FIXTURE/)
 })

@@ -98,7 +98,7 @@ async function main([dir,root,status]:string[]) {
   let run: Extract|undefined
   let previous=''
   const result=await drain(join(dir,'plan.json'),root,limits,
-    (jobs,context)=>(run??=codexExtractor(dir))(jobs,context), progress=>{
+    (jobs,context,repair)=>(run??=codexExtractor(dir))(jobs,context,repair), progress=>{
       atomicUpdateText(status,old=>{
         if (!old) throw Error('status missing')
         const data=JSON.parse(old)

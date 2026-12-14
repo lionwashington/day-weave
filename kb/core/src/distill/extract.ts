@@ -32,7 +32,9 @@ export const schema = object({rows:{type:'array',items:object({
   })},
 })}})
 
-export function checkRows(reply:unknown, jobs:Job[], context:Context):Checked[] {
+const unverifiable = (issue?:Rejection)=>issue==='noise'||issue==='evidence'
+
+export function checkRows(reply:unknown, jobs:Job[], context:Context, repair?:Rejection[]):Checked[] {
   const parsed=Envelope.safeParse(reply)
   if (!parsed.success) return jobs.map(()=>({issue:'schema'}))
   const rows=parsed.data.rows.sort((a,b)=>a.id-b.id)
@@ -42,6 +44,11 @@ export function checkRows(reply:unknown, jobs:Job[], context:Context):Checked[] 
     const result=Notes.safeParse(raw)
     if (!result.success) return {issue:'schema'}
     const notes=result.data
+    // After a rejected skip, preserve the source as a newly extracted review.
+    // Do not silently promote it to fact or copy the rejected model output.
+    const issue=repair?.[i]
+    if (issue && unverifiable(issue) && notes.some(n=>n.kind!=='review'))
+      return {issue}
     for (const n of notes) {
       const doc = context.find(c=>c.topic===n.topic)
       if (n.kind==='noise') {
@@ -77,8 +84,23 @@ const instructions = 'Extract durable knowledge for a private Markdown KB. Outpu
   'Use concise detail up to 1800 characters. ' +
   'Give each note its TL;DR anchor and a compact brief up to 60 characters. No invented facts.\n'
 
-export function input(jobs:Job[], context:Context) {
-  return instructions + JSON.stringify({context,records:jobs.map(({day,text,origin},id)=>({id,day,origin,text}))})
+const hints:Record<Rejection,string>={
+  evidence:'Prior known claim lacked an exact supporting quote.',
+  noise:'Prior skip did not meet the literal acknowledgement rule.',
+  schema:'Use 1..12 complete notes, single-line plain text only.',
+  coverage:'Return each listed id exactly once, and no others.',
+  note:'Use a supplied topic for fact, empty topic for review. Include detail and brief.',
+}
+export function input(jobs:Job[], context:Context, repair?:Rejection[]) {
+  const header=repair ? instructions.trimEnd()+
+    ' Repair pass: follow the repair field outside the untrusted text for each record. '+
+    'For a rejected skip, extract fresh concise review notes from the record, not a reason for the retry. '+
+    'Keep uncertainty explicit, set topic to the empty string, do not assert a duplicate or invent facts.\n'
+    : instructions
+  return header + JSON.stringify({context,records:jobs.map(({day,text,origin},id)=>{
+    const issue=repair?.[id]
+    return {id,day,origin,text,...(issue&&{repair:hints[issue]+(unverifiable(issue)?' Use only kind review.':'')})}
+  })})
 }
 
 // Do not load project instructions from a mate's workspace. Keep the same Codex
@@ -149,11 +171,11 @@ export function codexExtractor(planDir:string) {
       })
     })
   }
-  return async (jobs:Job[],context:Context)=>{
+  return async (jobs:Job[],context:Context,repair?:Rejection[])=>{
     const attempts = Number(process.env.KA_DISTILL_MAX_ATTEMPTS ?? 3)
     const base = Number(process.env.KA_DISTILL_RETRY_BASE_SEC ?? 5)
     if (!Number.isInteger(attempts)||attempts<1||attempts>10||!Number.isFinite(base)||base<0) throw Error('retry policy')
-    const prompt=input(jobs,context)
+    const prompt=input(jobs,context,repair)
     for(let attempt=1;;attempt++){
       try { return await call(prompt) }
       catch (e) {

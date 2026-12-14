@@ -117,13 +117,18 @@ test('altered raw cannot be silently committed',async()=>{
 test('retry only rejected notes, split an untrustworthy envelope, report safe codes',async()=>{
   const {plan,root}=setup(4)
   const counts:number[]=[],events:string[]=[]
-  const res=await drain(plan,root,{...limits,size:4},async jobs=>{
+  const res=await drain(plan,root,{...limits,size:4},async (jobs,_context,repair)=>{
     counts.push(jobs.length)
+    if(counts.length===4){
+      expect(repair).toEqual(['evidence'])
+      return {rows:[{id:0,notes:[{...fact(),kind:'review',topic:''}]}]}
+    }
     if(counts.length===1) return {rows:jobs.map((_,id)=>({id:0,notes:[fact()]}))}
     return {rows:jobs.map((_,id)=>({id,notes:[counts.length===2&&id===0?{...fact(),kind:'known',detail:'UNTRUSTED_TEXT'}:fact()]}))}
   },p=>events.push(JSON.stringify(p)))
   expect(counts).toEqual([4,2,2,1])
   expect(res.acknowledged).toBe(4)
+  expect(res.reviews).toBe(1)
   expect(res.retries).toBe(3)
   expect(events.join()).toMatch(/coverage/)
   expect(events.join()).toMatch(/evidence/)
