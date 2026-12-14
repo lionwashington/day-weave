@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import {
   appendFileSync,
   mkdirSync,
@@ -97,4 +97,48 @@ test('built Stop hook incrementally captures a tail turn and emits JSON stdout',
   assert.match(saved, /Synthetic E2E answer/)
   const read = Number(saved.match(/rollout_bytes_read:\s*(\d+)/)?.[1])
   assert.ok(read > 0 && read < 256 * 1024, `unexpected bytes read: ${read}`)
+})
+
+test('Stop and audited reader accept response-only turns; mixed encodings do not duplicate or leak context', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ka-codex-formats-'))
+  roots.push(root)
+  const config = join(root, 'config.yaml')
+  writeFileSync(config, [
+    'knowledge_base_path: ' + JSON.stringify(root),
+    'state_dir: ' + JSON.stringify(root),
+    'channels: {capture: [alpha]}',
+  ].join('\n'))
+  const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+  const file = join(root, 'rollout.jsonl')
+  const event = (type, turn_id, message, phase) => ({type:'event_msg', payload:{type, turn_id, message, phase}})
+  const item = (role, text, phase) => ({type:'response_item', payload:{type:'message', role, phase,
+    content:[{type:role === 'user'?'input_text':'output_text', text}, {type:'input_image', image_url:'OMIT-media'}]}})
+  const records = [
+    item('user','OMIT-before'),
+    event('task_started','A'),
+    item('user','# AGENTS.md instructions for OMIT-instructions'),
+    item('user','<environment_context>OMIT-env</environment_context>'),
+    item('developer','OMIT-dev'), item('user','sample question\n\nLocal attachment path: OMIT-path'),
+    item('assistant','OMIT-progress','commentary'), event('agent_message','A','OMIT-event-progress','commentary'),
+    {type:'response_item',payload:{type:'function_call_output',output:'OMIT-tool'}},
+    item('assistant','sample answer','final_answer'),
+    event('task_complete','A'),
+    event('task_started','B'), event('user_message','B','sample question'),
+    item('user','OMIT-duplicate'), item('assistant','second answer','final_answer'),
+    event('agent_message','B','second answer'), event('task_complete','B'),
+  ]
+  writeFileSync(file, records.map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const result = await runHook(join(dist,'hooks','capture-hook.js'), {
+    session_id:'test',turn_id:'A',transcript_path:file,hook_event_name:'Stop',cwd:root,
+  }, {KA_HOME:root,KA_CONFIG_DIR:root,KA_STATE_DIR:root,KA_CONFIG:config,KA_CHANNEL:'alpha'})
+  assert.equal(result.code,0,result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout),{})
+  const raw = join(root,'raw')
+  const [saved] = readdirSync(raw)
+  const content = readFileSync(join(raw,saved),'utf8')
+  assert.match(content,/sample question\n\n## Assistant\n\nsample answer/)
+  assert.doesNotMatch(content,/OMIT|second answer/)
+  const audit = JSON.parse(execFileSync(process.execPath, [join(dist,'rollout-reader-cli.js'),
+    '--jsonl',file,'--format','json'], {encoding:'utf8'}))
+  assert.deepEqual(audit.messages.map(m=>m.content),['sample question','sample answer','sample question','second answer'])
 })

@@ -13,6 +13,11 @@ the executor; choosing Codex does not mean selecting its last main.thread.
   host after ACP success (also covers the console). Do not use polling, profile
   scraping, tool traces, thought streams, binary attachments or an additional
   daemon. Never replay an inference on capture failure.
+- The native Codex Stop reader and the explicit recovery reader handle both
+  message events and response-only logs. Within each task, prefer events per
+  role, otherwise use user input text and final assistant output text only.
+  Exclude commentary, environment instructions and media. Recovery counts
+  unmatched text against raw records, not missing facts in distilled topics.
 - Stable identity = SHA-256 of [mate, runtime, session, turn]. Two observations
   of a Codex turn share a file, including across midnight. Different threads,
   runtimes and mates cannot alias. Raw Markdown is the durable record under

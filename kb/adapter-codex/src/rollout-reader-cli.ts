@@ -1,5 +1,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import type { ConversationMessage } from '@ka/core'
+import { StringDecoder } from 'node:string_decoder'
+import { VisibleTurn, type RolloutRecord } from './visible-turn.js'
 
 interface Args {
   jsonl: string
@@ -37,30 +39,22 @@ function parseArgs(argv: string[]): Args {
   return args as Args
 }
 
-function extract(line: string): ConversationMessage | null {
-  try {
-    const record = JSON.parse(line) as {
-      timestamp?: string
-      type?: string
-      payload?: { type?: string; message?: unknown }
-    }
-    if (record.type !== 'event_msg') return null
-    if (record.payload?.type !== 'user_message' && record.payload?.type !== 'agent_message') return null
-    if (typeof record.payload.message !== 'string' || !record.payload.message.trim()) return null
-    return {
-      role: record.payload.type === 'user_message' ? 'user' : 'assistant',
-      content: record.payload.message,
-      timestamp: record.timestamp ?? '',
-    }
-  } catch {
-    return null
-  }
-}
-
 function scan(path: string, start: number, end: number): ConversationMessage[] {
   if (end <= start) return []
   const fd = openSync(path, 'r')
   const messages: ConversationMessage[] = []
+  const decoder = new StringDecoder('utf8')
+  const visible = new VisibleTurn()
+  let active = start > 0
+  function consume(line: string) {
+    let r: RolloutRecord
+    try { r = JSON.parse(line) } catch { return }
+    if (!r) return
+    if (r.type === 'event_msg' && ['task_started','task_complete','turn_aborted'].includes(r.payload?.type ?? '')) {
+      visible.flush(messages)
+      active = r.payload?.type === 'task_started'
+    } else if (active || r.type === 'event_msg') visible.add(r)
+  }
   let position = start
   let leftover = ''
   try {
@@ -69,19 +63,14 @@ function scan(path: string, start: number, end: number): ConversationMessage[] {
       const buffer = Buffer.alloc(length)
       const bytesRead = readSync(fd, buffer, 0, length, position)
       if (bytesRead === 0) break
-      const lines = (leftover + buffer.toString('utf8', 0, bytesRead)).split('\n')
+      const lines = (leftover + decoder.write(buffer.subarray(0, bytesRead))).split('\n')
       leftover = lines.pop() ?? ''
-      for (const line of lines) {
-        const message = extract(line.trim())
-        if (message) messages.push(message)
-      }
+      for (const line of lines) consume(line)
       position += bytesRead
     }
     // The snapshot may end exactly after a complete record without a newline.
-    if (leftover.trim()) {
-      const message = extract(leftover.trim())
-      if (message) messages.push(message)
-    }
+    if (leftover.trim()) consume(leftover + decoder.end())
+    visible.flush(messages)
   } finally {
     closeSync(fd)
   }

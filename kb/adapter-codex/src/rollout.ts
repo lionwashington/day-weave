@@ -1,20 +1,10 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import type { ConversationMessage } from '@ka/core'
+import { VisibleTurn, type RolloutRecord } from './visible-turn.js'
 
 const TAIL_READ_CHUNK = 64 * 1024
 const FORWARD_READ_CHUNK = 1024 * 1024
 const DEFAULT_MAX_LOOKBACK = 64 * 1024 * 1024
-
-interface RolloutRecord {
-  timestamp?: string
-  type?: string
-  payload?: {
-    type?: string
-    message?: unknown
-    phase?: string
-    turn_id?: string
-  }
-}
 
 export interface CodexRollout {
   turnId?: string
@@ -116,6 +106,7 @@ function scanTurn(
 ): { messages: ConversationMessage[]; malformedLines: number; bytesRead: number; turnId?: string } {
   let foundTurn: string | undefined
   const messages: ConversationMessage[] = []
+  const visible = new VisibleTurn()
   let malformedLines = 0
   let bytesRead = 0
   let position = startOffset
@@ -135,6 +126,7 @@ function scanTurn(
     }
     const payload = record.payload
     if (record.type === 'event_msg' && payload?.type === 'task_started') {
+      visible.flush(messages)
       foundTurn ??= payload.turn_id
       if (sawStart && turnId !== undefined && payload.turn_id !== turnId) done = true
       sawStart = true
@@ -144,14 +136,7 @@ function scanTurn(
       if (turnId === undefined || payload.turn_id === turnId) done = true
       return
     }
-    if (record.type !== 'event_msg' || done) return
-    if (payload?.type !== 'user_message' && payload?.type !== 'agent_message') return
-    if (typeof payload.message !== 'string' || !payload.message.trim()) return
-    messages.push({
-      role: payload.type === 'user_message' ? 'user' : 'assistant',
-      content: payload.message,
-      timestamp: typeof record.timestamp === 'string' ? record.timestamp : '',
-    })
+    if (!done) visible.add(record)
   }
 
   while (position < endOffset && !done) {
@@ -174,6 +159,7 @@ function scanTurn(
     position += count
   }
   if (!done && leftover.length) consume(leftover)
+  visible.flush(messages)
   return { messages, malformedLines, bytesRead, turnId: foundTurn }
 }
 
