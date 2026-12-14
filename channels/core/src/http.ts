@@ -239,7 +239,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   app.post(['/api/runtimes/codex/:name/session-switch','/api/runtimes/active/:name/session-switch'], async (req, res) => {
     if (!runtimeManager) { res.status(503).json({ ok: false }); return }
     try {
-      const result = await runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), String(req.body?.action ?? ''), req.body?.thread_id, req.body?.cwd,req.body?.next_runtime)
+      const result = await runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), String(req.body?.action ?? ''), req.body?.thread_id, req.body?.cwd,req.body?.next_runtime,req.body?.hold_id)
       res.json({ ok: true, result })
     } catch (error: any) { res.status(409).json({ ok: false, error: error.message }) }
   })

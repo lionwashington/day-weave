@@ -190,10 +190,12 @@ After an upgrade timeout, inspect the installer before repeating `restart`;
 an explicit restart stops that mate's process group, including its installer.
 
 For unattended Workshop hosts, use the [two independent cron jobs](components/workshop-updates.md)
-for Codex and Antigravity. Each runtime opts in independently; only Codex suppresses startup
-checks for Workshop Codex only. The worker defers busy mates, installs once,
-then verifies each eligible pane and its original Channel binding before moving
-on. A failed operation stops automatic retries; `ka workshop upgrade --recover --execute` reconciles the interrupted step only. Neither a KA install
+for Codex and Antigravity. Deploy the matching Channel daemon before opting in
+each runtime. Only Workshop Codex launches suppress startup checks. The worker
+defers busy mates, installs once per binary, verifies the original binding and
+restores pane input after Channel accepts the queue, without waiting for model
+completion. An interrupted operation stops automatic retries;
+`ka workshop upgrade --recover --execute` reconciles that step only. Neither a KA install
 nor a version check enables this feature.
 
 Hook-review modals cannot count as ready. The launcher's existing one-off hook

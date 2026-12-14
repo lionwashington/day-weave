@@ -1,11 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs'
+import {createServer} from 'node:http'
+import {createHash} from 'node:crypto'
+import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {checkRelease, runUpgrade} from '../workshop/ops/runtimes/auto-update.mjs'
 import {latest as codexLatest} from '../workshop/ops/runtimes/codex/update.mjs'
-import {latest as agyLatest} from '../workshop/ops/runtimes/antigravity/update.mjs'
+import {adapter as agyAdapter, latest as agyLatest} from '../workshop/ops/runtimes/antigravity/update.mjs'
+
+test('scoped Inbox accepts only the shipped mate wrapper, correct profile and effective shared launcher', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(),'agy-overlay-')))
+  const runtimes = fileURLToPath(new URL('../workshop/ops/runtimes/',import.meta.url))
+  const base = join(dir,'antigravity-launch'), own = join(base,'demo')
+  const versioned = join(dir,'launch-v1')
+  mkdirSync(versioned); symlinkSync(versioned,base)
+  const peer = join(own,'peer'), shared = join(versioned,'.default/peer')
+  const wrapper = readFileSync(join(runtimes,'antigravity/bin/profile-peer.sh'))
+  mkdirSync(own,{recursive:true}); mkdirSync(join(base,'.default')); mkdirSync(join(dir,'antigravity'))
+  writeFileSync(peer,wrapper,{mode:0o700}); writeFileSync(join(dir,'agy'),'')
+  symlinkSync(join(dir,'agy'),shared)
+  const hash = path => createHash('sha256').update(path).digest('hex')
+  const status = {name:'demo',generation:'generation',peerInstance:'child',peerVersion:'1.0.0',
+    launcherId:hash(shared),profileId:hash(join(own,'profile')),scoped:true,id:'test',cwd:process.cwd(),alive:true}
+  const server = createServer((req,res)=>res.end(JSON.stringify(status)))
+  t.after(()=>{server.close();rmSync(dir,{recursive:true,force:true})})
+  await new Promise(resolve=>server.listen(join(dir,'antigravity/demo.sock'),resolve))
+  const host = agyAdapter({env:{KA_CONFIG_DIR:dir,KA_STATE_DIR:dir,KA_RUNTIMES_DIR:runtimes}})
+  const discover = () => host.discover({channel:'demo',peer,cwd:process.cwd()})
+  assert.equal((await discover()).installation,join(dir,'agy'))
+  status.scoped=false
+  await assert.rejects(discover(),/host_not_identified/)
+  status.scoped=true; status.profileId=hash(join(base,'other/profile'))
+  await assert.rejects(discover(),/host_not_identified/)
+  status.profileId=hash(join(own,'profile')); status.launcherId=hash(join(base,'other/peer'))
+  await assert.rejects(discover(),/host_not_identified/)
+  status.launcherId=hash(shared); writeFileSync(peer,'not a supported wrapper')
+  await assert.rejects(discover(),/host_not_identified/)
+})
 
 function lab(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ka-auto-'))
@@ -106,6 +139,18 @@ for (const step of ['install','reload','verify','release']) {
     assert.equal(events.includes('hold:b'), false)
   })
 }
+
+test('old Channel is refused before any hold without leaving an artificial pending operation', async t => {
+  const {host, check, run, events, dir} = lab(t)
+  await check()
+  const source = host.source
+  host.source = () => {throw Error('channel_update_required')}
+  await assert.rejects(run(), /channel_update_required/)
+  assert.deepEqual(events, [])
+  assert.equal(existsSync(join(dir,'pending.json')),false)
+  host.source = source
+  assert.deepEqual((await run()).completed,['a','b'])
+})
 
 test('unchanged version after updater success is not a successful install', async t => {
   const {host, check, run, events} = lab(t)

@@ -5,7 +5,7 @@
 One scheduler walks **live runtimes in Workshop configuration order**, even
 when a mate has switched away from its default. Release sources and receipts
 are separate; there is one controller lock, one interrupted step and at most
-one hold at a time. Group installations by runtime and executable, not by
+one exclusive upgrade hold at a time. Group installations by runtime and executable, not by
 mate. A failure blocks even a filtered run for a different runtime.
 
 An adapter supplies stable release lookup, installed/running version evidence,
@@ -32,6 +32,10 @@ Run as the Workshop service account from a host terminal. Version checks
 work without tmux, a Channel or runtime binaries. Rollouts require a running
 Workshop and Channel. Use one controller per KA installation. Do not run
 manual upgrades, restarts or runtime switches concurrently with a rollout.
+Deploy and restart the matching Telegram or Lark daemon before enabling
+execution. A daemon without the ownership protocol (`upgradeProtocol: 1`)
+returns a `channel_update_required` preflight error in the worker before it
+disables pane input. After updating Channel, retry normally.
 
 ```bash
 ka workshop update-check
@@ -77,6 +81,10 @@ enabled runtimes. Unknown runtime filters are errors.
   The configured `peer` must resolve to a trusted, user-owned `agy` or
   `antigravity` binary, or the shipped settings-isolation wrapper pointing
   to the default binary. Use the same launch configuration as the running host.
+  Linux Copyparty Inbox may run the shared peer inside the scoped mount
+  instead of the wrapper. In this case the worker verifies the scoped host,
+  the exact mate profile, the shipped wrapper contents and the effective
+  shared launcher under the resolved launch directory.
   Do not put wrapper scripts under vendor executable names. The worker uses
   [`agy update`](https://antigravity.google/docs/cli/reference/) only if
   needed. The CLI may also update itself. Check the ACP version from the
@@ -104,7 +112,14 @@ to limit scope. No extra daemon or KB service is needed. An idle mate may
 load a new release while a busy sibling stays on the previous version.
 The worker acquires Channel's idle check and hold on the exact thread,
 rechecks the installed version after any installer, verifies the replacement
-and waits for buffered messages to drain before processing the next mate.
+and waits for Channel to take responsibility for the buffered messages.
+This is **not** a wait for a model response. After durable handoff the
+worker restores pane input and can process the next mate. Normal messages
+stay in order; Codex `/stop`, `/approve N` and `/deny N` can reach the
+active turn through its usual controls while the queue drains. On daemon
+restart only pending entries resume, and only on the original runtime,
+working directory and thread. An interrupted delivery is uncertain and
+never automatically replayed.
 An installer may fetch a newer release than the check saw; a mismatch stops
 the rollout before the first reload. No downgrade or automatic rollback.
 
@@ -117,6 +132,14 @@ installer error or fix the underlying startup problem before attempting:
 ```bash
 ka workshop upgrade --recover --execute
 ```
+
+Before disabling pane input, the worker journals a unique hold ID. If the
+begin or release response is lost, it checks Channel's ownership and handoff
+state rather than repeating the operation. If the check also fails, use the
+recovery command above. During the hold phase recovery verifies the original
+process and session, releases only its own hold and restores input without
+installing anything. Manual session switches and older untagged holds are
+not adopted.
 
 This only reconciles the interrupted mate. A missing ACP child can be rebound
 once on its original, frozen host. Recovery never runs the installer, continues

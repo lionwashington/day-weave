@@ -112,6 +112,9 @@ export async function runUpgrade({dir, host, runtime, execute=false, recover=fal
       let pane
       try {pane = await host.source(candidate)}
       catch (error) {
+        // An older Channel cannot acquire an owned hold. Nothing changed, so
+        // installing the compatible daemon is sufficient to retry the pass.
+        if (error.message === 'channel_update_required') throw error
         save(journal,{phase:'inspect',pane:candidate,target})
         throw error
       }

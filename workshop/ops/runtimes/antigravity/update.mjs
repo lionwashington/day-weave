@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {request} from 'node:http'
-import {realpathSync,readFileSync,statSync} from 'node:fs'
+import {realpathSync,readFileSync,statSync,lstatSync} from 'node:fs'
 import {join,basename} from 'node:path'
 
 export async function latest(get=fetch) {
@@ -40,21 +40,35 @@ function call(socketPath, generation, reload=false) {
 
 export function adapter({env,run,launch}) {
   const socket=p=>join(env.KA_STATE_DIR,'antigravity',p.channel+'.sock')
+  const base=join(env.KA_CONFIG_DIR,'antigravity-launch')
+  const shared=join(base,'.default/peer')
+  const hash=path=>createHash('sha256').update(path).digest('hex')
+  function wrapper(file) {
+    const template=join(env.KA_RUNTIMES_DIR,'antigravity/bin/profile-peer.sh')
+    const stat=lstatSync(file)
+    return stat.isFile() && stat.size===statSync(template).size && readFileSync(file).equals(readFileSync(template))
+  }
+  function matchesLauncher(p,s) {
+    if (s.launcherId===hash(p.peer)) return true
+    // profile_mounts replaces the shipped wrapper inside the Linux inbox
+    // namespace. The profile must still belong to this exact mate.
+    const own=join(base,p.channel)
+    return s.scoped===true && p.peer===join(own,'peer') &&
+      s.profileId===hash(join(own,'profile')) && wrapper(p.peer) &&
+      s.launcherId===hash(join(realpathSync(base),'.default/peer'))
+  }
   function installation(peer) {
     let file=realpathSync(peer)
     // A settings-isolation wrapper only accepts 'acp'. Resolve the shared CLI
     // only for the shipped wrapper, never try an update on a private script.
-    const template=join(env.KA_RUNTIMES_DIR,'antigravity/bin/profile-peer.sh')
-    if (statSync(file).size===statSync(template).size && readFileSync(file).equals(readFileSync(template))) {
-      file=realpathSync(join(env.KA_CONFIG_DIR,'antigravity-launch/.default/peer'))
-    }
+    if (wrapper(file)) file=realpathSync(shared)
     if (!['agy','antigravity'].includes(basename(file))) throw Error('unsupported_launcher')
     return file
   }
   async function status(p,allowMissingPeer=false) {
     const s=await call(socket(p))
     if (s.name!==p.channel || !s.generation || (!allowMissingPeer && (!s.peerInstance || !s.peerVersion)) ||
-        s.launcherId!==createHash('sha256').update(p.peer).digest('hex') || !s.id || s.cwd!==realpathSync(p.cwd)) throw Error('host_not_identified')
+        !matchesLauncher(p,s) || !s.id || s.cwd!==realpathSync(p.cwd)) throw Error('host_not_identified')
     return s
   }
   return {

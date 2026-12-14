@@ -149,9 +149,11 @@ try {
     let challengeNotice
     const profiles=[home,join(e.KA_CONFIG_DIR||join(ka,'config'),'antigravity-launch/.default/profile')]
     const launcherId=createHash('sha256').update(e.KA_AGY_BIN).digest('hex')
+    const profileId=createHash('sha256').update(e.KA_AGY_PROFILE).digest('hex')
+    const scoped=process.platform==='linux'&&e.KA_INBOX_SCOPED==='1'
     const store=()=>conversationStore(profiles,id)
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
-      launcherId,peerInstance:peer?.instance,peerVersion:peer?.version,
+      launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName) {
       if(frozen||closing||busy)abort('busy')

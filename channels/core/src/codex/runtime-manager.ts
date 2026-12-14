@@ -70,6 +70,7 @@ export class CodexRuntimeManager {
       const old=this.agy.get(name)
       if(old?.generation===generation){if(old.registration.threadId!==s.id||old.registration.cwd!==s.cwd)throw Error('identity changed')
         old.lastSeen=Date.now();old.registration.model=s.model
+        this.resumeHandoff(name)
         if(s.verificationPending===true&&this.platform.verificationButton){
           // Claim from the discovered, generation-bound socket, never from the
           // registration POST, a tool argument, a delta, or a model message.
@@ -86,6 +87,7 @@ export class CodexRuntimeManager {
         this.platform.reviewForward?.bind(this.platform),this.config.platform==='telegram',this.config.platform==='lark')
       if(!this.switches.has(name))registerRuntimeTarget(a)
       this.agy.set(name,a)
+      this.resumeHandoff(name)
     })
   }
   unregisterAgy(name:string,generation:string){return this.serialize(name,async()=>{
@@ -110,11 +112,56 @@ export class CodexRuntimeManager {
     }
   }
 
-  async sessionSwitch(name: string, action: string, expectedThread?: string, expectedCwd?: string, nextRuntime?:string): Promise<unknown> {
+  // Handoff is durable before acknowledgement. A Channel restart may resume
+  // pending entries only on the original runtime, workspace and thread.
+  private resumeHandoff(name: string) {
+    const buffer = this.switches.get(name)
+    const receipt = buffer?.state.upgrade
+    if (!buffer || !receipt?.released || buffer.draining) return
+    const managed = this.targets.get(name)
+    const agy = this.agy.get(name)
+    const target = managed?.target ?? agy
+    const reg = managed?.registration ?? agy?.registration
+    if (target && reg && target.runtime === receipt.runtime && reg.threadId === receipt.threadId &&
+        reg.cwd === receipt.cwd && target.isAlive()) this.drain(name, buffer, target)
+  }
+
+  private drain(name: string, buffer: SwitchBuffer, target: CodexChannelTarget | AntigravityTarget) {
+    const current = () => !this.stopped && this.switches.get(name) === buffer &&
+      (this.targets.get(name)?.target ?? this.agy.get(name)) === target && target.isAlive()
+    void buffer.drain(target, current, () => {
+      unregisterRuntimeTarget(name, buffer)
+      registerRuntimeTarget(target)
+      this.switches.delete(name)
+    }).catch(() => {
+      if (this.stopped) return
+      // Registration can race the previous delivery's completion. Only a
+      // replacement with the exact same verified identity may resume it.
+      if ((this.targets.get(name)?.target ?? this.agy.get(name)) !== target) this.resumeHandoff(name)
+      if (this.switches.has(name) && !buffer.draining) log(`session switch queue retained for ${name}; recovery required`)
+    })
+  }
+
+  async sessionSwitch(name: string, action: string, expectedThread?: string, expectedCwd?: string, nextRuntime?:string, holdId?:string): Promise<unknown> {
     return this.serialize(name, async () => {
       const managed = this.targets.get(name)
       const agy=this.agy.get(name),target=managed?.target??agy,reg=managed?.registration??agy?.registration
-      if (action === 'status') return { held: this.switches.has(name), threadId: reg?.threadId, cwd: reg?.cwd, alive: target?.isAlive() ?? false, runtime:target?.runtime, model:target?.modelStatus().observed_model, expectedRuntime:this.expected.get(name) }
+      const held = this.switches.get(name)
+      const owner = held?.state.upgrade
+      if (holdId !== undefined && (typeof holdId !== 'string' ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(holdId) ||
+          !['status','begin','release'].includes(action))) throw Error('invalid hold id')
+      // A failed ACP restart can leave a frozen host with no live child to
+      // register. Confirm the receipt, not liveness, in that case. Release
+      // still requires a live target matching all three identity fields.
+      const owned = !!owner && owner.id === holdId && (reg
+        ? owner.threadId === reg.threadId && owner.cwd === reg.cwd && owner.runtime === target?.runtime
+        : action === 'status' && owner.threadId === expectedThread && owner.cwd === expectedCwd)
+      if (action === 'status') return { held: !!held, upgradeProtocol: 1, owned, draining: !!held?.draining,
+        threadId: reg?.threadId, cwd: reg?.cwd, alive: target?.isAlive() ?? false, runtime:target?.runtime, model:target?.modelStatus().observed_model, expectedRuntime:this.expected.get(name) }
+      if (holdId && (!expectedThread || expectedThread !== reg?.threadId || !expectedCwd ||
+          expectedCwd !== reg.cwd || (nextRuntime && nextRuntime !== target?.runtime))) throw Error('upgrade identity mismatch')
+      if (held && (owner || holdId) && !owned) throw Error('hold owner mismatch')
       if(nextRuntime&&!['antigravity','codex'].includes(nextRuntime))throw Error('unsupported switch target')
       if(action==='select-offline'){
         if(!nextRuntime||target||targetCount(name)||this.switches.has(name)||!expectedCwd?.startsWith('/'))throw Error('mate is not offline')
@@ -143,15 +190,14 @@ export class CodexRuntimeManager {
           if (checked.thread?.status?.type !== 'idle' || managed.target.isBusy()) throw new Error('mate is not idle')
         }
         const file = join(dirname(this.config.bindingsPath), 'session-switches', `${name}.json`)
-        const buffer = new SwitchBuffer(name, file)
-        buffer.state.held = true
-        if(nextRuntime){buffer.state.expectedRuntime=nextRuntime;this.expected.set(name,nextRuntime)}
-        // Persist the hold before replacing routing; retain prior audit entries.
-        writeFileSync(file + '.tmp', JSON.stringify(buffer.state), { mode: 0o600 }); renameSync(file + '.tmp', file)
+        // Never publish an ownerless intermediate hold on disk.
+        const upgrade = holdId ? {id:holdId, threadId:expectedThread!, cwd:expectedCwd!, runtime:target!.runtime, released:false} : undefined
+        const buffer = new SwitchBuffer(name, file, {upgrade, expectedRuntime:nextRuntime})
+        if(nextRuntime)this.expected.set(name,nextRuntime)
         if (target) unregisterRuntimeTarget(name,target)
         registerRuntimeTarget(buffer)
         this.switches.set(name, buffer)
-        return { threadId: reg?.threadId, cwd: reg?.cwd ?? expectedCwd }
+        return { threadId: reg?.threadId, cwd: reg?.cwd ?? expectedCwd, owned:!!upgrade }
       }
       if (action !== 'release') throw new Error('invalid session switch action')
       const buffer = this.switches.get(name)
@@ -159,11 +205,11 @@ export class CodexRuntimeManager {
       if (!buffer || buffer.draining) return { released: true, threadId: expectedThread }
       // Keep the buffer visible until all queued messages have been dispatched.
       if(agy)await agy.unfreeze()
-      void buffer.drain(target,()=>!this.stopped && (this.targets.get(name)?.target??this.agy.get(name))===target && target.isAlive(),() => {
-        unregisterRuntimeTarget(name, buffer)
-        registerRuntimeTarget(target)
-        this.switches.delete(name)
-      }).catch(() => log(`session switch queue retained for ${name}; recovery required`))
+      if (owner) {
+        owner.released = true
+        try { buffer.save() } catch (error) { owner.released = false; throw error }
+      }
+      this.drain(name, buffer, target)
       return { released: true, threadId: expectedThread }
     })
   }
@@ -215,6 +261,7 @@ export class CodexRuntimeManager {
         log(`codex target subscribed to persisted thread: ${item.name} (${item.threadId})`)
       }
       current.registration = { ...current.registration, ...item }
+      this.resumeHandoff(item.name)
       return
     }
     await this.removeTarget(item.name)
@@ -247,6 +294,7 @@ export class CodexRuntimeManager {
       if (cancelled()) throw new Error('runtime registration cancelled')
       if (!this.switches.has(item.name)) registerRuntimeTarget(target)
       this.targets.set(item.name, { target, client, registration: { ...item } })
+      this.resumeHandoff(item.name)
       log(`codex target registered: ${item.name} (${item.endpoint ?? item.socketPath})`)
     } catch (error) {
       target.shutdown()

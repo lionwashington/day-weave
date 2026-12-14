@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CodexRuntimeManager } from '../../channels/core/src/codex/runtime-manager.ts'
+import { AntigravityTarget } from '../../channels/core/src/antigravity-target.ts'
 import { createHttpApp } from '../../channels/core/src/http.ts'
 import { runtimeTargetOf } from '../../channels/core/src/targets.ts'
 import type { Platform } from '../../channels/core/src/platform.ts'
@@ -84,6 +86,122 @@ test('session switch holds routing across unregister/register, releases only to 
   await waitFor(() => runtimeTargetOf(registration.name) !== held)
   assert.deepEqual(delivered, ['synthetic pending'])
   assert.equal((await manager.sessionSwitch(registration.name, 'status') as any).held, false)
+})
+
+test('upgrade ownership survives a lost begin reply, protects foreign holds and hands off before a long turn finishes', async t => {
+  const { manager, registration, resumes, dir } = await fixture(t)
+  const registering = manager.register(registration)
+  await waitFor(() => resumes.length === 1); resumes[0].finish(); await registering
+  const {name, threadId} = registration
+  const native = runtimeTargetOf(name)!
+  const owner = randomUUID(), foreign = randomUUID()
+  const call = (verb: string, id?: string) => manager.sessionSwitch(name, verb, threadId, dir, undefined, id) as Promise<any>
+  await call('begin', owner) // Discard reply; the caller only has its journal.
+  const held = runtimeTargetOf(name)!
+  assert.equal((await call('status', owner)).owned, true)
+  assert.equal((await call('status', foreign)).owned, false)
+  assert.equal(JSON.stringify(await call('status')).includes(owner), false)
+  await assert.rejects(call('release', foreign))
+  await assert.rejects(call('release'))
+  await assert.rejects(manager.sessionSwitch(name, 'expect', threadId, dir, 'antigravity'))
+  await assert.rejects(manager.sessionSwitch(name, 'release', threadId, '/different', undefined, owner))
+  const seen: string[] = []
+  let finish!: () => void
+  const long = new Promise<void>(resolve => { finish = resolve })
+  native.deliver = async m => { seen.push(m.content); if (m.content === 'long') await long }
+  await held.deliver({content:'long', meta:{}})
+  await held.deliver({content:'queued', meta:{}})
+  assert.equal((await call('release', owner)).released, true)
+  assert.equal((await call('status', owner)).draining, true)
+  await call('release', owner)
+  await held.deliver({content:'/stop', meta:{}})
+  assert.deepEqual(seen, ['long','/stop'])
+  finish()
+  await waitFor(() => runtimeTargetOf(name) === native)
+  assert.deepEqual(seen, ['long','/stop','queued'])
+  await call('begin')
+  await assert.rejects(call('release', owner))
+  await call('release')
+})
+
+test('HTTP upgrade handoff survives Channel restart and only continues pending work on the original thread', async t => {
+  const { manager, registration, resumes, dir } = await fixture(t)
+  const { name, threadId } = registration
+  const attach = async (mgr: CodexRuntimeManager, id: string) => {
+    const n = resumes.length
+    const registering = mgr.register({...registration, threadId:id})
+    await waitFor(() => resumes.length > n); resumes[n].finish(); await registering
+  }
+  await attach(manager, threadId)
+  const native = runtimeTargetOf(name)!
+  const server = createHttpApp(platform, manager).listen(0, '127.0.0.1')
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address() as { port: number }
+  const owner = randomUUID()
+  const post = async (action: string, id = owner) => {
+    const result = await fetch(`http://127.0.0.1:${port}/api/runtimes/active/${name}/session-switch`, {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({action, thread_id:threadId, cwd:dir, hold_id:id}),
+    })
+    return result.json()
+  }
+  assert.equal((await post('begin', 'invalid')).ok, false)
+  assert.equal((await post('begin')).result.owned, true)
+  assert.equal((await post('release', randomUUID())).ok, false)
+  let finish!: () => void
+  native.deliver = () => new Promise<void>(resolve => { finish = resolve })
+  const queue = runtimeTargetOf(name)!
+  await queue.deliver({content:'in flight',meta:{}})
+  await queue.deliver({content:'/stop',meta:{}})
+  assert.equal((await post('release')).result.released, true)
+  assert.equal((await post('status')).result.draining, true)
+  await manager.stop()
+  const snapshot = () => JSON.parse(readFileSync(join(dir,'session-switches',name+'.json'),'utf8'))
+  const restored = new CodexRuntimeManager(platform, {platform:'telegram', bindingsPath:join(dir,'bindings.json'), externalChatId:'synthetic'})
+  try {
+    const receipt = await restored.sessionSwitch(name,'status',threadId,dir,undefined,owner) as any
+    assert.equal(receipt.owned, true)
+    assert.equal(receipt.alive, false)
+    await assert.rejects(restored.sessionSwitch(name,'release',threadId,dir,undefined,owner))
+    await attach(restored, 'other-thread')
+    assert.equal((await restored.sessionSwitch(name,'status',threadId,dir,undefined,owner) as any).owned, false)
+    assert.equal(snapshot().held, true)
+    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','pending'])
+    await attach(restored, threadId)
+    await waitFor(() => !snapshot().held)
+    finish() // A stale delivery must not overwrite the new owner's receipt.
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','delivered'])
+    assert.equal(snapshot().upgrade, undefined)
+  } finally { await restored.stop() }
+})
+
+test('ACP heartbeat restores an interrupted handoff without replaying a stale turn', async t => {
+  const { manager, dir } = await fixture(t)
+  const name = 'synthetic-agy', id = 'native-session', generation = 'original'
+  t.mock.method(AntigravityTarget, 'discover', async () => ({id, cwd:dir, model:'gemini-test'}))
+  const freeze = t.mock.method(AntigravityTarget.prototype, 'freeze', async () => {})
+  const unfreeze = t.mock.method(AntigravityTarget.prototype, 'unfreeze', async () => {})
+  await manager.registerAgy(name, generation)
+  const native = runtimeTargetOf(name) as AntigravityTarget
+  const seen:string[] = []
+  native.deliver = async message => {
+    seen.push(message.content)
+    if (message.content === 'unconfirmed') native.lastSeen = 0
+  }
+  const owner = randomUUID()
+  const call = (action:string) => manager.sessionSwitch(name,action,id,dir,'antigravity',owner)
+  await call('begin')
+  for (const content of ['unconfirmed','pending']) await runtimeTargetOf(name)!.deliver({content,meta:{}})
+  await call('release')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen,['unconfirmed'])
+  await manager.registerAgy(name,generation)
+  await waitFor(() => runtimeTargetOf(name) === native)
+  assert.deepEqual(seen,['unconfirmed','pending'])
+  assert.equal(freeze.mock.callCount(),1)
+  assert.equal(unfreeze.mock.callCount(),1)
 })
 
 test('daemon restart restores a held first-session queue without selecting another mate', async t => {

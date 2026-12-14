@@ -137,11 +137,12 @@ function peerRequest(f,route='/status',generation='') {
   })
 }
 
-for (const scenario of ['mixed serial rollout','release failure','ACP restart failure']) {
+for (const scenario of ['mixed serial rollout','release failure','ACP restart failure','lost hold receipt']) {
   const failRelease=scenario==='release failure'
   test('isolated cron + installed Workshop: '+scenario, {skip:!tmux}, async t => {
     const registrations = new Map(), held = new Set(), events = []
-    let busy = true, reject = failRelease
+    const owners = new Map()
+    let busy = true, reject = failRelease, lost = false, drainingMain = false
     const server = createServer(async (req,res) => {
       let text = ''
       for await (const chunk of req) text += chunk
@@ -176,7 +177,11 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
         const agy=name==='third'
         const state = {held:held.has(name),alive:!!registration,runtime:agy?'antigravity':'codex',
           threadId:agy?registration.id:registration?.thread_id,cwd:registration?.cwd,model:registration?.model}
-        if (body.action === 'status') return reply(state)
+        if (body.action === 'status') {
+          if (lost) { lost=false; return res.destroy() }
+          return reply({...state,upgradeProtocol:1,owned:held.has(name)&&owners.get(name)===body.hold_id,draining:drainingMain&&name==='main'})
+        }
+        if (!body.hold_id || (body.action==='release' && body.hold_id!==owners.get(name))) return refuse('owner')
         if (body.thread_id!==state.threadId || body.cwd!==state.cwd) return refuse('identity')
         if (body.action==='begin' && busy) return refuse('mate is not idle')
         if (body.action==='release' && reject) return refuse('synthetic-private')
@@ -185,9 +190,22 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
           await peerRequest(f,body.action==='begin'?'/freeze':'/unfreeze',registration.generation)
         }
         events.push(body.action+':'+name)
-        if (body.action==='begin') held.add(name)
-        else setTimeout(()=>{held.delete(name);events.push('drained:'+name)},100)
-        return reply({...state,released:body.action==='release'})
+        if (body.action==='begin') {
+          held.add(name);owners.set(name,body.hold_id)
+          if (scenario==='lost hold receipt' && name==='main') {lost=true;return res.destroy()}
+          if (scenario==='mixed serial rollout' && name==='third') {
+            // Only finish the long turn after the next mate starts upgrading.
+            drainingMain=false;held.delete('main');events.push('drained:main')
+            return res.destroy()
+          }
+        } else {
+          if (scenario==='mixed serial rollout' && name==='main') {
+            drainingMain=true;events.push('handoff:main')
+            return res.destroy()
+          }
+          held.delete(name);events.push('drained:'+name)
+        }
+        return reply({...state,owned:true,released:body.action==='release'})
       }
       res.writeHead(400).end()
     })
@@ -238,6 +256,18 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     assert.deepEqual(JSON.parse(await worker()).deferred,['test-mate','third','second'])
     assert.equal(f.journal().some(r=>r.kind==='install'),false)
     busy=false
+    if (scenario==='lost hold receipt') {
+      await assert.rejects(worker(),e=>e.stderr.includes('recovery_required'))
+      assert.ok(held.has('main'))
+      const input = () => f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout
+      assert.match(input(),/^main:1$/m)
+      await ka('upgrade','--recover','--execute')
+      assert.match(input(),/^main:0$/m)
+      assert.equal(held.size,0)
+      assert.equal(f.journal().some(r=>r.kind==='install'),false)
+      assert.equal(events.includes('begin:third'),false)
+      return
+    }
     if (failRelease) {
       await assert.rejects(cron('update'),e=>e.stdout.includes('channel_refused')&&!e.stdout.includes('synthetic-private'))
       const count=events.length
@@ -271,8 +301,9 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     await cron('update')
     await worker()
     assert.deepEqual(events,['registered:main','registered:third','registered:second',
-      'begin:main','stop:main','registered:main','release:main','drained:main',
-      'begin:third','release:third','drained:third',
+      'begin:main','stop:main','registered:main','release:main',
+      ...(scenario==='mixed serial rollout' ? ['handoff:main','begin:third','drained:main'] : ['drained:main','begin:third']),
+      'release:third','drained:third',
       'begin:second','stop:second','registered:second','release:second','drained:second'])
     const next=await peerRequest(f)
     for(const key of ['pid','generation','id','model','cwd']) assert.equal(next[key],original[key])

@@ -1,6 +1,7 @@
 // Workshop-specific adapter. No pane content, installer output or Channel
 // response body is forwarded to cron. The worker never sends TUI keystrokes.
 import {execFileSync, spawn} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {existsSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -80,7 +81,7 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
   async function api(p,action) {
     const res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
       method:'POST', redirect:'error', signal:AbortSignal.timeout(10000), headers:{'content-type':'application/json'},
-      body:JSON.stringify({action,cwd:p.cwd,thread_id:p.threadId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}),
+      body:JSON.stringify({action,cwd:p.cwd,thread_id:p.threadId,hold_id:p.holdId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}),
     })
     const body = await res.json()
     if (action==='begin' && res.status===409 && ['mate is busy','mate is not idle','mate is offline or busy',
@@ -90,7 +91,12 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
   }
   function identity(p,s) {
     if (!s.alive || s.runtime!==p.runtime || s.threadId!==p.threadId || s.cwd!==p.cwd) throw Error('identity_changed')
+    if (s.held && (!p.holdId || !s.owned)) throw Error('ambiguous_hold')
     return s
+  }
+  async function holding(p) {
+    const state=identity(p,await api(p,'status'))
+    if (!state.held || state.draining) throw Error('hold_lost')
   }
   function input(p,enable) {
     if (tmux('display-message','-p','-t',p.id,'#{@ka_channel}')!==p.channel) throw Error('identity_changed')
@@ -102,7 +108,8 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     const status = await api(p,'status')
     if (!status.alive || status.held) return null
     if (!/^[\w-]{1,128}$/.test(status.threadId || '')) throw Error('invalid_thread')
-    const pane = {...p,cwd:realpathSync(p.cwd),threadId:status.threadId}
+    if (status.upgradeProtocol!==1) throw Error('channel_update_required')
+    const pane = {...p,cwd:realpathSync(p.cwd),threadId:status.threadId,holdId:randomUUID()}
     identity(pane,status)
     await current(pane,p.version,p.pid)
     return pane
@@ -116,15 +123,20 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
       // Local input may have started a turn after discovery. A 409 by itself
       // can also mean a stale identity. Recheck both before deferring.
       const state=identity(p,await api(p,'status'))
-      if (!state.held) {
-        const live=await current(p,p.version,p.pid)
-        input(p,true)
-        if (live.busy && !live.frozen) return false
+      const live=await current(p,p.version,p.pid)
+      if (state.held) {
+        // Channel persisted our exact operation but the HTTP reply was lost.
+        // No second begin, and never adopt a manual or another worker's hold.
+        if (state.draining || live.disabled!=='1' || live.peerInstance!==p.peerInstance ||
+            (p.runtime==='antigravity' && !live.frozen)) throw Error('hold_changed')
+        return true
       }
+      input(p,true)
+      if (live.busy && !live.frozen) return false
       throw error
     }
     if (!result) {input(p,true); return false}
-    if (result.threadId!==p.threadId || result.cwd!==p.cwd) throw Error('identity_changed')
+    if (!result.owned || result.threadId!==p.threadId || result.cwd!==p.cwd) throw Error('identity_changed')
     return true
   }
   function version(p) {return adapter(p).version(p)}
@@ -133,8 +145,8 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     return adapter(p).install(p,started)
   }
   async function reload(p,target) {
-    const s=identity(p,await api(p,'status'))
-    if (!enabled(p.runtime) || !s.held || version(p)!==target || (await current(p,p.version,p.pid)).disabled!=='1')
+    await holding(p)
+    if (!enabled(p.runtime) || version(p)!==target || (await current(p,p.version,p.pid)).disabled!=='1')
       throw Error('restart_guard_failed')
     await adapter(p).reload(p)
     input(p,false)
@@ -151,7 +163,8 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     for (let n=0;n<40;n++) {
       const state = await api(p,'status')
       if (state.alive) {
-        if (!identity(p,state).held && !recovery) throw Error('hold_lost')
+        identity(p,state)
+        if ((!state.held || state.draining) && !recovery) throw Error('hold_lost')
         checked={name:p.name,pid:live.pid,version:target,peerInstance:live.peerInstance}
         return
       }
@@ -163,14 +176,14 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     const expected=checked?.name===p.name?checked:p
     const live=await current(p,expected.version,expected.pid)
     if (live.peerInstance!==expected.peerInstance) throw Error('identity_changed')
-    if (!identity(p,await api(p,'status')).held) throw Error('hold_lost')
-    await api(p,'release')
+    await holding(p)
+    let failure
+    try { await api(p,'release') } catch (error) { failure=error }
+    // Channel has durably accepted this queue. Its first turn may run for
+    // hours; never wait for a model response or replay a lost release reply.
+    const state=identity(p,await api(p,'status'))
+    if (state.held && !state.draining) throw failure || Error('handoff_failed')
     input(p,true)
-    for (let i=0;i<600;i++) {
-      if (!identity(p,await api(p,'status')).held) return
-      await delay(250)
-    }
-    throw Error('drain_timeout')
   }
   async function recover(p,phase,target,installer) {
     const live=panes().find(item=>item.name===p.name && item.channel===p.channel && item.runtime===p.runtime)
@@ -186,17 +199,24 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     }
     if (!['hold','install','reload','verify','release'].includes(phase)) throw Error('invalid_state')
     if (phase==='reload' && adapter(p).reconcile) {
-      if (!(await api(p,'status')).held || switching(p)) throw Error('hold_lost')
+      const s=await api(p,'status')
+      if (!p.holdId || !s.owned || !s.held || s.draining || switching(p)) throw Error('hold_lost')
       await adapter(p).reconcile(p,live,target)
+    }
+    if (phase==='hold') {
+      const original=await current(p,p.version,p.pid)
+      if (original.peerInstance!==p.peerInstance) throw Error('identity_changed')
+      const state=identity(p,await api(p,'status'))
+      if (state.held && !state.draining) await release(p)
+      else input(p,true)
+      return
     }
     const {version}=await current(p)
     if (![p.version,target].includes(version)) throw Error('identity_changed')
     await verify(p,version,true)
     const state=identity(p,await api(p,'status'))
-    if (state.held) {
-      if (phase==='hold') throw Error('ambiguous_hold')
-      await release(p)
-    } else input(p,true)
+    if (state.held && !state.draining) await release(p)
+    else input(p,true)
   }
   return {version,list,source,hold,install,reload,verify,release,recover}
 }
