@@ -48,8 +48,8 @@ vi.mock('@ka/core', () => {
     loadConfig: vi.fn().mockReturnValue({
       channel_kind: 'telegram',
       knowledge_base_path: '/tmp/test-kb',
-      distiller: { interval: '1h' },
-      retrieval: { max_results: 5, daemon: { host: '127.0.0.1', port: 7705 } },
+      distiller: { runtime: 'codex' },
+      retrieval: { mode: 'fts5', max_results: 5, daemon: { host: '127.0.0.1', port: 7705 } },
       memory: { frozen_snapshot: false },
     }),
   }
@@ -128,11 +128,25 @@ describe('MCP Server', () => {
       }
     })
 
-    it('kb_status uses config values', async () => {
-      const { loadConfig } = await import('@ka/core')
-      const config = (loadConfig as ReturnType<typeof vi.fn>)()
-      expect(config.knowledge_base_path).toBe('/tmp/test-kb')
-      expect(config.retrieval.max_results).toBe(5)
+    it('kb_status refers to the scheduler instead of inventing an interval', async () => {
+      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+      const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+      const { createMcpServer } = await import('../src/index.js')
+      const server = createMcpServer()
+      const client = new Client({ name: 'status-test', version: '1' })
+      const [local, remote] = InMemoryTransport.createLinkedPair()
+      try {
+        await Promise.all([server.connect(remote), client.connect(local)])
+        const result = await client.callTool({ name: 'kb_status', arguments: {} })
+        expect(result.isError).not.toBe(true)
+        const status = JSON.stringify(result.content)
+        expect(status).toContain('ka cron status kb-distill')
+        expect(status).not.toMatch(/Distiller interval|undefined/)
+        expect(status).toContain('Path: /tmp/test-kb')
+        expect(status).toContain('Max search results: 5')
+      } finally {
+        await Promise.all([client.close(), server.close()])
+      }
     })
   })
 })

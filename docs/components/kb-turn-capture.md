@@ -50,6 +50,26 @@ the executor; choosing Codex does not mean selecting its last main.thread.
 
 ## Operator guide
 
+Capture happens on turns, not on a timer. For scheduled distillation, the
+`kb-distill` entry in private `config/cron.yaml` is authoritative. Managed
+hosts use systemd timers (Linux) or LaunchDaemons (macOS). Inspect the job,
+preview any change, then apply from a host terminal outside Workshop:
+
+```bash
+# ka-profile: managed
+ka cron status kb-distill
+ka cron update kb-distill --schedule "every 30m"
+ka cron update kb-distill --schedule "every 30m" --execute
+ka cron status kb-distill
+```
+
+This example updates an existing job. Its schedule is a trigger, not a
+completion deadline or a change in parallelism. Legacy `distiller.interval`
+is ignored and may be removed. New Claude setup no longer asks each session
+to create a recurring task. On upgrades, check the host job before retiring
+old generated **Auto Distill** instructions or duplicate session timers.
+Without a scheduled job use manual distillation; no timer is implied.
+
 Merge keys into the existing private config; do not replace transport settings.
 Example names are illustrative. Never enable a mate just because it shares a cwd.
 

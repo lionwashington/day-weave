@@ -199,7 +199,7 @@ export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig
           topics.length > 0 ? `Topic names: ${topics.map((t) => t.name).join(', ')}` : null,
           `Default search mode: ${config.retrieval.mode}`,
           ...indexLines,
-          `Distiller interval: ${config.distiller.interval}`,
+          'Distillation schedule: check ka cron status kb-distill',
           `Max search results: ${config.retrieval.max_results}`,
         ]
           .filter((line) => line !== null)

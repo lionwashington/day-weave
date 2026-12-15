@@ -15,7 +15,7 @@ describe('loadConfig', () => {
     rmSync(tempDir, { recursive: true })
   })
 
-  it('loads config from YAML file', () => {
+  it('loads config from YAML and ignores the obsolete distiller interval', () => {
     const configPath = join(tempDir, 'config.yaml')
     writeFileSync(configPath, `
 channel_kind: lark
@@ -32,7 +32,7 @@ retrieval:
 
     expect(config.knowledge_base_path).toBe('/tmp/my-kb')
     expect(config.channel_kind).toBe('lark')
-    expect(config.distiller.interval).toBe('1h')
+    expect(config.distiller).not.toHaveProperty('interval')
     expect(config.distiller.runtime).toBe('codex')
     expect(config.state_dir).toBeDefined()
     expect(config.retrieval.max_results).toBe(10)
@@ -44,7 +44,7 @@ retrieval:
 
     expect(config.knowledge_base_path).toBeDefined()
     expect(config.workspace_path).toBeDefined()
-    expect(config.distiller.interval).toBeDefined()
+    expect(config.distiller).not.toHaveProperty('interval')
     expect(config.distiller.runtime).toBe('cc')
     expect(config.channel_kind).toBe('telegram')
     expect(config.retrieval.mode).toBe('fts5')

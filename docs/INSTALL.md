@@ -437,7 +437,7 @@ cp -n config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 | `workspace_path` | parent of `knowledge_base_path` |
 | State directory | `~/.knowledge-assistant/state` |
 | Secrets file | `~/.knowledge-assistant/config/secrets.yaml` |
-| Distill interval | `2h` |
+| Distillation schedule | Separate `kb-distill` job; inspect with `ka cron status kb-distill` |
 | Max search results / min score | 5 / 0.7 |
 
 ## Migrating to a new machine

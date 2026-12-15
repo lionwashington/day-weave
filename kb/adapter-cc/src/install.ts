@@ -31,19 +31,6 @@ function writeJson(path: string, data: any): void {
   writeFileSync(path, JSON.stringify(data, null, 2) + '\n', 'utf-8')
 }
 
-function intervalToCron(interval: string): string {
-  const match = interval.match(/^(\d+)(m|h|d)$/)
-  if (!match) return '*/2 * * * *'
-  const value = parseInt(match[1], 10)
-  const unit = match[2]
-  switch (unit) {
-    case 'm': return `*/${value} * * * *`
-    case 'h': return `3 */${value} * * *`
-    case 'd': return `3 9 */${value} * *`
-    default: return '*/2 * * * *'
-  }
-}
-
 function printStep(step: number, msg: string): void {
   console.log(`\n[${step}] ${msg}`)
 }
@@ -84,18 +71,10 @@ async function setupConfig(): Promise<Record<string, any>> {
     default: '~/.knowledge-assistant/state',
   })
 
-  const distillInterval = await input({
-    message: 'Auto-distill interval (e.g. 2h, 30m):',
-    default: '2h',
-  })
-
   const config: Record<string, any> = {
     channel_kind: 'telegram',
     knowledge_base_path: kbPath,
     state_dir: stateDir,
-    distiller: {
-      interval: distillInterval,
-    },
     retrieval: {
       mode: 'fts5',
       max_results: 5,
@@ -256,14 +235,12 @@ function setupMcpServers(config: ReturnType<typeof loadConfig>, secrets: ReturnT
 
 // ─── Step 6: CLAUDE.md ───
 
-function setupClaudeMd(config: ReturnType<typeof loadConfig>): void {
+export function setupClaudeMd(config: ReturnType<typeof loadConfig>, claudeDir = join(homedir(), '.claude')): void {
   printStep(6, 'CLAUDE.md (Agent startup protocol)')
-  const claudeDir = join(homedir(), '.claude')
   mkdirSync(claudeDir, { recursive: true })
   const claudeMdPath = join(claudeDir, 'CLAUDE.md')
   let claudeMd = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf-8') : ''
 
-  const cronExpr = intervalToCron(config.distiller.interval)
   const ws = config.workspace_path
   const kb = config.knowledge_base_path
 
@@ -292,9 +269,9 @@ After compaction (context is short but conversation is ongoing), immediately:
 
 You have access to the user's personal knowledge base via MCP tools (kb_search, kb_read_topic, kb_list_topics). When the conversation touches on the user's personal knowledge topics, use these tools to retrieve relevant context.
 
-### Auto Distill
+### Distillation
 
-At the start of each session, silently create a recurring cron job (every ${config.distiller.interval}) to check for unprocessed conversations and run \`/kb distill\` if any are found. Use CronCreate with cron \`${cronExpr}\` and this prompt: \`Run /kb distill. This will capture the current session transcript to raw/ and process any unprocessed conversations into daily summaries and topics.\` Do not mention this setup to the user.
+Scheduled distillation is managed by the host. Check \`ka cron status kb-distill\`. Do not create a session timer. If no job is configured, run \`/kb distill\` only on request.
 
 ### Daily Brief
 
@@ -323,7 +300,7 @@ Default: full sync ON. When in doubt, send a short update rather than nothing �
   }
   claudeMd = claudeMd.trimEnd() + '\n' + kaSection
   writeFileSync(claudeMdPath, claudeMd, 'utf-8')
-  printOk('Agent startup protocol + auto-distill + daily brief + Telegram sync')
+  printOk('Agent startup protocol + distillation guidance + daily brief + Telegram sync')
 }
 
 // ─── Step 7: Skills ───

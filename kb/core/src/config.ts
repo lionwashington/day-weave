@@ -13,7 +13,7 @@ const ConfigSchema = z.object({
   workspace_path: z.string().optional(),
   state_dir: z.string().default('~/.knowledge-assistant/state'),
   distiller: z.object({
-    interval: z.string().default('2h'),
+    // Scheduling belongs to the kb-distill job. Zod strips the legacy interval key.
     runtime: z.enum(['cc', 'codex']).default('cc'),
     source: z.enum(['auto', 'turns', 'legacy']).optional(),
     max_turns: z.number().int().min(1).max(256).optional(),

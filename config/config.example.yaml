@@ -29,8 +29,7 @@ state_dir: ~/.knowledge-assistant/state
 
 # Distillation settings
 distiller:
-  # Auto-distill interval (e.g., "2h", "30m", "1d")
-  interval: "2h"
+  # Scheduling is separate: config/cron.yaml; inspect with ka cron status kb-distill.
   # Headless executor: cc (default) or codex
   runtime: cc
   # auto = turns for Codex executor, legacy JSONL for Claude Code.

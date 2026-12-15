@@ -303,6 +303,37 @@ class Lab(unittest.TestCase):
         self.run_cron(m, "remove", "one", "--execute")
         self.assertIn("# keep this too", path.read_text())
 
+    def test_distill_schedule_is_independent_of_legacy_interval(self):
+        for backend in ("systemd", "launchd"):
+            with self.subTest(backend=backend):
+                config = self.cfg / "config.yaml"
+                config.write_text("channel_kind: telegram\ndistiller:\n  interval: 1h\n")
+                catalog = self.cfg / "cron.yaml"
+                catalog.write_text(TASKS + """
+  - name: kb-distill
+    schedule: "every 2h"
+    kind: ka-cli
+    command: "kb distill --background"
+""")
+                m, d = self.cron_fixture(backend)
+                action = ("update", "kb-distill", "--schedule", "every 30m")
+                self.assertIn("preview", self.run_cron(m, *action)[1])
+                self.assertFalse(m.events)
+                self.run_cron(m, *action, "--execute")
+                self.assertEqual(m.events, [("stop", "job.kb-distill"), ("start", "job.kb-distill")])
+                self.assertIn("every 30m", self.run_cron(m, "status", "kb-distill")[1])
+                files = plan.Plan(backend).files("job.kb-distill")
+                if backend == "systemd":
+                    timer = next(v for k, v in files.items() if k.endswith(".timer"))
+                    self.assertEqual([s for s in timer.splitlines() if s.startswith("OnCalendar=")],
+                                     ["OnCalendar=*-*-* *:00:00", "OnCalendar=*-*-* *:30:00"])
+                else:
+                    plist = plistlib.loads(next(iter(files.values())).encode())
+                    self.assertEqual(plist["StartCalendarInterval"], [{"Minute": 0}, {"Minute": 30}])
+                config.write_text("channel_kind: telegram\n")
+                self.assertEqual(plan.Plan(backend).files("job.kb-distill"), files)
+                d.execute(d.current(), {})
+
     def test_cron_timing(self):
         from datetime import datetime
         start = datetime(2024, 2, 28, 23, 59)
