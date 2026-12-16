@@ -69,16 +69,23 @@ gogcli --no-input -a <account> gmail messages get <message_id> --json
 ```
 
 ### `/mail send <to> <subject>`
-Compose and send an email. Ask the user for the body content, then confirm before sending:
+For a draft or review request, return the text without sending. For a send
+request, follow the active workspace's authorization rules. If sending is
+already authorized and the account, recipients, content and attachments
+are clear, send once. Ask only about unresolved details that could change
+what is sent or who receives it.
+If sending has not been authorized, obtain permission before sending.
+Respect any confirmation required by the provider or platform.
+
 ```bash
 GOGCLI_KEYRING_ENV="${GOGCLI_KEYRING_ENV:-$HOME/.config/gogcli/keyring-env.zsh}"
 [ ! -r "$GOGCLI_KEYRING_ENV" ] || . "$GOGCLI_KEYRING_ENV"
 gogcli --no-input -a <account> gmail send --to "<to>" --subject "<subject>" --body "<body>"
 ```
-**Always confirm with the user before sending.**
 
 ### `/mail reply <message_id>`
-Reply to an email. Read the original first, ask the user for reply content, confirm, then send.
+For a reply, read the original message and check the recipients. Apply the
+same authorization rule. Do not expand a reply to Reply All without authority.
 
 ### `/mail digest`
 Generate a digest of today's important emails across all accounts. Summarize key emails by sender and topic.

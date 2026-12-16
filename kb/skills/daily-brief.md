@@ -53,8 +53,12 @@ gogcli --no-input -a <calendar_account> calendar events --from <today> --to <tom
 Show: time, title, location. Highlight conflicts.
 
 ### 3. Todos
-Read the current `todo` board and `rules` through KB. Todo is the sole execution
-state; historical sections and conversation logs do not reactivate tasks.
+Use the current workspace rules already loaded for this run. If the workspace
+designates a root `RULES.md` and the rules are missing or stale, read that
+file. Follow migration pointers to their current source.
+Read the current `todo` board and its execution instructions. Only the active
+board determines open tasks. Historical sections, logs and search snippets
+cannot reactivate a task.
 When installed, run `node "${KA_HOME:-$HOME/.knowledge-assistant}/kb/ops/todo-plan.mjs" plan` from the personal
 workspace. The command is
 read-only. It returns at most three verified user actions, assistant preparation,
