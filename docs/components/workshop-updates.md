@@ -125,12 +125,15 @@ the rollout before the first reload. No downgrade or automatic rollback.
 
 ### Recovery and disabling
 
-After the replacement passes local runtime checks, the worker checks Channel
-registration for up to 10 seconds. It uses fresh loopback connections so a
-slow synchronous restart cannot leave it reusing a closed idle connection.
-It tolerates up to two transport failures during this check. A third failure
-or registration timeout stops the pass. The error reports `phase: verify`,
-`attempts`, `elapsed_ms` and `retry_scheduled` without exposing the session.
+After local runtime readiness, Channel registration and the final read of
+the exclusive hold share **one 10-second deadline**. Each read uses a fresh
+loopback connection and at most 2.5 seconds or the remaining time, whichever
+is shorter. A late reply cannot authorize handoff. Before retrying the
+final read, the worker checks the replacement process and input lock again.
+The third transport failure across both reads or an expired deadline stops
+the pass. Identity or ownership mismatches never qualify for a retry.
+Errors report `phase: verify`, `attempts`, `elapsed_ms` and `retry_scheduled`
+without exposing the session. Elapsed time also includes local readiness.
 
 When `retry_scheduled` is true, the next matching `upgrade --execute` spends
 its entire pass rechecking that one replacement. It must still be enabled,
@@ -140,7 +143,9 @@ never reinstalls or restarts. Only a successful check permits queue handoff
 and input restoration. Other mates wait for the following pass. Preview and
 unrelated runtime filters cannot consume the retry. A failed recheck,
 interrupted worker, old record without replacement evidence, readiness
-failure or uncertain handoff still requires manual recovery.
+failure or uncertain handoff still requires manual recovery. The worker
+records `release` only after both reads pass, before sending the handoff;
+no automatic retry ever repeats that write.
 
 Inspect history and the current phase in private
 `state/workshop-updates/pending.json`. Do not publish this file. Resolve an

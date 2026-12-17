@@ -138,13 +138,14 @@ function peerRequest(f,route='/status',generation='') {
 }
 
 for (const scenario of ['mixed serial rollout','release failure','ACP restart failure','lost hold receipt',
-  'verification outage','changed hold after outage']) {
+  'verification outage','changed hold after outage','preflight disconnect','preflight outage']) {
   const failRelease=scenario==='release failure'
   const outage=scenario.endsWith('outage')
+  const preflight=scenario.startsWith('preflight')
   test('isolated cron + installed Workshop: '+scenario, {skip:!tmux}, async t => {
     const registrations = new Map(), held = new Set(), events = []
     const owners = new Map()
-    let statusDrops = 0, verificationConnection
+    let statusDrops = 0, statusReads = 0, verificationConnection
     let busy = true, reject = failRelease, lost = false, drainingMain = false
     const server = createServer(async (req,res) => {
       let text = ''
@@ -184,8 +185,9 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
           if (lost) { lost=false; return res.destroy() }
           if (name==='main' && held.has(name) && registration && events.includes('stop:main')) {
             verificationConnection=req.headers.connection
-            const limit = outage ? 3 : scenario==='mixed serial rollout' ? 1 : 0
-            if (statusDrops<limit) { statusDrops++; return res.destroy() }
+            statusReads++
+            const limit = outage ? 3 : (preflight || scenario==='mixed serial rollout') ? 1 : 0
+            if ((!preflight || statusReads>1) && statusDrops<limit) { statusDrops++; return res.destroy() }
           }
           return reply({...state,upgradeProtocol:1,owned:held.has(name)&&owners.get(name)===body.hold_id,draining:drainingMain&&name==='main'})
         }
@@ -265,8 +267,11 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     assert.equal(f.journal().some(r=>r.kind==='install'),false)
     busy=false
     if (outage) {
+      const attempts=preflight?4:3
       await assert.rejects(cron('update'),e=>e.stdout.includes('channel_unavailable') && e.stdout.includes('"phase":"verify"') &&
-        e.stdout.includes('"attempts":3') && e.stdout.includes('"retry_scheduled":true') && !e.stdout.includes(owners.get('main')))
+        e.stdout.includes('"attempts":'+attempts) && e.stdout.includes('"retry_scheduled":true') && !e.stdout.includes(owners.get('main')))
+      assert.equal(statusReads,attempts)
+      assert.ok(!events.includes('release:main'))
       assert.equal(statusDrops,3)
       assert.equal(verificationConnection,'close')
       assert.ok(held.has('main'))
@@ -301,6 +306,10 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     }
     if (failRelease) {
       await assert.rejects(cron('update'),e=>e.stdout.includes('channel_refused')&&!e.stdout.includes('synthetic-private'))
+      const pending=JSON.parse(readFileSync(join(f.env.KA_STATE_DIR,'workshop-updates','pending.json'),'utf8'))
+      assert.equal(pending.phase,'release')
+      assert.equal(pending.retry,undefined)
+      await assert.rejects(worker(),e=>e.stderr.includes('recovery_required'))
       const count=events.length
       assert.ok(held.has('main'))
       assert.ok(!events.includes('begin:second'))
@@ -331,7 +340,7 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     }
     await cron('update')
     await worker()
-    if (scenario==='mixed serial rollout') assert.equal(statusDrops,1)
+    if (scenario==='mixed serial rollout' || scenario==='preflight disconnect') assert.equal(statusDrops,1)
     assert.deepEqual(events,['registered:main','registered:third','registered:second',
       'begin:main','stop:main','registered:main','release:main',
       ...(scenario==='mixed serial rollout' ? ['handoff:main','begin:third','drained:main'] : ['drained:main','begin:third']),

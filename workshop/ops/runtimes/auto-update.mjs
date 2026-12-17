@@ -2,6 +2,7 @@ import {spawnSync} from 'node:child_process'
 import {closeSync, constants, fstatSync, openSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
 import {compareVersions} from './versions.mjs'
 
 const ttl = 12 * 60 * 60 * 1000
@@ -79,6 +80,41 @@ export class VerificationUnavailable extends Error {
     this.replacement = {pid:live.pid, peerInstance:live.peerInstance}
     this.attempts = attempts
   }
+}
+
+// Both registration and the last read before queue handoff are repeatable.
+// They share one monotonic deadline and failure budget. Never retry a write.
+export async function verifyChannel(live, {status, validate, preflight, now=()=>performance.now(), sleep=delay}) {
+  const deadline=now()+10000
+  const remaining=()=>Math.floor(deadline-now())
+  let failures=0, attempts=0, confirming=false
+  while (attempts<40 && remaining()>0) {
+    // After a transient disconnect, reconfirm the local process too.
+    if (confirming) await preflight()
+    const timeout=Math.min(2500,remaining())
+    if (timeout<=0) break
+    attempts++
+    let state
+    try {state=await status(timeout)}
+    catch (error) {
+      if (error.message!=='channel_unavailable') throw error
+      if (++failures===3) throw new VerificationUnavailable('channel_unavailable',live,attempts)
+    }
+    if (state!==undefined) {
+      validate(state)
+      // A late success is possible if the event loop delayed the abort.
+      if (now()>=deadline) break
+      if (state.alive) {
+        if (!preflight || confirming) return
+        confirming=true
+        continue
+      }
+    }
+    const backoff=Math.min(250,remaining())
+    if (backoff<=0 || attempts===40) break
+    await sleep(backoff)
+  }
+  throw new VerificationUnavailable('registration_timeout',live,attempts)
 }
 
 export async function runUpgrade({dir, host, runtime, execute=false, recover=false, now=Date.now()}) {

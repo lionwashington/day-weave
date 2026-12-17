@@ -196,6 +196,8 @@ defers busy mates, installs once per binary, verifies the original binding and
 restores pane input after Channel accepts the queue, without waiting for model
 completion. Neither a KA install nor a version check enables this feature.
 
+Channel registration and the final ownership check share a 10-second
+budget. Only these reads can be retried, never the queue release itself.
 If final verification reports `"retry_scheduled":true`, let the next matching
 `ka workshop upgrade --execute` recheck just that replacement. It does not
 install or restart again. A preview cannot consume the retry. A successful

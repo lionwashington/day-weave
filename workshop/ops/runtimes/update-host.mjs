@@ -4,8 +4,7 @@ import {execFileSync, spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
-import {setTimeout as delay} from 'node:timers/promises'
-import {checkRelease, runUpgrade, VerificationUnavailable} from './auto-update.mjs'
+import {checkRelease, runUpgrade, verifyChannel} from './auto-update.mjs'
 
 import * as codex from './codex/update.mjs'
 import * as antigravity from './antigravity/update.mjs'
@@ -82,15 +81,16 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     // Synchronous respawn/readiness probes can outlive Channel's HTTP idle
     // timeout while the local event loop cannot retire the pooled socket.
     const payload = {action,cwd:p.cwd,thread_id:p.threadId,hold_id:p.holdId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}
+    const signal=AbortSignal.timeout(timeout)
     let res, body
     try {
       res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
-        method:'POST', redirect:'error', signal:AbortSignal.timeout(timeout),
+        method:'POST', redirect:'error', signal,
         headers:{'content-type':'application/json',connection:'close'}, body:JSON.stringify(payload),
       })
       body = await res.json()
     } catch (error) {
-      if (error.name==='TimeoutError' ||
+      if (signal.aborted || error.name==='TimeoutError' ||
           ['UND_ERR_SOCKET','ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT'].includes(error.cause?.code))
         throw Error('channel_unavailable')
       throw Error('channel_invalid_response')
@@ -162,7 +162,7 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     await adapter(p).reload(p)
     input(p,false)
   }
-  let checked
+  let prepared
   async function verify(p,target,{recovery=false,retry}={}) {
     const before=panes().find(item=>item.channel===p.channel)
     if (!before || before.id!==p.id || before.runtime!==p.runtime) throw Error('pane_missing')
@@ -175,39 +175,33 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     adapter(p).verify(p,target,live,recovery)
     if (!recovery && live.disabled!=='1') throw Error('input_guard_failed')
     if (retry && live.peerInstance!==retry.peerInstance) throw Error('identity_changed')
-    const deadline=performance.now()+10000
-    let failures=0, attempts=0
-    while (attempts<40 && performance.now()<deadline) {
-      attempts++
-      let state
-      try {state=await api(p,'status',2500)}
-      catch (error) {
-        if (error.message!=='channel_unavailable') throw error
-        if (++failures===3) throw new VerificationUnavailable('channel_unavailable',live,attempts)
-        await delay(250)
-        continue
-      }
-      if (typeof state.alive!=='boolean') throw Error('channel_invalid_response')
-      if (!recovery && (state.held!==true || state.draining!==false)) throw Error('hold_lost')
-      if (!recovery && state.owned!==true) throw Error('ambiguous_hold')
-      if (state.alive) {
-        identity(p,state)
-        checked={name:p.name,pid:live.pid,version:target,peerInstance:live.peerInstance,recovery}
-        return
-      }
-      await delay(250)
-    }
-    throw new VerificationUnavailable('registration_timeout',live,attempts)
+    await verifyChannel(live,{
+      status:timeout=>api(p,'status',timeout),
+      validate(state) {
+        if (typeof state?.alive!=='boolean') throw Error('channel_invalid_response')
+        if (!recovery && (state.held!==true || state.draining!==false)) throw Error('hold_lost')
+        if (!recovery && state.owned!==true) throw Error('ambiguous_hold')
+        if (state.alive) identity(p,state)
+      },
+      preflight:recovery ? undefined : async ()=>{
+        const next=await current(p,target,live.pid)
+        if (next.peerInstance!==live.peerInstance) throw Error('identity_changed')
+        if (next.disabled!=='1') throw Error('input_guard_failed')
+        adapter(p).verify(p,target,next,false)
+      },
+    })
+    if (!recovery) prepared=p
+    return live
   }
-  async function release(p) {
-    const expected=checked?.name===p.name?checked:p
-    const live=await current(p,expected.version,expected.pid)
-    if (live.peerInstance!==expected.peerInstance) throw Error('identity_changed')
-    if (expected===checked && !checked.recovery) {
-      if (live.disabled!=='1') throw Error('input_guard_failed')
-      adapter(p).verify(p,expected.version,live,false)
+  async function release(p,expected=p) {
+    // The verified path has already run its last read before the controller
+    // recorded 'release'. Installer rollback and manual recovery still need it.
+    if (prepared!==p) {
+      const live=await current(p,expected.version,expected.pid)
+      if (live.peerInstance!==expected.peerInstance) throw Error('identity_changed')
+      await holding(p)
     }
-    await holding(p)
+    prepared=undefined
     let failure
     try { await api(p,'release') } catch (error) { failure=error }
     // Channel has durably accepted this queue. Its first turn may run for
@@ -244,9 +238,9 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     }
     const {version}=await current(p)
     if (![p.version,target].includes(version)) throw Error('identity_changed')
-    await verify(p,version,{recovery:true})
+    const verified=await verify(p,version,{recovery:true})
     const state=identity(p,await api(p,'status'))
-    if (state.held && !state.draining) await release(p)
+    if (state.held && !state.draining) await release(p,verified)
     else input(p,true)
   }
   return {version,list,source,hold,install,reload,verify,release,recover}

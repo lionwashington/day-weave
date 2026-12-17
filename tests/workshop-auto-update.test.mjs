@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {checkRelease, runUpgrade, VerificationUnavailable} from '../workshop/ops/runtimes/auto-update.mjs'
+import {checkRelease, runUpgrade, VerificationUnavailable, verifyChannel} from '../workshop/ops/runtimes/auto-update.mjs'
 import {adapter as codexAdapter, latest as codexLatest} from '../workshop/ops/runtimes/codex/update.mjs'
 import {adapter as agyAdapter, latest as agyLatest} from '../workshop/ops/runtimes/antigravity/update.mjs'
 
@@ -79,6 +79,60 @@ test('check is independent, bounded, stable only, never caches release text', as
   await assert.rejects(checkRelease(dir, 'codex', () => codexLatest(async () => Response.json({}, {status:503}))))
   assert.equal(readFileSync(file, 'utf8'), saved)
   assert.deepEqual(events, [])
+})
+
+test('registration and the final hold read share a strict 10s deadline', async () => {
+  for (const finalMs of [599,600,2250]) {
+    let elapsed=0, guards=0
+    const timeouts=[]
+    const run=()=>verifyChannel({pid:'123'},{
+      now:()=>elapsed, sleep:ms=>{elapsed+=ms},
+      status(ms) {
+        timeouts.push(ms)
+        // Even an implementation that ignores abort cannot return late success.
+        elapsed+=timeouts.length===5 ? finalMs : 2100
+        return {alive:timeouts.length>=4}
+      },
+      validate:()=>{}, preflight:()=>{guards++;elapsed+=250},
+    })
+    if (finalMs<600) await run()
+    else await assert.rejects(run(),e=>e instanceof VerificationUnavailable &&
+      e.message==='registration_timeout' && e.attempts===5)
+    assert.deepEqual(timeouts,[2500,2500,2500,2500,600])
+    assert.equal(guards,1)
+  }
+})
+
+test('no request or full backoff is started past the registration budget', async () => {
+  let elapsed=0
+  const sleeps=[]
+  await assert.rejects(verifyChannel({pid:'123'},{
+    now:()=>elapsed, sleep:ms=>{sleeps.push(ms);elapsed+=ms},
+    status:()=>{elapsed+=9990;throw Error('channel_unavailable')},
+    validate:()=>assert.fail('no response'),
+  }),e=>e.message==='registration_timeout' && e.attempts===1)
+  assert.deepEqual(sleeps,[10])
+  assert.equal(elapsed,10000)
+  elapsed=0
+  await assert.rejects(verifyChannel({pid:'123'},{
+    now:()=>elapsed, status:()=>({alive:true}), validate:()=>{},
+    preflight:()=>{elapsed=10000},
+  }),e=>e.message==='registration_timeout' && e.attempts===1)
+})
+
+test('preflight shares failure budget and rechecks the replacement before every retry', async () => {
+  const calls=[]
+  const live={pid:'123',peerInstance:'replacement'}
+  await assert.rejects(verifyChannel(live,{
+    sleep:()=>{}, validate:()=>{},preflight:()=>calls.push('local'),
+    status() {
+      calls.push('status')
+      if (calls.length===2) return {alive:true}
+      throw Error('channel_unavailable')
+    },
+  }),e=>e instanceof VerificationUnavailable && e.message==='channel_unavailable' &&
+    e.attempts===4 && e.replacement.peerInstance===live.peerInstance)
+  assert.deepEqual(calls,['status','status','local','status','local','status'])
 })
 
 test('readiness errors are distinct, sanitized and never issue a Channel retry', () => {
