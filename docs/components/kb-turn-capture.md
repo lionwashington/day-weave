@@ -1,7 +1,12 @@
 # Workshop → KB: turn capture and acceptance plan
 
 A mate is a policy identity, not a directory, thread or model. The allowlist is
-`channels.capture` in the private KA config. Empty/missing means nobody.
+`kb.capture.mates` in the private KA config. Use exact Workshop registration
+names. Only if the entire `kb` section is absent is the old `channels.capture`
+list used. An empty or malformed policy captures nobody; lists are never
+combined. Upgrade all capture readers before switching keys, verify with
+`ka doctor` and a benign turn, then remove the old list to prevent stale consent
+on rollback. A cron job targeting a mate never grants capture permission.
 Two mates can share a cwd without sharing consent. A runtime change starts a
 different native history, not a different KB. The distiller's runtime is only
 the executor; choosing Codex does not mean selecting its last main.thread.
@@ -74,8 +79,9 @@ Merge keys into the existing private config; do not replace transport settings.
 Example names are illustrative. Never enable a mate just because it shares a cwd.
 
 ```yaml
-channels:
-  capture: [alpha, beta]
+kb:
+  capture:
+    mates: [alpha, beta]
 distiller:
   runtime: codex       # executor: codex or cc
   source: turns        # auto | turns | legacy

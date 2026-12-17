@@ -4,6 +4,7 @@ import { join, dirname } from 'path'
 import { homedir } from 'os'
 import { z } from 'zod'
 
+const mateNames = z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/))
 const ConfigSchema = z.object({
   // Active channel daemon (telegram | lark). Single source of truth — every ka
   // command derives the daemon type from here (default telegram). The port
@@ -41,18 +42,19 @@ const ConfigSchema = z.object({
   memory: z.object({
     frozen_snapshot: z.boolean().default(false),
   }).default({}),
-  // Centralized channel config. Values are channel names (= tmux @ka_channel
-  // = a CC process's KA_CHANNEL env). Everything is FAIL-CLOSED: a missing key,
-  // an empty list, or a malformed value all mean "do nothing" — never a silent
-  // default that acts on the wrong target. `.catch([])` keeps a wrong type from
-  // throwing in loadConfig (a broken config must never disrupt a live CC).
-  //   capture: which channels' conversations the capture hook stores.
-  //   inject:  which channels the cron inject-prompt jobs (distill/daily-brief)
-  //            target — each name is resolved to a pane via @ka_channel.
+  // Only a missing KB section permits legacy consent. Empty or malformed
+  // settings must never restore an older, broader allowlist.
+  kb: z.object({ capture: z.object({ mates: mateNames }) })
+    .catch({ capture: { mates: [] } }).optional(),
+  // Legacy config reader for existing installations. Not used for job routing.
   channels: z.object({
-    capture: z.array(z.string()).default([]).catch([]),
+    capture: mateNames.default([]).catch([]),
     inject: z.array(z.string()).default([]).catch([]),
   }).default({}).catch({ capture: [], inject: [] }),
+}).transform(config => {
+  const mates = [...new Set(config.kb === undefined ? config.channels.capture : config.kb.capture.mates)]
+  // Preserve the old accessor for callers upgrading in stages, never union lists.
+  return { ...config, kb: { capture: { mates } }, channels: { ...config.channels, capture: mates } }
 })
 
 const SecretsSchema = z.object({
@@ -140,7 +142,7 @@ export function loadConfig(configPath?: string): KaConfig {
  * started outside the workshop has none → treated as "").
  *
  * FAIL-CLOSED semantics (better to do nothing than the wrong thing):
- *   - channels.capture non-empty → capture only the listed channels
+ *   - kb.capture.mates non-empty → capture only the listed mates
  *   - empty / missing / malformed → capture NOTHING (false)
  *
  * Never throws — the caller runs inside the Stop hook, where any thrown error
@@ -148,10 +150,10 @@ export function loadConfig(configPath?: string): KaConfig {
  */
 export function isCaptureChannelAllowed(
   channel: string | undefined,
-  config: Pick<KaConfig, 'channels'>,
+  config: Pick<KaConfig, 'channels'> & Partial<Pick<KaConfig, 'kb'>>,
 ): boolean {
   try {
-    const wl = config?.channels?.capture
+    const wl = config?.kb === undefined ? config?.channels?.capture : config?.kb?.capture?.mates
     if (!Array.isArray(wl) || wl.length === 0) return false
     return wl.includes(channel ?? '')
   } catch {
@@ -160,7 +162,7 @@ export function isCaptureChannelAllowed(
 }
 
 /**
- * The channels that cron inject-prompt jobs (distill / daily-brief) target.
+ * Deprecated config-cli compatibility for older installations.
  * FAIL-CLOSED: missing / empty / malformed → [] (inject nowhere). Never throws.
  * Each returned name is resolved to a tmux pane via @ka_channel by the caller.
  */

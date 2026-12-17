@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 KEY = r"([a-zA-Z_][a-zA-Z0-9_]*):\s*(.+)"
-FIELDS = ("schedule", "kind", "command", "description", "target_pane", "enabled", "flock", "log_keep_mb")
+FIELDS = ("schedule", "kind", "command", "description", "mate", "target_pane", "enabled", "flock", "log_keep_mb")
 TRUE = ("true", "yes", "1")
 FALSE = ("false", "no", "0")
 
@@ -15,6 +15,9 @@ def uncomment(s):
     s = s.rstrip()
     if s.lstrip().startswith("#"):
         return ""
+    if s.startswith("    mate:"):
+        # No hashes are legal in a name. Only whitespace introduces a comment.
+        return re.split(r"\s+#", s, maxsplit=1)[0]
     if "#" in s:
         value = s.partition(":")[2].lstrip()
         if value.startswith(("'", '"')):
@@ -35,7 +38,7 @@ def scalar(v):
 
 
 class Catalog:
-    def __init__(self, text, *, strict=False):
+    def __init__(self, text, *, strict=False, only=None):
         self.lines = text.splitlines(keepends=True)
         self.version = 1
         self.defaults = {}
@@ -63,6 +66,8 @@ class Catalog:
                 job = None
                 continue
             if section == "defaults" and (match := re.fullmatch("  " + KEY, line)):
+                if match[1] == "mate":
+                    raise ValueError("mate is a job field, not a default")
                 self.defaults[match[1]] = scalar(match[2])
                 continue
             if section == "jobs":
@@ -73,11 +78,17 @@ class Catalog:
                         raise ValueError("invalid or repeated task")
                     seen.add(name.lower())
                     job = {"name": name}
+                    # The runner should not receive other jobs' environment
+                    # or skip a backup because a different prompt has a typo.
+                    if only is not None and name != only:
+                        continue
                     self.jobs.append(job)
                     pos = self.positions[name] = {"name": i}
                     env = None
                     continue
                 if job is not None:
+                    if only is not None and job["name"] != only:
+                        continue
                     if line == "    env:":
                         if strict and "env" in pos:
                             raise ValueError("duplicate env")
@@ -93,6 +104,9 @@ class Catalog:
                         continue
                     if match := re.fullmatch("    " + KEY, line):
                         key = match[1]
+                        if key == "mate" and (key in pos or not re.fullmatch(
+                                r"[a-z0-9_-]{1,64}", scalar(match[2]))):
+                            raise ValueError("invalid mate")
                         if strict and (key in pos or key not in FIELDS):
                             raise ValueError("duplicate or unsupported task field")
                         pos[key] = i
@@ -101,6 +115,9 @@ class Catalog:
                         continue
             if strict:
                 raise ValueError(f"unsupported cron.yaml layout at line {i+1}")
+        for j in self.jobs:
+            if "mate" in j and j.get("kind") != "inject-prompt":
+                raise ValueError("mate must be a single registered name on an inject-prompt job")
         if strict:
             if self.header is None or ("[]" in uncomment(self.lines[self.header])) != (not self.jobs):
                 raise ValueError("expected version 1, jobs: with entries or jobs: []")
@@ -135,8 +152,9 @@ def legacy_start(job):
     return job.get("kind") == "ka-cli" and job["command"].split() in (["kb", "start"], ["channel", "start"])
 
 
-def emit(path, mode):
-    cat = Catalog(Path(path).read_text(), strict=mode == "--schedule-only")
+def emit(path, mode, name=None):
+    cat = Catalog(Path(path).read_text(), strict=mode in ("--schedule-only", "--runner"),
+                  only=name if mode == "--runner" else None)
     if mode == "--schedule-only":
         for name, enabled, schedule in cat.schedules(kb_disabled=Path(path).with_name("kb-disabled").is_file()):
             print(name, enabled, schedule, sep="\t")
@@ -154,6 +172,6 @@ def emit(path, mode):
 
 if __name__ == "__main__":
     try:
-        emit(sys.argv[1], sys.argv[2])
+        emit(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     except (OSError, TypeError, ValueError):
         sys.exit("invalid cron catalog")

@@ -4,7 +4,7 @@
 # Usage: inject-prompt.sh <pane-target> "<prompt text>"
 #
 # FAIL-CLOSED: the caller resolves and passes an explicit target pane (derived
-# from config.yaml channels.inject → tmux_pane_for_channel). There is NO
+# from the requested mate via tmux_pane_for_channel). There is NO
 # auto-detect fallback — if the target is missing or the pane doesn't exist we
 # do nothing rather than guess. (Replaces the old behavior that hard-wired
 # detect-main-pane.sh to find @ka_channel=main.)

@@ -225,18 +225,16 @@ function doctorFixture(t) {
 }
 
 test('doctor skips inject checks without an enabled prompt schedule', t => {
-  const { put, env, doctor, configCli } = doctorFixture(t)
+  const { put, doctor } = doctorFixture(t)
   // Only a legacy keepalive remains. The stale target is not a delivery route.
   put('config/cron.yaml', 'jobs:\n  - name: channel-daemon-keepalive\n    kind: ka-cli\n' +
     '    schedule: "daily 07:00"\n    command: "channel start"\n')
-  configCli()
-  env.TEST_INJECT = 'ghost'
-  assert.match(doctor(0), /channels\.inject: skipped/)
+  put('config/config.yaml', 'channels: {telegram: {port: 1}, inject: [ghost]}\n')
+  assert.match(doctor(0), /cron mates: skipped/)
   put('config/cron.yaml', 'defaults:\n  enabled: false\njobs:\n' +
     '  - name: disabled\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: reminder\n' +
     '  - name: other\n    schedule: "daily 08:00"\n    enabled: true\n    command: "echo inject-prompt"\n')
-  delete env.TEST_INJECT
-  assert.match(doctor(0), /channels\.inject: skipped/)
+  assert.match(doctor(0), /cron mates: skipped/)
 })
 
 test('doctor follows standalone inject defaults, overrides and KB exclusions', t => {
@@ -250,37 +248,49 @@ test('doctor follows standalone inject defaults, overrides and KB exclusions', t
   const jobs = 'jobs:\n  - name: kb-distill\n    kind: inject-prompt\n    command: brief\n    schedule: "daily 07:00"\n' +
     '  - name: other\n    kind: inject-prompt\n    command: reminder\n    schedule: "daily 08:00"\n'
   put('custom.yaml', jobs + '    enabled: false\n')
-  assert.match(doctor(0), /channels\.inject: skipped/)
+  assert.match(doctor(0), /cron mates: skipped/)
   put('custom.yaml', jobs)
   assert.match(doctor(1), /channels\.inject not configured/)
 })
 
 test('doctor checks inject targets and live connections for enabled prompt schedules', t => {
-  const { put, env, doctor, configCli, online } = doctorFixture(t)
+  const { put, doctor, online } = doctorFixture(t)
   put('config/cron.yaml', 'defaults:\n  enabled: false\njobs:\n  - name: reminder\n' +
     '    kind: "inject-prompt"\n    schedule: "daily 07:00"\n    command: reminder\n    enabled: yes\n')
-  assert.match(doctor(1), /config-cli not found/)
-  configCli()
   assert.match(doctor(1), /channels\.inject not configured/)
-  env.TEST_INJECT = 'main\nma.n'
-  assert.match(doctor(1), /channels\.inject: 'ma\.n' has no matching pane/)
-  env.TEST_INJECT = 'main'
+  const inject = names => put('config/config.yaml', 'channels: {telegram: {port: 1}, inject: [' + names + ']}\n')
+  inject('main, ghost')
+  assert.match(doctor(1), /channels\.inject: 'ghost' has no matching pane/)
+  inject('main')
   assert.match(doctor(0), /channels\.inject: main/)
   online(false)
   assert.match(doctor(1), /NO channel connection from: main/)
 })
 
+test('doctor checks each scheduled mate on a KB-free installation and skips legacy fallback', t => {
+  const { put, doctor } = doctorFixture(t)
+  const job = (name, mate) => '  - name: ' + name + '\n    kind: inject-prompt\n    schedule: "daily 07:00"\n' +
+    '    command: "private-canary"\n    mate: ' + mate + '\n'
+  const active = 'jobs:\n' + job('brief', 'main')
+  put('config/cron.yaml', active + job('second', 'ghost') + '    enabled: false\n')
+  assert.match(doctor(0), /cron\.brief\.mate: main/)
+  put('config/cron.yaml', active + job('second', 'ghost'))
+  const output = doctor(1)
+  assert.match(output, /cron\.second\.mate: 'ghost' has no matching pane/)
+  assert.doesNotMatch(output, /private-canary|config-cli not found/)
+})
+
 test('doctor keeps capture independent of inject and reports unreadable schedules', t => {
   const { root, put, doctor, configCli } = doctorFixture(t)
-  assert.match(doctor(0), /channels\.inject: skipped/)
+  assert.match(doctor(0), /cron mates: skipped/)
   put('config/cron.yaml', 'jobs:\n  - name: invalid\n    command: private-canary\n')
   const output = doctor(1)
   assert.match(output, /could not determine.*inject-prompt/)
-  assert.doesNotMatch(output, /private-canary|channels\.inject: skipped/)
+  assert.doesNotMatch(output, /private-canary|cron mates: skipped/)
   put('config/cron.yaml', 'jobs: []\n')
   rmSync(join(root, 'config/kb-disabled'))
   configCli()
-  assert.match(doctor(1), /channels\.capture not configured/)
+  assert.match(doctor(1), /kb\.capture\.mates not configured/)
 })
 
 for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {

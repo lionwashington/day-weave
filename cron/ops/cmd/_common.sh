@@ -53,7 +53,8 @@ cron_load_jobs() {
     CRON_JOB_REC_KEYS=()
     CRON_JOB_REC_VALS=()
     cron_yaml_exists || return 0
-    local rec_kind a b c
+    local rec_kind a b c records
+    records="$(bash "$CRON_PARSE" "$CRON_YAML")" || return 65
     while IFS=$'\t' read -r rec_kind a b c; do
         [ -z "$rec_kind" ] && continue
         case "$rec_kind" in
@@ -68,7 +69,7 @@ cron_load_jobs() {
                 CRON_JOB_REC_VALS+=("$c")
                 ;;
         esac
-    done < <(bash "$CRON_PARSE" "$CRON_YAML" 2>/dev/null)
+    done <<< "$records"
 }
 
 cron_job_field() {
@@ -115,7 +116,7 @@ cron_yaml_append_job() {
         for arg in "$@"; do
             local k="${arg%%=*}" v="${arg#*=}"
             case "$k" in
-                description|target_pane|enabled|flock|log_keep_mb)
+                description|mate|target_pane|enabled|flock|log_keep_mb)
                     printf '    %s: "%s"\n' "$k" "$v"
                     ;;
                 env_*)

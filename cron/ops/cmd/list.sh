@@ -19,7 +19,7 @@ if [ "${#CRON_JOB_NAMES[@]}" -eq 0 ]; then
     exit 0
 fi
 
-printf '%-22s %-18s %-14s %-20s %s\n' "NAME" "SCHEDULE" "KIND" "LAST RUN" "STATUS"
+printf '%-22s %-18s %-14s %-16s %-20s %s\n' "NAME" "SCHEDULE" "KIND" "MATE" "LAST RUN" "STATUS"
 for name in "${CRON_JOB_NAMES[@]}"; do
     schedule="$(cron_job_field "$name" schedule || true)"
     kind="$(cron_job_field "$name" kind || echo shell)"
@@ -46,5 +46,7 @@ for name in "${CRON_JOB_NAMES[@]}"; do
             fi
         fi
     fi
-    printf '%-22s %-18s %-14s %-20s %s\n' "$name" "$schedule" "$kind" "$last_run" "$status"
+    mate="-"
+    if [ "$kind" = inject-prompt ]; then mate="$(cron_job_field "$name" mate || echo '(legacy)')"; fi
+    printf '%-22s %-18s %-14s %-16s %-20s %s\n' "$name" "$schedule" "$kind" "$mate" "$last_run" "$status"
 done

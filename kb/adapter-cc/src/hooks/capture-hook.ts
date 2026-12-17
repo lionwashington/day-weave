@@ -116,10 +116,10 @@ if (isDirectRun) {
       }
 
       // Channel whitelist (fail-closed): only capture channels listed in
-      // channels.capture. Empty/missing config → capture nothing. Mates' and
+      // kb.capture.mates. Empty/missing config → capture nothing. Mates' and
       // out-of-workshop sessions' intermediate work is skipped.
       if (!isCaptureChannelAllowed(process.env.KA_CHANNEL, config)) {
-        console.error(`[ka] Capture skipped: channel '${process.env.KA_CHANNEL ?? ''}' not in channels.capture`)
+        console.error('[ka] Capture skipped: mate not in kb.capture.mates')
         return
       }
 

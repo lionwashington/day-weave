@@ -35,7 +35,7 @@ test('installed ka → mixed turns → background plan → verified retry → in
   writeFileSync(at('mock/dispatch.sh'),'distill_runtime_load() { return 0; }\ndistill_runtime_is_retriable() { return 1; }\ndistill_runtime_run() { node "$KA_HOME/mock/agent.cjs" "$CODEX_BATCH" > "$2"; }\n')
   writeFileSync(at('mock/agent.cjs'),agent)
   const config = (mates='alpha, beta', runtime='codex')=>writeFileSync(at('config/config.yaml'),
-    'knowledge_base_path: '+JSON.stringify(at('memory'))+'\nstate_dir: '+JSON.stringify(at('state'))+'\nchannels: {capture: ['+mates+']}\ndistiller: {runtime: '+runtime+', max_turns: 2'+(runtime==='cc'?', source: turns':'')+'}\n')
+    'knowledge_base_path: '+JSON.stringify(at('memory'))+'\nstate_dir: '+JSON.stringify(at('state'))+'\nchannels: {capture: [old]}\nkb: {capture: {mates: ['+mates+']}}\ndistiller: {runtime: '+runtime+', max_turns: 2'+(runtime==='cc'?', source: turns':'')+'}\n')
   config()
   const env={PATH:process.env.PATH,KA_HOME:root,KA_DISTILL_RUNTIMES_DIR:at('mock'),KA_CODEX_DISTILL_BATCH_SIZE:'1'}
   function cli(args,code=0,extra={}){

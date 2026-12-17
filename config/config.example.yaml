@@ -10,8 +10,6 @@ channel_kind: telegram
 # Secrets (bot token, owner chat id, lark webhooks) live in secrets.yaml under
 # the SAME channels.<kind> keys — never here.
 channels:
-  # Explicit mate names, not shared workdirs. Empty disables capture.
-  capture: []
   telegram:
     port: 9877
     poll_timeout: 25            # getUpdates long-poll seconds
@@ -20,6 +18,12 @@ channels:
     poll_interval_seconds: 1    # base poll tick (seconds)
     page_size: 10               # lark-cli chat-messages-list page size
     lark_cli_bin: lark-cli      # lark-cli binary (path or $PATH name)
+
+# Explicit registered names, never shared workdirs. Empty disables capture.
+# Scheduled prompt recipients belong on individual cron.yaml jobs (mate: ...).
+kb:
+  capture:
+    mates: []
 
 # Knowledge base location (absolute path)
 knowledge_base_path: ~/knowledge-base/

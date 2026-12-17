@@ -78,11 +78,32 @@ retrieval:
 
   it('reads explicit channels.capture / channels.inject lists', () => {
     const configPath = join(tempDir, 'config.yaml')
-    writeFileSync(configPath, `channels:\n  capture:\n    - main\n    - ka-dev2\n  inject:\n    - main\n`)
+    writeFileSync(configPath, `channels:\n  capture:\n    - main\n    - beta\n  inject:\n    - main\n`)
     const c = loadConfig(configPath)
-    expect(c.channels.capture).toEqual(['main', 'ka-dev2'])
+    expect(c.channels.capture).toEqual(['main', 'beta'])
+    expect(c.kb.capture.mates).toEqual(['main', 'beta'])
     expect(c.channels.inject).toEqual(['main'])
   })
+
+  it('scopes consent to kb.capture.mates, never merging old names or cron destinations', () => {
+    const path = join(tempDir, 'config.yaml')
+    writeFileSync(path, 'kb: {capture: {mates: [alpha, alpha, beta]}}\nchannels: {capture: [old], inject: [other]}\n')
+    const c = loadConfig(path)
+    expect(c.kb.capture.mates).toEqual(['alpha', 'beta'])
+    expect(c.channels.capture).toEqual(c.kb.capture.mates)
+    expect(isCaptureChannelAllowed('alpha', c)).toBe(true)
+    for (const name of ['old', 'other']) expect(isCaptureChannelAllowed(name, c)).toBe(false)
+  })
+
+  it.each(['null', '{}', '{capture: []}', '{capture: {}}', '{capture: {mates: []}}',
+    '{capture: {mates: alpha}}', '{capture: {mates: [alpha, 3]}}', '{capture: {mates: [alpha, bad/path]}}'])
+    ('never revives old consent for empty or invalid kb: %s', kb => {
+      const path = join(tempDir, 'config.yaml')
+      writeFileSync(path, 'channels: {capture: [alpha]}\nkb: ' + kb + '\n')
+      const c = loadConfig(path)
+      expect(c.kb.capture.mates).toEqual([])
+      expect(isCaptureChannelAllowed('alpha', c)).toBe(false)
+    })
 
   it('fail-closed: a wrong-typed channels list falls back to [] and never throws', () => {
     const configPath = join(tempDir, 'config.yaml')
@@ -102,7 +123,7 @@ describe('isCaptureChannelAllowed (fail-closed)', () => {
   })
 
   it('skips a channel not on the whitelist', () => {
-    expect(isCaptureChannelAllowed('ka-dev2', cfg(['main']))).toBe(false)
+    expect(isCaptureChannelAllowed('beta', cfg(['main']))).toBe(false)
   })
 
   it('skips an undefined channel (CC outside the workshop)', () => {
@@ -126,7 +147,7 @@ describe('injectChannels (fail-closed)', () => {
   const cfg = (inject: unknown): any => ({ channels: { inject } })
 
   it('returns the explicit inject list', () => {
-    expect(injectChannels(cfg(['main', 'ka-dev2']))).toEqual(['main', 'ka-dev2'])
+    expect(injectChannels(cfg(['main', 'beta']))).toEqual(['main', 'beta'])
   })
 
   it('fail-closed: empty/missing/malformed → [] and never throws', () => {

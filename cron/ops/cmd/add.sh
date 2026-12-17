@@ -6,19 +6,20 @@ THIS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$THIS_DIR/_common.sh"
 
 NAME=""; SCHEDULE=""; KIND="shell"; COMMAND_STR=""
-DESCRIPTION=""; ENABLED="true"
+DESCRIPTION=""; ENABLED="true"; MATE_NAME=""; MATE_SET=0
 declare -a EXTRA=()
 declare -a ENVS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --name|--schedule|--kind|--command|--description|--env)
+        --name|--schedule|--kind|--command|--description|--env|--mate)
             [[ $# -ge 2 && "$2" != -* ]] || ka_usage_error cron ;;
     esac
     case "$1" in
         --name)         NAME="$2"; shift 2 ;;
         --schedule)     SCHEDULE="$2"; shift 2 ;;
         --kind)         KIND="$2"; shift 2 ;;
+        --mate)         MATE_NAME="$2"; MATE_SET=1; shift 2 ;;
         --command)      COMMAND_STR="$2"; shift 2 ;;
         --description)  DESCRIPTION="$2"; shift 2 ;;
         --env)          ENVS+=("$2"); shift 2 ;;
@@ -35,6 +36,7 @@ Required:
   --command C        Command or slash-command to run
 
 Optional:
+  --mate NAME        Registered Workshop name (inject-prompt only)
   --description D
   --env KEY=VAL      May repeat
   --disabled         Add but don't install
@@ -55,6 +57,9 @@ case "$KIND" in
 esac
 
 # Validate schedule BEFORE mutating yaml
+if [ "$MATE_SET" = 1 ] && { [ "$KIND" != inject-prompt ] || ! [[ $MATE_NAME =~ ^[a-z0-9_-]{1,64}$ ]]; }; then
+    echo "ka cron add: invalid --mate or wrong job kind" >&2; exit 2
+fi
 if ! bash "$CRON_SCHED_PARSE" "$SCHEDULE" >/dev/null 2>&1; then
     echo "ka cron add: invalid --schedule '$SCHEDULE'" >&2
     bash "$CRON_SCHED_PARSE" "$SCHEDULE" >/dev/null
@@ -64,11 +69,13 @@ fi
 cron_yaml_init
 cron_load_jobs
 if cron_job_exists "$NAME"; then
+    if [ "$MATE_SET" = 1 ] && [ "$(cron_job_field "$NAME" mate || true)" != "$MATE_NAME" ]; then
+        echo "ka cron add: different destination; edit the existing job in cron.yaml" >&2; exit 2
+    fi
     log_info "job '$NAME' already exists — re-installing (idempotent)"
-    # For idempotency we rewrite the schedule/kind/command via set_field, but
-    # simpler: bail if signature differs, otherwise just reinstall below.
 else
     EXTRA=()
+    [ "$MATE_SET" = 0 ] || EXTRA+=("mate=$MATE_NAME")
     [ -n "$DESCRIPTION" ] && EXTRA+=("description=$DESCRIPTION")
     [ "$ENABLED" = "false" ] && EXTRA+=("enabled=false")
     for kv in "${ENVS[@]+"${ENVS[@]}"}"; do

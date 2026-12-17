@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs'
+import {readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {execFile} from 'node:child_process'
@@ -50,12 +50,9 @@ export async function mixedSwitch({cwd,env,original,command,wait,state,turn,mana
   report('held message delivered once to ACP; tracked and untracked Codex edits read and modified')
   const url='http://127.0.0.1:'+channel.address().port+'/api/runtimes/active/alpha/deliver'
   if(!live){assert.equal((await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:'{"content":"ping"}'})).status,200)
-    const stubDir=join(env.KA_HOME,'kb/core/dist');mkdirSync(stubDir,{recursive:true})
-    // Isolate only configuration lookup. Run the actual installed cron runner,
-    // status probe, active HTTP route, ACP process and final platform rendering.
-    writeFileSync(join(stubDir,'config-cli.js'),'process.stdout.write("alpha\\n")')
+    // Exercise the installed runner without KB configuration.
     const config=join(env.KA_CONFIG_DIR,'cron.yaml')
-    writeFileSync(config,'version: 1\njobs:\n  - name: fixture\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: "scheduled fixture"\n    enabled: true\n')
+    writeFileSync(config,'version: 1\njobs:\n  - name: fixture\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    mate: alpha\n    command: "scheduled fixture"\n    enabled: true\n')
     const before=rendered.length
     await promisify(execFile)('bash',[join(env.KA_HOME,'cron/ops/cron-run.sh'),'fixture','--foreground'],{env})
     assert.equal(rendered.slice(before).filter(s=>s.includes('first:gemini-b')).length,1)

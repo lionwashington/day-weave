@@ -231,7 +231,7 @@ fi
 
 # 7. Check only the allowlists in use. Read the same catalog as the scheduler;
 # never pass job commands, prompts or env through the diagnostic output.
-inject_required() {
+prompt_targets() {
     python3 -IB - "$cron_yaml" "$cron_mode" "$kb_enabled" 2>/dev/null <<'PY'
 import os, sys
 from pathlib import Path
@@ -241,13 +241,12 @@ from cron_catalog import Catalog
 from cron_edit import business
 
 managed = sys.argv[2] == "managed"
-catalog = Catalog(Path(sys.argv[1]).read_text(), strict=managed)
+catalog = Catalog(Path(sys.argv[1]).read_text(), strict=True)
 kb_disabled = sys.argv[3] == "no"
-needed = any(job.get("kind") == "inject-prompt"
-             and (not managed or business(job))
-             and catalog.is_scheduled(job, kb_disabled=kb_disabled)
-             for job in catalog.jobs)
-print("yes" if needed else "no")
+for job in catalog.jobs:
+    if (job.get("kind") == "inject-prompt" and (not managed or business(job))
+            and catalog.is_scheduled(job, kb_disabled=kb_disabled)):
+        print(job["name"], job.get("mate", ""), sep="\t")
 PY
 }
 
@@ -257,38 +256,49 @@ if ka_kb_enabled; then
 else
     note_ok "KB capture disabled by host profile"
 fi
-inject=no
-if [ -f "$cron_yaml" ] && ! inject="$(inject_required)"; then
-    note_warn "channels.inject: could not determine whether inject-prompt jobs are enabled"
-elif [ "$inject" = no ]; then
-    note_ok "channels.inject: skipped (no enabled inject-prompt jobs)"
-fi
-
-cfgcli="$KA_HOME/kb/core/dist/config-cli.js"
 node_bin="$(command -v node || echo /opt/homebrew/bin/node)"
-check_channel_names() {
-    local label="$1" list c before="$issues"
-    list="$("$node_bin" "$cfgcli" "$label" 2>/dev/null)"
+check_mates() {
+    local label="$1" list="$2" c before="$issues"
     if [ -z "$list" ]; then
-        note_warn "channels.$label not configured — $2"
-        hint "set channels.$label to running channel names in $KA_CONFIG_DIR/config.yaml"
+        note_warn "$label not configured — $3"
         return
     fi
     while IFS= read -r c; do
         [ -n "$c" ] || continue
         printf '%s\n' "$running" | grep -Fqx -- "$c" \
-            || note_warn "channels.$label: '$c' has no matching pane in the running workshop (name misconfigured?)"
+            || note_warn "$label: '$c' has no matching pane in the running workshop"
     done <<<"$list"
     if [ "$issues" -eq "$before" ]; then
-        note_ok "channels.$label: $(printf '%s' "$list" | tr '\n' ' ')"
+        note_ok "$label: $(printf '%s' "$list" | tr '\n' ' ')"
     fi
 }
-if [ "$kb_enabled" = yes ] || [ "$inject" = yes ]; then
+
+if [ "$kb_enabled" = yes ]; then
+    cfgcli="$KA_HOME/kb/core/dist/config-cli.js"
     if [ ! -f "$cfgcli" ] || [ ! -x "$node_bin" ]; then
-        note_warn "channels: config-cli not found (core-cli not deployed?) — skipping check"
+        note_warn "KB capture: config-cli not found (core-cli not deployed?)"
     else
-        [ "$kb_enabled" = yes ] && check_channel_names capture "no conversations are being captured"
-        [ "$inject" = yes ] && check_channel_names inject "scheduled inject-prompt jobs cannot deliver"
+        check_mates kb.capture.mates "$("$node_bin" "$cfgcli" capture 2>/dev/null)" "no conversations are being captured"
+    fi
+fi
+
+targets=""
+if [ -f "$cron_yaml" ] && ! targets="$(prompt_targets)"; then
+    note_warn "cron: could not determine whether inject-prompt jobs are enabled"
+elif [ -z "$targets" ]; then
+    note_ok "cron mates: skipped (no enabled inject-prompt jobs)"
+else
+    legacy=no
+    while IFS=$'\t' read -r job mate; do
+        if [ -n "$mate" ]; then
+            check_mates "cron.$job.mate" "$mate" "no destination"
+        else
+            legacy=yes
+            note_ok "cron.$job.mate: legacy channels.inject (migrate to mate)"
+        fi
+    done <<< "$targets"
+    if [ "$legacy" = yes ]; then
+        check_mates channels.inject "$("$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs" 2>/dev/null)" "set mate on each legacy prompt job"
     fi
 fi
 

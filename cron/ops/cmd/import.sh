@@ -19,11 +19,11 @@ LA_DIR="$HOME/Library/LaunchAgents"
 BACKUP_DIR="$KA_STATE_DIR/legacy-plist-backup"
 mkdir -p "$BACKUP_DIR"
 
-# Map of known legacy jobs → (schedule, kind, command, target_pane)
+# Imported prompts keep the legacy recipient policy; never assume a mate.
 legacy_map() {
     case "$1" in
-        kb-distill)   echo "every 2h|ka-cli|kb distill --background|" ;;
-        daily-brief)  echo "daily 07:00|inject-prompt|/daily-brief|main" ;;
+        kb-distill)   echo "every 2h|ka-cli|kb distill --background" ;;
+        daily-brief)  echo "daily 07:00|inject-prompt|/daily-brief" ;;
         *)            return 1 ;;
     esac
 }
@@ -59,7 +59,9 @@ for index, line in enumerate(lines):
     if not inside:
         continue
     indent = line[:len(line) - len(line.lstrip())]
-    if stripped.startswith("kind:"):
+    if line.startswith("    mate:"):
+        lines[index] = ""
+    elif stripped.startswith("kind:"):
         lines[index] = f"{indent}kind: ka-cli"
     elif stripped.startswith("command:"):
         lines[index] = f'{indent}command: "kb distill --background"'
@@ -84,12 +86,12 @@ for plist in "$LA_DIR"/com.knowledge-assistant.ka.*.plist; do
     [ -z "$info" ] && { log_warn "unknown legacy plist: $name (skipping)"; continue; }
     found=$((found+1))
 
-    IFS='|' read -r sched kind cmd tgt <<<"$info"
+    IFS='|' read -r sched kind cmd <<<"$info"
 
     if cron_job_exists "$name"; then
         log_dim "$name: already in cron.yaml — will reinstall"
     else
-        cron_yaml_append_job "$name" "$sched" "$kind" "$cmd" "target_pane=$tgt"
+        cron_yaml_append_job "$name" "$sched" "$kind" "$cmd"
         log_ok "$name: imported into cron.yaml"
         imported=$((imported+1))
     fi

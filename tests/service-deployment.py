@@ -194,6 +194,33 @@ class Lab(unittest.TestCase):
                 self.assertEqual(d.current(), old)
                 d.execute(old, {})
 
+    def test_prompt_mate_changes_do_not_replace_timers(self):
+        path = self.cfg / "cron.yaml"
+        for backend in ("systemd", "launchd"):
+            with self.subTest(backend=backend):
+                path.write_text(TASKS)
+                m, d = self.cron_fixture(backend)
+                self.run_cron(m, "add", "--name", "brief", "--schedule", "daily 07:00",
+                              "--kind", "inject-prompt", "--mate", "alpha",
+                              "--command", "private-canary", "--execute")
+                self.assertIn("inject-prompt\talpha\t", self.run_cron(m, "list")[1])
+                before = path.read_bytes()
+                m.events.clear()
+                change = ("update", "brief", "--mate", "beta")
+                self.assertIn('"mate": "beta"', self.run_cron(m, *change)[1])
+                for job, bad in (("sample", "beta"), ("brief", "../x"), ("brief", "alpha,beta")):
+                    with self.assertRaisesRegex(ValueError, "mate"):
+                        self.run_cron(m, "update", job, "--mate", bad, "--execute")
+                self.assertEqual(path.read_bytes(), before)
+                self.run_cron(m, *change, "--execute")
+                self.assertIn("inject-prompt\tbeta\t", self.run_cron(m, "status", "brief")[1])
+                self.run_cron(m, "update", "brief", "--kind", "shell", "--command", "true", "--execute")
+                self.assertNotIn("mate:", path.read_text())
+                self.assertFalse(m.events)
+                self.run_cron(m, "remove", "brief", "--execute")
+                self.assertEqual(path.read_text(), TASKS)
+                d.execute(d.current(), {})
+
     def test_cron_edit_rollback(self):
         path = self.cfg / "cron.yaml"
         for backend in ("systemd", "launchd"):

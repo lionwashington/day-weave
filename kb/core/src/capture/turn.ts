@@ -7,7 +7,6 @@ import { isCaptureChannelAllowed, loadConfig } from '../config.js'
 import { parseFrontmatter, serializeWithFrontmatter } from '../knowledge-store/markdown.js'
 import { atomicUpdateText, textHash } from './atomic-update.js'
 
-export const validMate = (s: string) => /^[a-zA-Z0-9_-]{1,64}$/.test(s)
 export function capturePolicy() {
   const base = process.env.KA_HOME || join(homedir(), '.knowledge-assistant')
   const dir = process.env.KA_CONFIG_DIR || join(base, 'config')
@@ -15,8 +14,7 @@ export function capturePolicy() {
   const state = process.env.KA_STATE_DIR || config.state_dir
   const disabled = existsSync(join(dir, 'kb-disabled'))
   const paused = existsSync(join(state, 'paused')) || existsSync(join(config.state_dir, 'paused'))
-  const names = config.channels.capture
-  const mates = names.every(validMate) ? [...new Set(names)] : []
+  const mates = config.kb.capture.mates
   const mode = config.distiller.source ?? 'auto'
   const executor = process.env.KA_DISTILL_RUNTIME || config.distiller.runtime
   const turns = mode === 'turns' || (mode === 'auto' && executor === 'codex')

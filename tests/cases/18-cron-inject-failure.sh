@@ -13,14 +13,15 @@ jobs:
   - name: missing-pane
     schedule: "daily 07:00"
     kind: inject-prompt
+    mate: main
     command: "/daily-brief"
     enabled: true
 EOF
 
-# Only config-cli should report a target; an empty runtime status has no route.
+# An empty runtime status has no route. Never consult the legacy reader.
 cat > "$TMP/bin/node" <<'EOF'
 #!/bin/bash
-case "$1" in */config-cli.js) printf '%s\n' main ;; esac
+exit 1
 EOF
 chmod +x "$TMP/bin/node"
 

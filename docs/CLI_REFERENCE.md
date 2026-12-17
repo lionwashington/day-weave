@@ -94,8 +94,8 @@ Use the Cron section matching the installed host profile.
 | `ka cron enable <name>` | Enable a job | `--execute` Apply on an authorized host instead of previewing |
 | `ka cron disable <name>` | Disable a job without removing it | `--execute` Apply on an authorized host instead of previewing |
 | `ka cron remove <name>` | Remove a job, keeping its history by default | `--execute` Apply on an authorized host instead of previewing |
-| `ka cron add` | Add an enabled shell job unless specified otherwise | `--execute` Apply on an authorized host instead of previewing<br>**`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description |
-| `ka cron update <name>` | Change supplied fields only | `--execute` Apply on an authorized host instead of previewing<br>`--schedule <schedule>` Interval, daily time or cron<br>`--command <text>` Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description |
+| `ka cron add` | Add an enabled shell job unless specified otherwise | `--execute` Apply on an authorized host instead of previewing<br>**`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name (inject-prompt only)<br>`--description <text>` Job description |
+| `ka cron update <name>` | Change supplied fields only | `--execute` Apply on an authorized host instead of previewing<br>`--schedule <schedule>` Interval, daily time or cron<br>`--command <text>` Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name (inject-prompt only)<br>`--description <text>` Job description |
 | `ka cron history <name>` | Manual and scheduled results without job output | `--limit <count>` 1..100, default 10 |
 
 ## Cron — standalone / legacy
@@ -109,7 +109,7 @@ Use the Cron section matching the installed host profile.
 | `ka cron enable <name>` | Enable a job | — |
 | `ka cron disable <name>` | Disable a job without removing it | — |
 | `ka cron remove <name>` | Remove a job, keeping its history by default | `--purge-logs` Also delete job logs |
-| `ka cron add` | Add an enabled shell job unless specified otherwise | **`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--description <text>` Job description<br>`--enabled` Create enabled |
+| `ka cron add` | Add an enabled shell job unless specified otherwise | **`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name (inject-prompt only)<br>`--description <text>` Job description<br>`--enabled` Create enabled |
 | `ka cron install` | Sync the catalog to this host | `--dry-run` Show the plan without executing<br>`--only <name>` Sync one job |
 | `ka cron uninstall` | Remove scheduled units, not the catalog | — |
 | `ka cron import` | Migrate legacy jobs | — |

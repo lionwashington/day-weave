@@ -196,6 +196,7 @@ function cron(c: Command, managed: boolean) {
     cmd.addOption(new Option('--schedule <schedule>', 'Interval, daily time or cron').argParser(once).makeOptionMandatory(cmd === add))
       .addOption(new Option('--command <text>', 'Job command or prompt').argParser(once).makeOptionMandatory(cmd === add))
       .addOption(new Option('--kind <kind>', 'Job type').choices(['shell', 'ka-cli', 'inject-prompt']))
+      .option('--mate <name>', 'One registered Workshop name (inject-prompt only)', once)
       .option('--description <text>', 'Job description', once)
   }
   if (managed) {

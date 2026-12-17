@@ -402,9 +402,9 @@ Read-only, no options. Checks the configured adapter (cc, codex or antigravity),
 Channel and inbox, enabled KB, session, unique channel bindings, pane working
 directories, live Channel coverage and default mates. It checks managed service
 integrity and schedule drift or the standalone scheduler as applicable.
-It checks `channels.capture` when KB is enabled and `channels.inject` only when
-the host has an enabled `inject-prompt` job. Each required list must be nonempty
-and its entries must match running Workshop channel names exactly. The final
+It checks `kb.capture.mates` when KB is enabled, and the registered mate for each
+enabled `inject-prompt` job. Only legacy jobs without `mate` need a nonempty
+`channels.inject`. Names must match running Workshop bindings exactly. The final
 configuration and hook summaries are informational; hook arguments are not printed.
 
 Exit 0 means all checks passed, 1 means warnings/errors, 2 means invalid
@@ -423,6 +423,34 @@ Run `ka kb lint` separately to check links, metadata and the distillation backlo
 The private catalog is `~/.knowledge-assistant/config/cron.yaml`. Use
 `ka cron help` for the commands available in this installation.
 
+### Prompt routing (both profiles)
+
+Each prompt job names **one** recipient. Use the exact Workshop registration
+name (`main` for a mate bound by `main: true`; 1–64 characters from
+`a-z`, `0-9`, `_` and `-`), not a pane number, directory,
+runtime or transport. For example, an entry in the existing `jobs` list:
+
+```yaml
+  - name: daily-brief
+    schedule: "daily 07:00"
+    kind: inject-prompt
+    mate: main
+    command: "/daily-brief"
+```
+
+Workshop owns the binding, runtime and session. The runner resolves the live
+route at execution time. Changing runtime does not require editing the job.
+Telegram/Lark settings stay in `channels.<kind>`. No KB installation or
+[capture permission](components/kb-turn-capture.md) is needed to route a prompt.
+
+Only jobs omitting `mate` use the old `config.yaml` list `channels.inject`
+(distinct names, once each). Empty or invalid destinations fail closed.
+An offline or failed explicit target never falls back to the list or another
+mate. `target_pane` is obsolete. For intentionally separate recipients create
+separate jobs. Keep the legacy list until every runner is upgraded and each
+enabled job has a verified recipient. Check `ka cron list` (MATE) and
+`ka doctor`; neither sends a test prompt.
+
 ### Managed v2 (systemd / system LaunchDaemons)
 
 `ka cron` manages business tasks; `ka services` owns registration, service
@@ -437,6 +465,7 @@ ka cron list
 ka cron status report
 ka cron history report --limit 5
 ka cron add --name report --schedule "daily 07:00" --command "echo demo" --disabled
+ka cron update daily-brief --mate main
 ka cron update report --schedule "daily 07:30"
 ka cron update report --schedule "daily 07:30" --execute
 ka cron disable report
@@ -446,12 +475,13 @@ ka cron remove report
 
 These are independent examples. Add defaults to enabled `shell`; it also
 accepts `--kind ka-cli|inject-prompt`, `--description` and repeated
-`--env KEY=VALUE`. Update sets only supplied schedule, kind, description
-and command fields. Use single-line commands or a local wrapper script; do
+`--env KEY=VALUE`. Add and update accept `--mate NAME` only for prompt jobs.
+Update changes supplied fields only, except switching away from a prompt
+removes its recipient. Use single-line commands or a local wrapper script; do
 not put credentials in CLI arguments. Removing a task preserves history.
 For bulk changes review the catalog and use `ka services plan` and
 `ka services apply` separately. Registration changes target one task;
-command-only changes do not restart its timer or any resident service.
+command-only or mate-only changes do not restart its timer or any resident service.
 
 `list` distinguishes registration from the last **scheduled** result.
 Next plan is a local wall-time projection, not an OS delivery promise.
@@ -470,8 +500,8 @@ ka cron <subcommand> [args]
 
 | Subcommand | Effect |
 |---|---|
-| `list` | list all jobs (schedule / kind / last-run / status) |
-| `add --name N --schedule S --command C [--kind K] [opts]` | add a job (also installs it unless `--disabled`) |
+| `list` | list all jobs (schedule / kind / mate / last-run / status) |
+| `add --name N --schedule S --command C [--kind K] [--mate NAME] [opts]` | add a job (also installs it unless `--disabled`); edit an existing prompt's recipient in the private catalog |
 | `remove <name> [--purge-logs]` | delete from yaml + uninstall the OS unit; keep logs unless explicitly purged |
 | `enable <name>` / `disable <name>` | mark enabled / disabled and install / uninstall (yaml kept) |
 | `run <name>` | trigger once in the foreground immediately (for debugging) |

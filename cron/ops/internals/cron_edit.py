@@ -58,7 +58,7 @@ def edit(root, original, args):
         if change in ("enable", "disable"):
             fields["enabled"] = "true" if change == "enable" else "false"
         else:
-            for key in ("schedule", "kind", "command", "description"):
+            for key in ("schedule", "kind", "command", "description", "mate"):
                 value = getattr(args, key)
                 if value is not None:
                     fields[key] = quoted(value)
@@ -72,6 +72,9 @@ def edit(root, original, args):
             env[k] = quoted(v)
         if not fields and not env:
             raise ValueError("update requires at least one field")
+        if ("mate" in pos and "kind" in fields and args.kind != "inject-prompt"
+                and "mate" not in fields):
+            lines[pos["mate"]] = ""
         extra = []
         for key, value in fields.items():
             if key in pos:
@@ -99,7 +102,7 @@ def edit(root, original, args):
         if "schedule" in fields:
             intervals(root, target["schedule"])
         if change in ("add", "update"):
-            for key in ("schedule", "kind", "command", "description"):
+            for key in ("schedule", "kind", "command", "description", "mate"):
                 if key in fields and target.get(key) != getattr(args, key):
                     raise ValueError("field cannot be represented safely")
     return candidate, updated

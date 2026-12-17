@@ -54,6 +54,7 @@ def parse(argv):
             p.add_argument("--schedule", required=key == "add")
             p.add_argument("--command", required=key == "add")
             p.add_argument("--description")
+            p.add_argument("--mate")
             p.add_argument("--kind", choices=["shell", "ka-cli", "inject-prompt"],
                            default="shell" if key == "add" else None)
         if key == "history":
@@ -131,7 +132,7 @@ def report(p, m, old, cat, name):
     names = list(dict.fromkeys([*jobs, *(k[4:] for k in old if k.startswith("job."))]))
     if name and name not in names:
         raise ValueError("unknown business job")
-    print("NAME\tSCHEDULE\tKIND\tTIMER\tNEXT PLAN\tLAST SCHEDULED RESULT")
+    print("NAME\tSCHEDULE\tKIND\tMATE\tTIMER\tNEXT PLAN\tLAST SCHEDULED RESULT")
     bad = False
     now = datetime.now()
     for key in [name] if name else names:
@@ -151,7 +152,8 @@ def report(p, m, old, cat, name):
         bad |= state not in ("disabled", "scheduled") or (
             state == "scheduled" and result not in ("running", "unknown") and last[2] != "exit=0"
         )
-        print(key, job.get("schedule", "-"), job.get("kind", "shell"), state, upcoming, result, sep="\t")
+        mate = job.get("mate", "(legacy)") if job.get("kind") == "inject-prompt" else "-"
+        print(key, job.get("schedule", "-"), job.get("kind", "shell"), mate, state, upcoming, result, sep="\t")
     return int(bad)
 
 
@@ -177,6 +179,7 @@ def mutate(p, m, deploy, old, path, raw, args):
         raise ValueError("KB disabled by host profile; cannot enable a KB schedule")
     print(json.dumps(dict(mode="execute" if args.execute else "preview", action=args.action,
                           name=args.name, catalog_changed=candidate != text,
+                          mate=job.get("mate") if job else None,
                           schedule=job["schedule"] if job else None, enabled=role in p.jobs,
                           changed=[role] if old != new else [])))
     if not args.execute:

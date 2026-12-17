@@ -37,7 +37,6 @@ if ka_managed_v2 && [ "$FOREGROUND" != 1 ] && [ "${KA_MANAGED_TASK:-}" != 1 ]; t
     echo "Managed scheduler owns this trigger; stale legacy invocation refused" >&2
     exit 78
 fi
-REPO_ROOT="$KA_HOME"   # back-compat alias used below
 
 CRON_YAML="${KA_CRON_CONFIG:-$KA_CONFIG_DIR/cron.yaml}"
 if [ ! -f "$CRON_YAML" ]; then
@@ -56,10 +55,12 @@ LOCK_FILE="$LOCK_DIR/${NAME}.lock"
 PARSE="$KA_CRON_INTERNALS_DIR/parse-yaml.sh"
 [ -x "$PARSE" ] || chmod +x "$PARSE" 2>/dev/null || true
 
-schedule=""; kind="shell"; command_str=""
+schedule=""; kind="shell"; command_str=""; job_mate=""
 enabled="true"; flock_mode="per-name"
 declare -a env_pairs=()
 
+# Parse before dispatch: a malformed or duplicate mate must never look absent.
+catalog="$(bash "$PARSE" "$CRON_YAML" --runner "$NAME")" || exit 65
 while IFS=$'\t' read -r rec_kind a b c; do
     [ -z "$rec_kind" ] && continue
     case "$rec_kind" in
@@ -71,6 +72,7 @@ while IFS=$'\t' read -r rec_kind a b c; do
             case "$b" in
                 schedule)    schedule="$c" ;;
                 kind)        kind="$c" ;;
+                mate)        job_mate="$c" ;;
                 command)     command_str="$c" ;;
                 enabled)     enabled="$c" ;;
                 flock)       flock_mode="$c" ;;
@@ -83,7 +85,9 @@ while IFS=$'\t' read -r rec_kind a b c; do
             esac
             ;;
     esac
-done < <(bash "$PARSE" "$CRON_YAML" 2>/dev/null)
+done <<< "$catalog"
+unset catalog
+readonly job_mate
 
 if [ -z "$command_str" ]; then
     echo "cron-run: job '$NAME' not found in $CRON_YAML" >&2
@@ -111,13 +115,12 @@ run_cmd() {
             [ -x "$inject" ] || { echo "missing $inject" >&2; return 127; }
             # shellcheck source=../lib/tmux-helpers.sh
             source "$KA_WORKSHOP_DIR/tmux-helpers.sh"
-            # Target channels are read from config.yaml — the single fail-closed
-            # source (config-cli). cron.yaml no longer carries target_pane.
+            # The job's exact registered name wins. No lookup by runtime, cwd
+            # or default pane, and no legacy retry if this target is offline.
             local node_bin; node_bin="$(command -v node || echo /opt/homebrew/bin/node)"
-            local cfgcli="$REPO_ROOT/kb/core/dist/config-cli.js"
-            local channels; channels="$("$node_bin" "$cfgcli" inject 2>/dev/null || true)"
-            if [ -z "$channels" ]; then
-                echo "inject-prompt: channels.inject empty/unset — nothing injected (fail-closed)" >&2
+            local channels="$job_mate"
+            if [ -z "$channels" ] && ! channels="$("$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs")"; then
+                echo "inject-prompt: set job mate; legacy channels.inject unavailable or invalid" >&2
                 return 1
             fi
             local ch pane injected=0 route_attempted=0 delivery_failed=0 receipt
@@ -187,7 +190,7 @@ try {
                 if [ "$route_attempted" = 1 ]; then
                     echo "inject-prompt: runtime route was selected but delivery did not complete; no console replay" >&2
                 else
-                    echo "inject-prompt: no pane resolved for channels.inject — nothing injected" >&2
+                    echo "inject-prompt: no pane resolved for requested mate — nothing injected" >&2
                 fi
                 return 1
             fi

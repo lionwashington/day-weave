@@ -56,8 +56,12 @@ test('scheduler grammar follows the host; only environment entries repeat', () =
   for (const managed of [true, false]) {
     assert.deepEqual(parse(args, managed).opts.env, ['ALPHA=two words', 'BETA='])
     assert.throws(() => parse([...args, '--name', 'second'], managed))
+    const prompt = [...args, '--kind', 'inject-prompt', '--mate', 'alpha']
+    assert.equal(parse(prompt, managed).opts.mate, 'alpha')
+    assert.throws(() => parse([...prompt, '--mate', 'beta'], managed))
   }
   assert.throws(() => parse(['cron', 'install']))
+  assert.equal(parse(['cron', 'update', 'brief', '--mate', 'beta']).opts.mate, 'beta')
   assert.throws(() => parse(['cron', 'remove', 'example', '--execute'], false))
   assert.deepEqual(parse(['cron', 'install', '--only', 'example'], false).opts, { only: 'example' })
   assert.equal(parse(['cron', 'remove', 'example', '--execute']).opts.execute, true)

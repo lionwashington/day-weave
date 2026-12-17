@@ -126,6 +126,12 @@ echo "$recs" | grep -q $'^job\tunit-job\tenabled\tfalse$' \
 echo "    ok"
 
 echo "[5/9] ka cron enable/disable toggles flag without duplicating block"
+prompt_args=(cron add --name unit-prompt --schedule "daily 07:00" --kind inject-prompt --command "/brief" --disabled)
+"$KA" "${prompt_args[@]}" --mate alpha >/dev/null
+if "$KA" "${prompt_args[@]}" --mate beta >/dev/null 2>&1; then
+    echo "FAIL: reused job name with different recipient"; exit 1
+fi
+"$KA" cron list | grep -E 'unit-prompt .*inject-prompt +alpha' >/dev/null || { echo "FAIL: mate missing"; exit 1; }
 "$KA" cron enable unit-job >/dev/null 2>&1 || true
 recs="$(bash "$PARSE" "$KA_CRON_CONFIG" 2>/dev/null)"
 echo "$recs" | grep -q $'^job\tunit-job\tenabled\ttrue$' \
@@ -197,6 +203,7 @@ jobs:
   - name: kb-distill
     schedule: "every 12h"
     kind: inject-prompt
+    mate: alpha
     command: "/kb distill"
     enabled: false
 EOF
@@ -205,6 +212,9 @@ HOME="$MIGRATE_HOME" KA_HOME="$REPO" \
     "$KA" cron import >/dev/null
 grep -q 'kind: ka-cli' "$MIGRATE_HOME/.knowledge-assistant/config/cron.yaml" \
     || { echo "FAIL: existing kb-distill kind was not migrated"; exit 1; }
+if grep -q 'mate:' "$MIGRATE_HOME/.knowledge-assistant/config/cron.yaml"; then
+    echo "FAIL: recipient retained on a non-prompt"; exit 1
+fi
 grep -q 'command: "kb distill --background"' "$MIGRATE_HOME/.knowledge-assistant/config/cron.yaml" \
     || { echo "FAIL: existing kb-distill command was not migrated"; exit 1; }
 rm -rf "$MIGRATE_HOME"

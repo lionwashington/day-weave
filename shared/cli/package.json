@@ -9,7 +9,8 @@
     "test": "node build.mjs && tsc --noEmit && node reference.mjs --check && node --test ../../tests/cli*.test.mjs"
   },
   "dependencies": {
-    "commander": "14.0.2"
+    "commander": "14.0.2",
+    "yaml": "2.8.3"
   },
   "devDependencies": {
     "@types/node": "25.5.2",
