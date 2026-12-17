@@ -48,13 +48,18 @@ const ConfigSchema = z.object({
     .catch({ capture: { mates: [] } }).optional(),
   // Legacy config reader for existing installations. Not used for job routing.
   channels: z.object({
-    capture: mateNames.default([]).catch([]),
+    capture: mateNames.catch([]).optional(),
     inject: z.array(z.string()).default([]).catch([]),
   }).default({}).catch({ capture: [], inject: [] }),
 }).transform(config => {
-  const mates = [...new Set(config.kb === undefined ? config.channels.capture : config.kb.capture.mates)]
+  const legacy = config.channels.capture
+  const mates = [...new Set(config.kb === undefined ? legacy : config.kb.capture.mates)]
+  const capture_key = config.kb !== undefined ? 'kb.capture.mates' :
+    legacy !== undefined ? 'channels.capture' : 'unset'
+  const capture_compat = config.kb === undefined || legacy === undefined ? 'none' :
+    new Set(legacy).size === mates.length && mates.every(m => legacy.includes(m)) ? 'duplicate' : 'conflict'
   // Preserve the old accessor for callers upgrading in stages, never union lists.
-  return { ...config, kb: { capture: { mates } }, channels: { ...config.channels, capture: mates } }
+  return { ...config, capture_key, capture_compat, kb: { capture: { mates } }, channels: { ...config.channels, capture: mates } }
 })
 
 const SecretsSchema = z.object({

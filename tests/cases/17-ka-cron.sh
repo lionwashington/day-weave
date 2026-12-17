@@ -127,6 +127,9 @@ echo "    ok"
 
 echo "[5/9] ka cron enable/disable toggles flag without duplicating block"
 prompt_args=(cron add --name unit-prompt --schedule "daily 07:00" --kind inject-prompt --command "/brief" --disabled)
+if "$KA" "${prompt_args[@]}" >/dev/null 2>&1; then
+    echo "FAIL: created prompt without a recipient"; exit 1
+fi
 "$KA" "${prompt_args[@]}" --mate alpha >/dev/null
 if "$KA" "${prompt_args[@]}" --mate beta >/dev/null 2>&1; then
     echo "FAIL: reused job name with different recipient"; exit 1

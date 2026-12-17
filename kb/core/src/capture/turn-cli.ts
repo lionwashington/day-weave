@@ -18,6 +18,7 @@ function main([cmd, ...args]: string[]) {
   if (plan || args[0] === '--json') console.log(JSON.stringify(r))
   else {
     console.log('capture: %s, source=%s, executor=%s, pending=%d, deferred=%d, acknowledged=%d/%d', r.mode, r.source, r.executor, r.pending, r.deferred, r.acknowledged, r.total)
+    console.log('  policy: %s, legacy overlap: %s', r.capture_key, r.capture_compat)
     for (const m of r.mates) console.log('  %s: %s last=%s codex=%d antigravity=%d pending=%d',
       m.name, m.health, m.last_capture ?? 'never', m.codex, m.antigravity, m.pending)
     if (r.warnings.length) console.log('  check: ' + r.warnings.join(', ') + ' (age alone does not prove missed turns)')

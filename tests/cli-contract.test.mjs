@@ -230,11 +230,17 @@ test('doctor skips inject checks without an enabled prompt schedule', t => {
   put('config/cron.yaml', 'jobs:\n  - name: channel-daemon-keepalive\n    kind: ka-cli\n' +
     '    schedule: "daily 07:00"\n    command: "channel start"\n')
   put('config/config.yaml', 'channels: {telegram: {port: 1}, inject: [ghost]}\n')
-  assert.match(doctor(0), /cron mates: skipped/)
+  const inactive = doctor(0)
+  assert.match(inactive, /cron mates: skipped/)
+  assert.match(inactive, /channels\.inject unused/)
+  assert.doesNotMatch(inactive, /ghost/)
   put('config/cron.yaml', 'defaults:\n  enabled: false\njobs:\n' +
     '  - name: disabled\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    command: reminder\n' +
     '  - name: other\n    schedule: "daily 08:00"\n    enabled: true\n    command: "echo inject-prompt"\n')
-  assert.match(doctor(0), /cron mates: skipped/)
+  const disabled = doctor(0)
+  assert.match(disabled, /cron mates: skipped/)
+  assert.match(disabled, /inactive prompt without mate/)
+  assert.doesNotMatch(disabled, /channels\.inject unused/)
 })
 
 test('doctor follows standalone inject defaults, overrides and KB exclusions', t => {
@@ -281,7 +287,7 @@ test('doctor checks each scheduled mate on a KB-free installation and skips lega
 })
 
 test('doctor keeps capture independent of inject and reports unreadable schedules', t => {
-  const { root, put, doctor, configCli } = doctorFixture(t)
+  const { root, put, doctor, configCli, env } = doctorFixture(t)
   assert.match(doctor(0), /cron mates: skipped/)
   put('config/cron.yaml', 'jobs:\n  - name: invalid\n    command: private-canary\n')
   const output = doctor(1)
@@ -291,6 +297,13 @@ test('doctor keeps capture independent of inject and reports unreadable schedule
   rmSync(join(root, 'config/kb-disabled'))
   configCli()
   assert.match(doctor(1), /kb\.capture\.mates not configured/)
+  env.TEST_CAPTURE = 'main'
+  env['TEST_CAPTURE-POLICY'] = 'channels.capture:none'
+  assert.match(doctor(0), /channels\.capture: main/)
+  env['TEST_CAPTURE-POLICY'] = 'kb.capture.mates:duplicate'
+  assert.match(doctor(0), /channels\.capture duplicates kb\.capture\.mates/)
+  env['TEST_CAPTURE-POLICY'] = 'kb.capture.mates:conflict'
+  assert.match(doctor(1), /channels\.capture conflicts with kb\.capture\.mates/)
 })
 
 for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {

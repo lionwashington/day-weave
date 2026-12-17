@@ -74,6 +74,11 @@ export function parseLeaf(cmd: Command, tokens: string[]) {
   // after flags silently turn a status query into its parent's write action.
   cmd.hook('preSubcommand', invalid).action(() => {}).parse(tokens, { from: 'user' })
   const opts = cmd.opts()
+  if (cmd.parent?.name() === 'cron' && ['add', 'update'].includes(cmd.name())) {
+    if (opts.mate !== undefined && (!/^[a-z0-9_-]{1,64}$/.test(opts.mate) ||
+      (opts.kind !== undefined && opts.kind !== 'inject-prompt'))) invalid()
+    if (cmd.name() === 'add' && (opts.kind === 'inject-prompt') !== (opts.mate !== undefined)) invalid()
+  }
   if (cmd.name() === 'distill' && opts.sessionId && !opts.jsonl) invalid()
   if (opts.recover && process.env.DRY_RUN === '1') invalid()
   if (['upgrade','codex-upgrade'].includes(cmd.name()) && ((opts.recover && !opts.execute) ||
@@ -179,7 +184,7 @@ function cron(c: Command, managed: boolean) {
     if (managed) cmd.option('--execute', 'Apply on an authorized host instead of previewing')
     return cmd
   }
-  c.command('list').description('List jobs and their latest results')
+  c.command('list').description('List jobs, prompt recipients and latest results')
   c.command(managed ? 'status [name]' : 'status').description('Check registration and last scheduled results')
   c.command('run <name>').description('Run immediately, not a preview')
   edit('enable <name>', 'Enable a job')
@@ -196,7 +201,7 @@ function cron(c: Command, managed: boolean) {
     cmd.addOption(new Option('--schedule <schedule>', 'Interval, daily time or cron').argParser(once).makeOptionMandatory(cmd === add))
       .addOption(new Option('--command <text>', 'Job command or prompt').argParser(once).makeOptionMandatory(cmd === add))
       .addOption(new Option('--kind <kind>', 'Job type').choices(['shell', 'ka-cli', 'inject-prompt']))
-      .option('--mate <name>', 'One registered Workshop name (inject-prompt only)', once)
+      .option('--mate <name>', 'One registered Workshop name; required for new inject-prompt jobs only', once)
       .option('--description <text>', 'Job description', once)
   }
   if (managed) {
@@ -216,7 +221,7 @@ function kb(c: Command) {
   c.description('Optional KB; FTS5 by default, embedding opt-in. Disabled is not down.')
   lifecycle(c)
   c.command('status').description('Check retrieval readiness or show disabled profile')
-  c.command('capture').description('Inspect turn capture independently of retrieval')
+  c.command('capture').description('Inspect turn capture from kb.capture.mates independently of retrieval')
     .command('status').description('Capture freshness, acknowledged/total turns, pending work and warnings')
     .option('--json', 'Emit counts and timestamps only, never turn text')
   c.command('reindex').description('Refresh the selected index')

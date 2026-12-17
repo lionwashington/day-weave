@@ -193,6 +193,12 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 ./install.sh --cleanup-old         # 删除旧守护进程目录 + .pre-switch 备份（不可逆）
 ```
 
+两种部署方式都一样：`channels.<kind>` 只配置通信渠道，`kb.capture.mates`
+控制采集授权；`cron.yaml` 中每个 `inject-prompt` 任务用 `mate` 指定收件人。
+升级旧机器时，先核对所有提示任务（含已停用的任务），再清理旧名单。
+替换磁盘文件不会刷新常驻进程内已加载的采集模块，详见
+[旧配置迁移](KA_CLI_USAGE.md#retiring-old-routing-settings)。
+
 ## 第七步（仅独立部署）：定时任务 —— `ka cron install`
 
 KA 的 cron 任务（如 `kb-distill`、`daily-brief`）在 `~/.knowledge-assistant/config/cron.yaml` 中声明，并实体化为操作系统级的 launchd/cron 单元。编辑该 yaml 后（或为修复漂移），同步它们：

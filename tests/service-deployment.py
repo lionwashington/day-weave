@@ -200,6 +200,13 @@ class Lab(unittest.TestCase):
             with self.subTest(backend=backend):
                 path.write_text(TASKS)
                 m, d = self.cron_fixture(backend)
+                with self.assertRaisesRegex(ValueError, "mate"):
+                    self.run_cron(m, "add", "--name", "brief", "--schedule", "daily 07:00",
+                                  "--kind", "inject-prompt", "--command", "private-canary", "--execute")
+                with self.assertRaisesRegex(ValueError, "mate"):
+                    self.run_cron(m, "update", "sample", "--kind", "inject-prompt", "--execute")
+                self.assertEqual(path.read_text(), TASKS)
+                self.assertFalse(m.events)
                 self.run_cron(m, "add", "--name", "brief", "--schedule", "daily 07:00",
                               "--kind", "inject-prompt", "--mate", "alpha",
                               "--command", "private-canary", "--execute")
@@ -220,6 +227,28 @@ class Lab(unittest.TestCase):
                 self.run_cron(m, "remove", "brief", "--execute")
                 self.assertEqual(path.read_text(), TASKS)
                 d.execute(d.current(), {})
+
+    def test_reenable_needs_mate_and_migration_drops_obsolete_pane(self):
+        path = self.cfg / "cron.yaml"
+        old = TASKS + """  - name: brief
+    kind: inject-prompt
+    schedule: "daily 07:00"
+    command: "private-canary"
+    target_pane: discarded
+    enabled: false
+"""
+        path.write_text(old)
+        m, d = self.cron_fixture("systemd")
+        with self.assertRaisesRegex(ValueError, "mate"):
+            self.run_cron(m, "enable", "brief", "--execute")
+        self.assertEqual(path.read_text(), old)
+        self.run_cron(m, "update", "brief", "--mate", "alpha", "--execute")
+        self.assertNotIn("target_pane:", path.read_text())
+        self.assertIn("inject-prompt\talpha\t", self.run_cron(m, "list")[1])
+        self.assertFalse(m.events)
+        self.run_cron(m, "enable", "brief", "--execute")
+        self.assertEqual(m.events, [("start", "job.brief")])
+        d.execute(d.current(), {})
 
     def test_cron_edit_rollback(self):
         path = self.cfg / "cron.yaml"

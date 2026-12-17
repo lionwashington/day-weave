@@ -36,7 +36,7 @@ Required:
   --command C        Command or slash-command to run
 
 Optional:
-  --mate NAME        Registered Workshop name (inject-prompt only)
+  --mate NAME        Required for inject-prompt; not accepted on other jobs
   --description D
   --env KEY=VAL      May repeat
   --disabled         Add but don't install
@@ -57,6 +57,9 @@ case "$KIND" in
 esac
 
 # Validate schedule BEFORE mutating yaml
+if [ "$KIND" = inject-prompt ] && [ "$MATE_SET" = 0 ]; then
+    echo "ka cron add: inject-prompt requires --mate" >&2; exit 2
+fi
 if [ "$MATE_SET" = 1 ] && { [ "$KIND" != inject-prompt ] || ! [[ $MATE_NAME =~ ^[a-z0-9_-]{1,64}$ ]]; }; then
     echo "ka cron add: invalid --mate or wrong job kind" >&2; exit 2
 fi

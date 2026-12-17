@@ -244,9 +244,11 @@ managed = sys.argv[2] == "managed"
 catalog = Catalog(Path(sys.argv[1]).read_text(), strict=True)
 kb_disabled = sys.argv[3] == "no"
 for job in catalog.jobs:
-    if (job.get("kind") == "inject-prompt" and (not managed or business(job))
-            and catalog.is_scheduled(job, kb_disabled=kb_disabled)):
-        print(job["name"], job.get("mate", ""), sep="\t")
+    if job.get("kind") != "inject-prompt":
+        continue
+    active = (not managed or business(job)) and catalog.is_scheduled(job, kb_disabled=kb_disabled)
+    if active or not job.get("mate"):
+        print("active" if active else "inactive", job["name"], job.get("mate", ""), sep="\t")
 PY
 }
 
@@ -278,27 +280,45 @@ if [ "$kb_enabled" = yes ]; then
     if [ ! -f "$cfgcli" ] || [ ! -x "$node_bin" ]; then
         note_warn "KB capture: config-cli not found (core-cli not deployed?)"
     else
-        check_mates kb.capture.mates "$("$node_bin" "$cfgcli" capture 2>/dev/null)" "no conversations are being captured"
+        capture_key=kb.capture.mates
+        case "$("$node_bin" "$cfgcli" capture-policy 2>/dev/null)" in
+            channels.capture:*)
+                capture_key=channels.capture
+                hint "Legacy capture policy: migrate to kb.capture.mates before removing channels.capture" ;;
+            *:duplicate)
+                hint "channels.capture duplicates kb.capture.mates; retire only after all readers reload" ;;
+            *:conflict)
+                note_warn "channels.capture conflicts with kb.capture.mates; review consent before reloading old readers" ;;
+        esac
+        check_mates "$capture_key" "$("$node_bin" "$cfgcli" capture 2>/dev/null)" "no conversations are being captured"
     fi
 fi
 
 targets=""
 if [ -f "$cron_yaml" ] && ! targets="$(prompt_targets)"; then
     note_warn "cron: could not determine whether inject-prompt jobs are enabled"
-elif [ -z "$targets" ]; then
-    note_ok "cron mates: skipped (no enabled inject-prompt jobs)"
 else
-    legacy=no
-    while IFS=$'\t' read -r job mate; do
+    legacy=no; inactive_legacy=no; active=no
+    while IFS=$'\t' read -r state job mate; do
+        [ -n "$job" ] || continue
+        if [ "$state" = inactive ]; then
+            inactive_legacy=yes
+            hint "cron.$job: inactive prompt without mate; set mate before enabling"
+            continue
+        fi
+        active=yes
         if [ -n "$mate" ]; then
             check_mates "cron.$job.mate" "$mate" "no destination"
         else
             legacy=yes
-            note_ok "cron.$job.mate: legacy channels.inject (migrate to mate)"
+            hint "cron.$job.mate: legacy channels.inject (migrate to mate)"
         fi
     done <<< "$targets"
+    [ "$active" = yes ] || note_ok "cron mates: skipped (no enabled inject-prompt jobs)"
     if [ "$legacy" = yes ]; then
         check_mates channels.inject "$("$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs" 2>/dev/null)" "set mate on each legacy prompt job"
+    elif [ "$inactive_legacy" = no ] && "$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs" --present >/dev/null 2>&1; then
+        hint "channels.inject unused: no prompt job needs global recipients"
     fi
 fi
 

@@ -66,6 +66,9 @@ test('installed ka → mixed turns → background plan → verified retry → in
     return r.stdout.trim()
   }
   assert.deepEqual(status().warnings,['alpha:unseen','beta:unseen'])
+  assert.equal(status().capture_key, 'kb.capture.mates')
+  assert.equal(status().capture_compat, 'conflict')
+  assert.match(cli('capture status'), /policy: kb\.capture\.mates/)
   assert.equal(emit('other','codex'),'excluded')
   assert.equal(emit('alpha','codex'),'saved')
   assert.equal(emit('alpha','codex'),'duplicate')

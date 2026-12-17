@@ -71,6 +71,7 @@ export function scanTurns(planDir?: string) {
   const report = {
     mode: disabled ? 'disabled' : paused ? 'paused' : enabled ? 'enabled' : 'unconfigured',
     source: policy.turns ? 'turns' : 'legacy', executor: policy.executor,
+    capture_key: config.capture_key, capture_compat: config.capture_compat,
     stale_hours: ageHours, mates: rows, warnings, pending: pending.length, inspected,
     total, acknowledged: total - pending.length,
     selected: Math.min(limit, pending.length), deferred: Math.max(0, pending.length - limit),

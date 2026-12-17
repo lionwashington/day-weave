@@ -116,7 +116,7 @@ cron_yaml_append_job() {
         for arg in "$@"; do
             local k="${arg%%=*}" v="${arg#*=}"
             case "$k" in
-                description|mate|target_pane|enabled|flock|log_keep_mb)
+                description|mate|enabled|flock|log_keep_mb)
                     printf '    %s: "%s"\n' "$k" "$v"
                     ;;
                 env_*)

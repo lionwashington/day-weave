@@ -20,7 +20,7 @@ channels:
     lark_cli_bin: lark-cli      # lark-cli binary (path or $PATH name)
 
 # Explicit registered names, never shared workdirs. Empty disables capture.
-# Scheduled prompt recipients belong on individual cron.yaml jobs (mate: ...).
+# Every new inject-prompt job in cron.yaml requires its own mate field.
 kb:
   capture:
     mates: []

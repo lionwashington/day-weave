@@ -75,6 +75,8 @@ def edit(root, original, args):
         if ("mate" in pos and "kind" in fields and args.kind != "inject-prompt"
                 and "mate" not in fields):
             lines[pos["mate"]] = ""
+        if "mate" in fields and "target_pane" in pos:
+            lines[pos["target_pane"]] = ""
         extra = []
         for key, value in fields.items():
             if key in pos:
@@ -99,6 +101,9 @@ def edit(root, original, args):
         target = next(j for j in updated.jobs if j["name"] == name)
         if not business(target):
             raise ValueError("service keepalives belong to ka services")
+        if (target.get("kind") == "inject-prompt" and not target.get("mate") and
+                (change in ("add", "enable") or job.get("kind") != "inject-prompt")):
+            raise ValueError("set --mate on a prompt job before enabling it")
         if "schedule" in fields:
             intervals(root, target["schedule"])
         if change in ("add", "update"):

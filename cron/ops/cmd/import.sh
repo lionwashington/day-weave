@@ -19,7 +19,7 @@ LA_DIR="$HOME/Library/LaunchAgents"
 BACKUP_DIR="$KA_STATE_DIR/legacy-plist-backup"
 mkdir -p "$BACKUP_DIR"
 
-# Imported prompts keep the legacy recipient policy; never assume a mate.
+# Never create a new implicit delivery route when importing old plists.
 legacy_map() {
     case "$1" in
         kb-distill)   echo "every 2h|ka-cli|kb distill --background" ;;
@@ -84,6 +84,10 @@ for plist in "$LA_DIR"/com.knowledge-assistant.ka.*.plist; do
     name="${base#com.knowledge-assistant.ka.}"
     info="$(legacy_map "$name" || true)"
     [ -z "$info" ] && { log_warn "unknown legacy plist: $name (skipping)"; continue; }
+    if [ "$name" = daily-brief ] && [ -z "$(cron_job_field "$name" mate || true)" ]; then
+        log_warn "$name: set a job mate before import; leaving legacy plist in place"
+        continue
+    fi
     found=$((found+1))
 
     IFS='|' read -r sched kind cmd <<<"$info"
@@ -104,7 +108,7 @@ for plist in "$LA_DIR"/com.knowledge-assistant.ka.*.plist; do
 done
 
 if [ "$found" -eq 0 ] && [ "$migrated" -eq 0 ]; then
-    log_info "no legacy plists to import"
+    log_info "no legacy plists to import (eligible: 0)"
     exit 0
 fi
 

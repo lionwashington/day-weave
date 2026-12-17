@@ -344,7 +344,7 @@ backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
 | `ka kb stop` | stop it |
 | `ka kb restart` | stop + start |
 | `ka kb status` | health check (`/api/status`: pid / ready / engine) |
-| `ka kb capture status [--json]` | read-only per-mate counts, last capture (UTC), freshness, pending and deferred work; no body text |
+| `ka kb capture status [--json]` | read-only policy key, legacy overlap, per-mate counts, last capture (UTC), freshness, pending and deferred work; no body text |
 | `ka kb reindex [--full] [--mode embedding\|fts5\|all]` | rebuild the selected search index |
 | `ka kb benchmark [fixture] [embedding\|fts5\|both]` | compare quality, latency, CPU and daemon RSS; defaults to both modes |
 | `ka kb lint [--kb PATH] [--config PATH] [--json] [--fix]` | structural self-check; only `--fix` writes a catalog INDEX |
@@ -402,10 +402,12 @@ Read-only, no options. Checks the configured adapter (cc, codex or antigravity),
 Channel and inbox, enabled KB, session, unique channel bindings, pane working
 directories, live Channel coverage and default mates. It checks managed service
 integrity and schedule drift or the standalone scheduler as applicable.
-It checks `kb.capture.mates` when KB is enabled, and the registered mate for each
-enabled `inject-prompt` job. Only legacy jobs without `mate` need a nonempty
-`channels.inject`. Names must match running Workshop bindings exactly. The final
-configuration and hook summaries are informational; hook arguments are not printed.
+It checks the capture policy when KB is enabled and the registered mate for each
+enabled `inject-prompt` job. Names must match running Workshop bindings exactly.
+A conflicting older capture list is a warning. Duplicate, legacy-only and
+unused routing keys produce migration hints, not a second policy. Inactive
+prompts without a mate are reported separately, without checking for a live pane.
+The final configuration and hook summaries are informational; hook arguments are not printed.
 
 Exit 0 means all checks passed, 1 means warnings/errors, 2 means invalid
 arguments or invalid Channel configuration. A reachable daemon can still
@@ -443,13 +445,30 @@ route at execution time. Changing runtime does not require editing the job.
 Telegram/Lark settings stay in `channels.<kind>`. No KB installation or
 [capture permission](components/kb-turn-capture.md) is needed to route a prompt.
 
-Only jobs omitting `mate` use the old `config.yaml` list `channels.inject`
-(distinct names, once each). Empty or invalid destinations fail closed.
-An offline or failed explicit target never falls back to the list or another
-mate. `target_pane` is obsolete. For intentionally separate recipients create
-separate jobs. Keep the legacy list until every runner is upgraded and each
-enabled job has a verified recipient. Check `ka cron list` (MATE) and
+Use `--mate` when creating a prompt or converting another job to one. An
+offline or invalid explicit target never falls back to another mate. For
+separate recipients create separate jobs. Check `ka cron list` (MATE) and
 `ka doctor`; neither sends a test prompt.
+
+#### Retiring old routing settings
+
+1. Upgrade all runners first. A `(legacy)` entry has no job-level mate. Existing
+   jobs of this kind still use the old `channels.inject` list (distinct names
+   once each); a missing or invalid list fails closed. Review **all** entries,
+   including disabled jobs. `target_pane` is ignored, never a routing fallback;
+   managed updates remove this obsolete field when assigning a mate.
+2. Assign one registered mate per prompt. For managed hosts preview
+   `ka cron update JOB --mate NAME`, then repeat with `--execute` from the host
+   terminal. On standalone hosts edit the private catalog. Set the recipient
+   before re-enabling a prompt. Explicit assignment never grants KB consent.
+3. After confirming no prompt needs the global list, remove only
+   `channels.inject`. To retire `channels.capture`, first follow the
+   [capture reader migration](components/kb-turn-capture.md#retiring-the-old-capture-list).
+   Preserve transport blocks and secrets. On managed hosts a change in the
+   `channels:` block can require Channel reconciliation even if no timer
+   changes: review `ka services plan`, drain affected work, then apply from
+   the host. Recheck `ka doctor` and `ka cron status`. A future scheduled run
+   is not evidence of delivery.
 
 ### Managed v2 (systemd / system LaunchDaemons)
 
@@ -475,7 +494,8 @@ ka cron remove report
 
 These are independent examples. Add defaults to enabled `shell`; it also
 accepts `--kind ka-cli|inject-prompt`, `--description` and repeated
-`--env KEY=VALUE`. Add and update accept `--mate NAME` only for prompt jobs.
+`--env KEY=VALUE`. Only prompts accept `--mate NAME`; it is required for a new
+prompt and when switching a non-prompt to a prompt.
 Update changes supplied fields only, except switching away from a prompt
 removes its recipient. Use single-line commands or a local wrapper script; do
 not put credentials in CLI arguments. Removing a task preserves history.
@@ -507,7 +527,7 @@ ka cron <subcommand> [args]
 | `run <name>` | trigger once in the foreground immediately (for debugging) |
 | `install [--dry-run] [--only NAME]` | sync yaml → OS units (idempotent, repairs drift) |
 | `uninstall` | remove all ka cron units (yaml untouched) |
-| `import` | import legacy `com.knowledge-assistant.ka.{kb-distill,daily-brief}.plist` |
+| `import` | import legacy plists; leave the daily brief plist in place if the catalog has no explicit recipient |
 | `status` | a one-line summary used by `ka status` |
 
 `add` also supports `--description D`, repeated `--env K=V` and

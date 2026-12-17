@@ -4,12 +4,28 @@ A mate is a policy identity, not a directory, thread or model. The allowlist is
 `kb.capture.mates` in the private KA config. Use exact Workshop registration
 names. Only if the entire `kb` section is absent is the old `channels.capture`
 list used. An empty or malformed policy captures nobody; lists are never
-combined. Upgrade all capture readers before switching keys, verify with
-`ka doctor` and a benign turn, then remove the old list to prevent stale consent
-on rollback. A cron job targeting a mate never grants capture permission.
+combined. A cron job targeting a mate never grants capture permission.
 Two mates can share a cwd without sharing consent. A runtime change starts a
 different native history, not a different KB. The distiller's runtime is only
 the executor; choosing Codex does not mean selecting its last main.thread.
+
+## Retiring the old capture list
+
+1. Inspect `ka kb capture status --json`. `capture_key` identifies the reader's
+   policy (`kb.capture.mates`, `channels.capture` or `unset`).
+   `capture_compat` reports `none`, `duplicate` or `conflict`. These are
+   independent of the distiller's `source`. Do not merge a conflict: review
+   the approved names first. Never broaden consent to preserve compatibility.
+2. Back up the private config locally. Upgrade the CLI, core readers and hooks
+   together. A passing CLI check does **not** upgrade Node modules already
+   loaded by the Channel or Antigravity hosts. Drain and reload those older
+   processes before dropping their old key. Do not leave two lists permanently.
+3. Keep only `kb.capture.mates` and remove `channels.capture`. Preserve transport
+   settings. On managed hosts inspect `ka services plan` for Channel changes
+   and apply from the host terminal. Verify `ka doctor`, then confirm a new
+   benign turn per authorized runtime using `ka kb capture status`. Counts
+   from before migration do not demonstrate current coverage. If rolling
+   back to old readers, restore only the currently approved names.
 
 ## Contract
 

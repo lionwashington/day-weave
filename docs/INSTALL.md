@@ -289,6 +289,10 @@ After verifying the switch is healthy, optionally reclaim the old layout:
 ./install.sh --cleanup-old         # remove old daemon dir + .pre-switch backups (irreversible)
 ```
 
+For both profiles, use `channels.<kind>` for transport, `kb.capture.mates`
+for capture consent, and `mate` on each `inject-prompt` job in `cron.yaml`.
+For upgrades see [retiring old routing settings](KA_CLI_USAGE.md#retiring-old-routing-settings).
+
 ## Step 7 (standalone only): Scheduled jobs — `ka cron install`
 
 KA's cron jobs (e.g. `kb-distill`, `daily-brief`) are declared in

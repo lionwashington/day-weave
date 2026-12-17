@@ -82,6 +82,7 @@ retrieval:
     const c = loadConfig(configPath)
     expect(c.channels.capture).toEqual(['main', 'beta'])
     expect(c.kb.capture.mates).toEqual(['main', 'beta'])
+    expect(c.capture_key).toBe('channels.capture')
     expect(c.channels.inject).toEqual(['main'])
   })
 
@@ -91,6 +92,7 @@ retrieval:
     const c = loadConfig(path)
     expect(c.kb.capture.mates).toEqual(['alpha', 'beta'])
     expect(c.channels.capture).toEqual(c.kb.capture.mates)
+    expect(c.capture_compat).toBe('conflict')
     expect(isCaptureChannelAllowed('alpha', c)).toBe(true)
     for (const name of ['old', 'other']) expect(isCaptureChannelAllowed(name, c)).toBe(false)
   })
@@ -104,6 +106,15 @@ retrieval:
       expect(c.kb.capture.mates).toEqual([])
       expect(isCaptureChannelAllowed('alpha', c)).toBe(false)
     })
+
+  it('reports policy provenance without relying on the order of duplicate lists', () => {
+    const path = join(tempDir, 'config.yaml')
+    const policy = 'kb: {capture: {mates: [alpha, beta]}}\n'
+    writeFileSync(path, policy + 'channels: {capture: [beta, alpha, beta]}\n')
+    expect(loadConfig(path).capture_compat).toBe('duplicate')
+    writeFileSync(path, policy)
+    expect(loadConfig(path)).toMatchObject({ capture_key: 'kb.capture.mates', capture_compat: 'none' })
+  })
 
   it('fail-closed: a wrong-typed channels list falls back to [] and never throws', () => {
     const configPath = join(tempDir, 'config.yaml')
