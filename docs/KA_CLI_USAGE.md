@@ -261,7 +261,7 @@ cron installation or keepalives to a managed host.
 |---|---|
 | `ka services plan` | Preview the selected profile and definition changes as JSON |
 | `ka services export NEW_DIRECTORY` | Write a reviewable definition set; do not activate |
-| `ka services install` / `apply` / `uninstall` | Preview initial installation, reconciliation or removal. Append `--execute` **last** to perform it with host authorization |
+| `ka services install` / `apply` / `uninstall` | Preview initial installation, reconciliation or removal. Append `--execute` **last**. Only an unchanged `apply` can run without host authorization. |
 | `ka services status [ROLE]` | Check readiness, including Workshop defaults, or job registration |
 | `ka services doctor [ROLE]` | Also verify integrity and detect drift; drift is checked globally |
 | `ka services start\|stop\|restart [ROLE] [--execute]` | **Immediate**, not a preview. Optional `--execute` requests host administrator operation |
@@ -478,8 +478,11 @@ separate recipients create separate jobs. Check `ka cron list` (MATE) and
 4. Follow the [reader rollout](components/kb-turn-capture.md#retiring-the-old-capture-list).
    Drain work. Only after verifying the installed runners, hooks and resident
    readers, run `ka config migrate --readers-reloaded --execute` from the
-   owning account. On managed v2 use a host terminal outside Workshop and
-   authenticate with `sudo -v` first. Do **not** run ka as root. Only affected
+   owning account. On managed v2, check `requires_host` in the preview. When
+   true, use a host terminal outside Workshop and authenticate with `sudo -v`
+   first. A retired snapshot flag or equivalent distill-only migration without
+   service changes can run as the owner without sudo. The execution recomputes
+   the decision under lock. Do **not** run ka as root. Only affected
    active Channel and KB jobs restart. Distill tuning needs no daemon restart.
    Standalone does not manage processes;
    legacy native v1 and ambiguous files require manual review.
@@ -492,8 +495,12 @@ separate recipients create separate jobs. Check `ka cron list` (MATE) and
 
 `ka cron` manages business tasks; `ka services` owns registration, service
 health and the separate probe/recover jobs. No second scheduler. Edits are
-**previews** until repeated with `--execute` from a host terminal outside
-Workshop using the same service account and existing administrator approval.
+**previews** until repeated with `--execute`. If `requires_host` is true, use
+a host terminal outside Workshop with the same account and administrator
+approval. No-ops and description-only updates without timer changes need no
+sudo. A command or recipient change still requires approval even if the native
+timer is unchanged. Edits wait up to eight seconds for the deployment lock;
+only acquisition is retried, never activation or delivery.
 Manual `run` is **real**, not a preview.
 
 ```bash

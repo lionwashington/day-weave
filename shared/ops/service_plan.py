@@ -73,13 +73,21 @@ def digest(path):
 
 
 class Plan:
+    @staticmethod
+    def state_root():
+        root = Path(os.environ.get("KA_HOME", Path.home() / ".knowledge-assistant"))
+        state = Path(os.environ.get("KA_STATE_DIR", root / "state"))
+        if not os.getuid() or not state.is_absolute() or state.resolve() != state or not str(state).isprintable():
+            raise ValueError("use an unprivileged account and canonical state directory")
+        return state
+
     def __init__(self, backend, *, schedules=True):
         if backend not in ("launchd", "systemd") or not os.getuid():
             raise ValueError("use the unprivileged service account on Linux or macOS")
         self.backend = backend
         self.root = root = Path(os.environ.get("KA_HOME", Path.home() / ".knowledge-assistant"))
         self.config = cfg = Path(os.environ.get("KA_CONFIG_DIR", root / "config"))
-        self.state = Path(os.environ.get("KA_STATE_DIR", root / "state"))
+        self.state = self.state_root()
         self.marker = cfg / "native-services"
         self.socket = self.state / "service-tmux" / f"tmux-{os.getuid()}" / "default"
         self.ops = root / "shared/ops"

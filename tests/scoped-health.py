@@ -174,6 +174,16 @@ class Health(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 deploy.verify_scoped(self.manager, receipt, self.file.parent)
         check()
+        # A confined private edit uses evidence, not sudo or lifecycle calls;
+        # stdout must remain a single machine-readable report from the caller.
+        d = deploy.Deployment(self.plan, self.manager)
+        commit = Mock()
+        with patch.object(deploy, "root_hidden", return_value=True), redirect_stdout(io.StringIO()) as out:
+            d.execute(receipt, receipt, commit=commit, local_only=True)
+        self.assertEqual(out.getvalue(), "")
+        commit.assert_called_once()
+        self.manager.authorize.assert_not_called()
+        self.manager.control.assert_not_called()
         for bad in ("",good.replace("a"*32,"b"*32),good+"\nDropInPaths=override",
                     good.replace("Reload=no","Reload=yes"),good.replace(str(unit),"/other")):
             self.manager.command.return_value = bad
@@ -186,6 +196,9 @@ class Health(unittest.TestCase):
         self.file.write_text(json.dumps(dict(integrity=evidence, at=0)))
         with self.assertRaisesRegex(ValueError, "stale"):
             check()
+        with patch.object(deploy, "root_hidden", return_value=True), self.assertRaisesRegex(ValueError, "stale"):
+            d.execute(receipt, receipt, commit=commit, local_only=True)
+        commit.assert_called_once()
 
     def test_unknown_ownership_is_never_trusted(self):
         manager = Manager(self.plan)

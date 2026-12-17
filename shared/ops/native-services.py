@@ -197,10 +197,11 @@ if __name__ == "__main__":
                 (MARKER.is_file() and MARKER.read_text().strip().endswith(":v2"))):
             sys.path.insert(0,str(Path(__file__).resolve().parent))
             from service_deploy import cli
+            from service_host import DeploymentError
             try:
                 sys.exit(cli(MANAGER,sys.argv[1:]))
             except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
-                print("Services:",str(exc) if type(exc) is ValueError else type(exc).__name__,file=sys.stderr)
+                print("Services:",str(exc) if type(exc) in (ValueError, DeploymentError) else type(exc).__name__,file=sys.stderr)
                 sys.exit(1)
         sys.exit(main(*sys.argv[1:]))
     except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:

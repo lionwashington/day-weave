@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from service_host import Manager, inventory, root_hidden
+from service_host import DeploymentError, Manager, inventory, root_hidden
 from service_plan import ROLES, Plan, digest
 from service_runtime import INBOX_MAX_AGE, INBOX_READY, atomic, foreground, inbox_report, status
 
@@ -132,14 +132,24 @@ class Deployment:
         if old:
             check_drain(self.p, self.m, changed)
 
-    def execute(self, old, new, *, commit=None, routing=None):
+    def execute(self, old, new, *, commit=None, routing=None, local_only=False):
         """Caller holds apply.lock. Publish a private edit only after activation."""
         changed = changes(old, new)
+        if local_only and changed:
+            raise DeploymentError("local operation cannot change native services; preview again")
         if routing is not None and (not set(changed) <= {"kb", "channel"} or commit is not None):
             raise ValueError("unexpected migration impact")
         if not changed:
-            for role, item in old.items():
-                self.m.verify(role, item["files"])
+            if local_only and self.p.backend == "systemd" and root_hidden():
+                # Same-account corroboration for private edits only. Never use
+                # this evidence to authorize lifecycle or unit operations.
+                try:
+                    verify_scoped(self.m, old, self.directory)
+                except (OSError, ValueError, AttributeError, TypeError, sp.SubprocessError):
+                    raise DeploymentError("host integrity evidence stale or invalid; check ka services doctor") from None
+            else:
+                for role, item in old.items():
+                    self.m.verify(role, item["files"])
             if routing is not None:
                 routing.activate()
             if commit:
@@ -249,13 +259,23 @@ class Deployment:
         self.journal.unlink()
 
 
+LOCK_WAIT_SECONDS = 8
+
+
 def lock_host(stack, directory):
+    """Wait out short probe/recovery readers. Never retry a deployment."""
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
     lock = stack.enter_context((directory / "apply.lock").open("a"))
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise ValueError("another deployment is in progress") from None
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DeploymentError("deployment lock busy: maintenance or another deployment is in progress; retry later") from None
+            time.sleep(min(0.2, remaining))
 
 
 def cli(backend, args):
@@ -270,7 +290,6 @@ def verify_scoped(manager, current, directory):
             or not sample.get("integrity")
             or sample["integrity"] != inventory(manager, current, host=False)):
         raise ValueError("host integrity evidence unavailable or stale; check on the host")
-    print("systemd integrity: verified (host probe + current units)")
 
 
 def dispatch(backend, args, stack):
@@ -283,15 +302,15 @@ def dispatch(backend, args, stack):
     role = args[0] if args else None
     # A malformed future schedule must not prevent a running Channel or KB
     # from recovering, reporting status, or being deliberately stopped.
-    p = Plan(backend, schedules=False)
-    m = Manager(p)
-    deploy = Deployment(p, m)
     if action in ("start", "stop", "restart") or (
         execute and action in ("install", "apply", "uninstall")
     ):
-        if execute:
-            m.authorize()
-        lock_host(stack, deploy.directory)
+        lock_host(stack, Plan.state_root() / "service-deployment")
+    p = Plan(backend, schedules=False)
+    m = Manager(p)
+    deploy = Deployment(p, m)
+    if execute and action in ("install", "uninstall", "start", "stop", "restart"):
+        m.authorize()
     # A concurrent cron edit must not be overwritten by a pre-lock snapshot.
     if action in ("install", "apply", "plan", "export", "doctor") or (
         action == "run" and role and role.startswith("job.")
@@ -316,6 +335,9 @@ def dispatch(backend, args, stack):
             raise ValueError("install first")
         new = {} if action == "uninstall" else describe(p)
         delta = changes(old, new)
+        requires_host = bool(delta) or action in ("install", "uninstall")
+        if execute and action == "apply" and requires_host:
+            m.authorize()
         print(
             json.dumps(
                 dict(
@@ -323,12 +345,13 @@ def dispatch(backend, args, stack):
                     kind=p.kind,
                     jobs=list(new),
                     changed=delta,
+                    requires_host=requires_host,
                     mode="execute" if execute else "preview",
                 )
             )
         )
         if execute:
-            deploy.execute(old, new)
+            deploy.execute(old, new, local_only=not requires_host)
         return
     if action not in ("status", "doctor", "start", "stop", "restart") or len(args) > 1:
         raise ValueError(
@@ -368,6 +391,7 @@ def dispatch(backend, args, stack):
         if action == "doctor":
             if scoped:
                 verify_scoped(m, current, deploy.directory)
+                print("systemd integrity: verified (host probe + current units)")
             drift = changes(current, describe(p))
             if drift:
                 print("apply required:", ", ".join(drift))

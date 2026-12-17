@@ -296,7 +296,9 @@ The `kb-distill` job alone sets the schedule. Migration leaves KB data and
 the host's `kb-disabled` marker in place.
 Preview upgrades with `ka config migrate`. The `removed` list reports the
 obsolete `memory.frozen_snapshot` setting. Topic reads always use the current
-Markdown file; there is no replacement setting. Follow the
+Markdown file; there is no replacement setting. Check `requires_host` in
+managed previews: only private cleanup without service changes can be applied
+from Workshop. Host operations need an authorized terminal. Follow the
 [reader and recipient checks](KA_CLI_USAGE.md#retiring-old-routing-settings) before applying.
 
 ## Step 7 (standalone only): Scheduled jobs — `ka cron install`

@@ -202,8 +202,11 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 字段，`removed` 列出待删除的旧开关 `memory.frozen_snapshot`。它只控制过
 读取日志，没有缓存主题。新版 `kb_read_topic` 每次直接读取 Markdown 文件，
 无需传 `force`。迁移保留其他 `memory` 设置和历史日志，不影响蒸馏进度。
-核对所有提示任务（含已停用的任务）并升级、重载读取器后，才可从主机终端执行
+核对所有提示任务（含已停用的任务）并升级、重载读取器后，才可执行
 `ka config migrate --readers-reloaded --execute`。不会自动选择收件人。
+托管模式下看预演的 `requires_host`：仅清理旧开关、等价迁移蒸馏配置且不影响服务时，
+安装账户可直接执行；为 true 时须在 Workshop 外的主机终端先运行 `sudo -v`。
+执行时会重新核验。遇到短时锁冲突，最多等待 8 秒，不重复执行写入。
 替换磁盘文件不会刷新常驻进程内已加载的采集模块，详见
 [旧配置迁移](../KA_CLI_USAGE.md#retiring-old-routing-settings)。
 

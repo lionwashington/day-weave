@@ -93,12 +93,16 @@ verify pre-login storage, keychain and TCC access without relaxing permissions.
    deliberately stopped mate stays paused until manually started.
 5. For a single business task use `ka cron add|update|enable|disable|remove`
    (see [CLI guide](../KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs)).
-   Review then repeat with `--execute`. It uses the same host authorization,
+   Review `requires_host` then repeat with `--execute`. It uses the same
    lock, receipt and rollback, and applies only the named schedule. The
    catalog is atomically replaced after activation while the lock is held.
-   Pending changes to other roles stay pending.
+   Pending changes to other roles stay pending. No-op and description-only
+   edits without unit changes need no host authorization; edits to recipients,
+   commands and schedules do. The foreground writer waits up to eight seconds
+   for the lock; background readers never queue or replay jobs.
    After a release/bulk config change: `ka services apply`, review, then append
-   `--execute`. A credential-only rotation may need an explicit scoped restart.
+   `--execute`. An unchanged apply verifies integrity without sudo. Any native
+   change requires host authorization. A credential-only rotation may need an explicit scoped restart.
    `ka services start|stop|restart [ROLE]` controls installed jobs directly;
    append `--execute` for host administrator operation. Without a role these
    commands affect the whole catalog. Stop is for the current boot; use
@@ -166,8 +170,11 @@ Where a Linux user namespace hides host UID 0, `ka services doctor` requires
 fresh host evidence for the current probe invocation and independently
 rechecks the unit files, inode/ctime and loaded paths. A stale or missing
 sample is not success. This is a same-account diagnostic, not a trust
-boundary or authorization for any change. Host controls still require
-direct root-ownership checks. launchd retains direct file checks.
+boundary or authorization for native changes. An unchanged apply or a
+permitted [private configuration edit](config-routing-upgrade.md) can use the
+same intact evidence as a consistency check. Missing or stale evidence blocks
+the edit. Host controls still require direct root-ownership checks. launchd
+retains direct file checks.
 
 ### Schedule constraints
 

@@ -15,6 +15,10 @@ from service_plan import JOB, ROLES, digest
 from service_runtime import status
 
 
+class DeploymentError(ValueError):
+    """Fixed, public diagnostics only; never include arguments or subprocess output."""
+
+
 def root_hidden():
     """A user namespace cannot attest the host's UID 0 itself."""
     rows = Path("/proc/self/uid_map").read_text().splitlines()
@@ -85,8 +89,11 @@ class Manager:
             or not sys.stdout.isatty()
             or os.getppid() == 1
         ):
-            raise ValueError("use an interactive host terminal outside Workshop")
-        self.command("/usr/bin/sudo", "-n", "-v")
+            raise DeploymentError("host authorization required; use an interactive host terminal outside Workshop")
+        try:
+            self.command("/usr/bin/sudo", "-n", "-v")
+        except (OSError, ValueError, sp.SubprocessError):
+            raise DeploymentError("host authorization unavailable; run sudo -v in the same host terminal") from None
         self.admin = True
 
     def query(self, role, field):

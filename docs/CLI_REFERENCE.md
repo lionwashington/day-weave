@@ -46,7 +46,7 @@ Use the Cron section matching the installed host profile.
 | `ka services export <directory>` | Write definitions to a new directory, no activation | — |
 | `ka services render <directory>` | Legacy v1 only: render definitions | — |
 | `ka services install` | Preview install of managed service definitions | `--execute` Append last to perform this change with host authorization |
-| `ka services apply` | Preview apply of managed service definitions | `--execute` Append last to perform this change with host authorization |
+| `ka services apply` | Preview apply of managed service definitions | `--execute` Append last; only actual service changes require host authorization |
 | `ka services uninstall` | Preview uninstall of managed service definitions | `--execute` Append last to perform this change with host authorization |
 | `ka services status [role]` | Check readiness; scheduled does not mean executed | — |
 | `ka services doctor [role]` | Check readiness, unit integrity and global drift | — |
@@ -59,7 +59,7 @@ Use the Cron section matching the installed host profile.
 | Invocation | Behavior | Parameters |
 |---|---|---|
 | `ka config` | Private configuration upgrades | — |
-| `ka config migrate` | Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot | `--readers-reloaded` Attest that all runners, hooks and long-lived readers use the new policy<br>`--execute` Apply after draining; managed hosts require operator authorization |
+| `ka config migrate` | Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot | `--readers-reloaded` Attest that all runners, hooks and long-lived readers use the new policy<br>`--execute` Apply after draining; check requires_host in the preview |
 
 ## channel
 
@@ -98,11 +98,11 @@ Use the Cron section matching the installed host profile.
 | `ka cron list` | List jobs, prompt recipients and latest results | — |
 | `ka cron status [name]` | Check registration and last scheduled results | — |
 | `ka cron run <name>` | Run immediately, not a preview | — |
-| `ka cron enable <name>` | Enable a job | `--execute` Apply on an authorized host instead of previewing |
-| `ka cron disable <name>` | Disable a job without removing it | `--execute` Apply on an authorized host instead of previewing |
-| `ka cron remove <name>` | Remove a job, keeping its history by default | `--execute` Apply on an authorized host instead of previewing |
-| `ka cron add` | Add an enabled shell job unless specified otherwise | `--execute` Apply on an authorized host instead of previewing<br>**`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name; required for new inject-prompt jobs only<br>`--description <text>` Job description |
-| `ka cron update <name>` | Change supplied fields only | `--execute` Apply on an authorized host instead of previewing<br>`--schedule <schedule>` Interval, daily time or cron<br>`--command <text>` Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name; required for new inject-prompt jobs only<br>`--description <text>` Job description |
+| `ka cron enable <name>` | Enable a job | `--execute` Apply after preview; requires_host indicates whether host authorization is needed |
+| `ka cron disable <name>` | Disable a job without removing it | `--execute` Apply after preview; requires_host indicates whether host authorization is needed |
+| `ka cron remove <name>` | Remove a job, keeping its history by default | `--execute` Apply after preview; requires_host indicates whether host authorization is needed |
+| `ka cron add` | Add an enabled shell job unless specified otherwise | `--execute` Apply after preview; requires_host indicates whether host authorization is needed<br>**`--name <name>`** Unique job name<br>`--disabled` Create disabled<br>`--env <key=value>` Repeatable, never pass secrets<br>**`--schedule <schedule>`** Interval, daily time or cron<br>**`--command <text>`** Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name; required for new inject-prompt jobs only<br>`--description <text>` Job description |
+| `ka cron update <name>` | Change supplied fields only | `--execute` Apply after preview; requires_host indicates whether host authorization is needed<br>`--schedule <schedule>` Interval, daily time or cron<br>`--command <text>` Job command or prompt<br>`--kind <kind>` Job type (`shell`, `ka-cli`, `inject-prompt`)<br>`--mate <name>` One registered Workshop name; required for new inject-prompt jobs only<br>`--description <text>` Job description |
 | `ka cron history <name>` | Manual and scheduled results without job output | `--limit <count>` 1..100, default 10 |
 
 ## Cron — standalone / legacy

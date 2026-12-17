@@ -76,8 +76,13 @@ paths, transport settings, inbox, tool policies, service manager and the
    for mutation. The CLI cannot prove which module a long-lived process cached.
    Reject legacy native v1 and nonstandard overlapping input paths.
 3. Recheck private inputs under the existing deployment lock. On managed v2,
-   require the usual host authorization, a clean receipt and only a KB or Channel
-   delta. Take a local owner-only backup. Atomically replace the file while
+   require a clean receipt and only a KB or Channel delta. Preview reports
+   `requires_host`. Only retirement of the obsolete snapshot boolean and/or
+   equivalent migration of `kb.distill` with zero service impact are private
+   changes. Native changes, path/retrieval and consent or routing migrations
+   still require the host operator. Execution recalculates this decision;
+   no caller flag can select the private path. Take a local owner-only backup.
+   Atomically replace the file while
    affected jobs are stopped; restore it during native rollback. Standalone uses
    the same checks and backup without touching a process manager.
 4. Repeat preview, check doctor and fresh capture evidence. A schedule is not

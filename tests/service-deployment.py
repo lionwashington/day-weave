@@ -18,6 +18,7 @@ sys.path.insert(0, str(SRC / "shared/ops"))
 sys.path.insert(0, str(SRC / "cron/ops"))
 import managed  # noqa: E402
 import config_routes as routes  # noqa: E402
+import service_deploy as deploy  # noqa: E402
 import service_plan as plan  # noqa: E402
 from service_deploy import Deployment, changes, describe  # noqa: E402
 from service_host import Manager  # noqa: E402
@@ -133,6 +134,10 @@ class Lab(unittest.TestCase):
         ctx = patch.dict(os.environ, self.env, clear=True)
         ctx.start()
         self.addCleanup(ctx.stop)
+        # Model an ordinary host by default even in a namespaced CI runner.
+        visibility = patch.object(deploy, "root_hidden", return_value=False)
+        visibility.start()
+        self.addCleanup(visibility.stop)
         self.channel("telegram")
 
     def channel(self, kind):
@@ -179,8 +184,112 @@ class Lab(unittest.TestCase):
               patch.object(routes.time, "sleep")):
             result = routes.migrate(shutil.which("node"), manager.p.backend,
                                     execute=execute, reloaded=True)
-            self.assertEqual(auth.call_count, int(execute and result["changed"]))
+            self.assertEqual(auth.call_count, int(execute and result["requires_host"]))
             return result
+
+    def test_maintenance_lock_waits_and_rechecks_before_write(self):
+        m, d, path, old = self.route_fixture("telegram", "systemd")
+        with (d.directory / "apply.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_SH)
+            def release(_):
+                path.write_text(old + "# concurrent edit\n")
+                fcntl.flock(other, fcntl.LOCK_UN)
+            with (patch.object(deploy, "time", wraps=deploy.time) as clock,
+                  patch.object(m, "authorize") as auth, patch.object(routes, "Manager", return_value=m),
+                  self.assertRaisesRegex(ValueError, "private inputs changed")):
+                clock.sleep.side_effect = release
+                routes.migrate(shutil.which("node"), "systemd", execute=True, reloaded=True)
+            clock.sleep.assert_called_once()
+            auth.assert_not_called()
+        self.assertFalse(m.events)
+        self.assertFalse(d.journal.exists())
+        self.assertEqual(path.read_text(), old + "# concurrent edit\n")
+
+    def test_cli_lock_diagnostic_and_recovery(self):
+        path = self.cfg / "config.yaml"
+        old = "memory: {frozen_snapshot: true}\nother: private-canary\n"
+        path.write_text(old)
+        directory = self.root / "state/service-deployment"
+        directory.mkdir(parents=True)
+        def run():
+            return sp.run([self.root / "shared/bin/ka", "config", "migrate", "--readers-reloaded", "--execute"],
+                          stdin=sp.DEVNULL, capture_output=True, text=True, timeout=25)
+        with (directory / "apply.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_SH)
+            busy = run()
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn("deployment lock busy", busy.stderr)
+        self.assertNotIn("authorization", busy.stderr)
+        self.assertNotIn("private-canary", busy.stderr + busy.stdout)
+        self.assertEqual(path.read_text(), old)
+        self.assertFalse(list(self.root.glob("state/routing-*")))
+        retry = run()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn('"requires_host": false', retry.stdout)
+        self.assertEqual(path.read_text(), "other: private-canary\n")
+        self.assertEqual(len(list(self.root.glob("state/routing-*"))), 1)
+
+    def test_host_auth_error_has_no_command_output(self):
+        p = plan.Plan("systemd")
+        m = Manager(p)
+        with (patch.dict(os.environ, self.env, clear=True), patch.object(sys.stdin, "isatty", return_value=True),
+              patch.object(sys.stdout, "isatty", return_value=True), patch("service_host.os.getppid", return_value=2),
+              patch.object(m, "command", side_effect=ValueError("private-canary")) as sudo,
+              self.assertRaisesRegex(ValueError, "sudo -v") as denied):
+            m.authorize()
+        sudo.assert_called_once_with("/usr/bin/sudo", "-n", "-v")
+        self.assertNotIn("private-canary", str(denied.exception))
+        self.assertFalse(m.admin)
+
+    def test_local_apply_never_controls_services(self):
+        m, d = self.cron_fixture("systemd")
+        current = d.current()
+        with (patch.object(deploy, "Manager", return_value=m),
+              patch.object(m, "authorize", side_effect=ValueError("need host")) as auth,
+              redirect_stdout(io.StringIO()) as out):
+            with (d.directory / "apply.lock").open("a") as other:
+                fcntl.flock(other, fcntl.LOCK_SH)
+                with patch.object(deploy, "time", wraps=deploy.time) as clock:
+                    clock.sleep.side_effect = lambda _: fcntl.flock(other, fcntl.LOCK_UN)
+                    deploy.cli("systemd", ["apply", "--execute"])
+                clock.sleep.assert_called_once()
+            self.assertIn('"requires_host": false', out.getvalue())
+            auth.assert_not_called()
+            self.channel("lark")
+            with self.assertRaisesRegex(ValueError, "need host"):
+                deploy.cli("systemd", ["apply", "--execute"])
+            auth.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "local operation"):
+                d.execute(current, {}, local_only=True)
+        self.assertFalse(m.events)
+        self.assertEqual(current, d.current())
+
+    def test_private_preview_fails_closed_on_policy_changes(self):
+        edit = routes.RoutingEdit.__new__(routes.RoutingEdit)
+        edit.plan = dict(capture="none", inject=False, removed=["memory.frozen_snapshot"], fields=[])
+        self.assertTrue(edit.private_only())
+        for extra in (dict(capture="duplicate"), dict(inject=True), dict(fields=["kb.path"]),
+                      dict(fields=["kb.retrieval"]), dict(removed=["future.key"])):
+            with patch.dict(edit.plan, extra):
+                self.assertFalse(edit.private_only())
+
+    def test_cron_description_only_is_local_not_command_or_recipient(self):
+        m, d = self.cron_fixture("launchd")
+        with (patch.object(managed, "Manager", return_value=m), redirect_stdout(io.StringIO()),
+              patch.object(m, "authorize", side_effect=ValueError("need host")) as auth):
+            def run(*args):
+                managed.main("launchd", ["update", "sample", *args, "--execute"])
+            run("--description", "label")
+            auth.assert_not_called()
+            saved = (self.cfg / "cron.yaml").read_text()
+            self.assertIn("label", saved)
+            for args in (["--command", "echo changed"], ["--description", "label", "--kind", "inject-prompt",
+                         "--mate", "different"], ["--schedule", "daily 08:00"]):
+                with self.assertRaisesRegex(ValueError, "need host"):
+                    run(*args)
+            self.assertEqual(auth.call_count, 3)
+            self.assertEqual((self.cfg / "cron.yaml").read_text(), saved)
+        self.assertFalse(m.events)
 
     def test_routing_snapshot_only_keeps_managed_services_running(self):
         for backend in ("systemd", "launchd"):
@@ -195,6 +304,7 @@ class Lab(unittest.TestCase):
                 preview = self.upgrade(m, execute=False)
                 self.assertEqual(preview["removed"], ["memory.frozen_snapshot"])
                 self.assertEqual(preview["services"], [])
+                self.assertFalse(preview["requires_host"])
                 self.assertEqual(path.read_text(), original)
                 report = self.upgrade(m)
                 self.assertEqual(path.read_text(), base)
@@ -233,7 +343,9 @@ class Lab(unittest.TestCase):
                         self.assertEqual(d.current(), before)
                         self.assertEqual(m.running, set(before))
                         m.events.clear()
-                    self.assertEqual(self.upgrade(m)["services"], expected)
+                    report = self.upgrade(m)
+                    self.assertEqual(report["services"], expected)
+                    self.assertEqual(report["requires_host"], bool(expected))
                     self.assertEqual(m.events, [("stop", role) for role in reversed(expected)] +
                                      [("start", role) for role in expected])
                     self.assertEqual(d.current(), describe(m.p))
@@ -296,7 +408,7 @@ class Lab(unittest.TestCase):
         m, d, path, old = self.route_fixture("lark", "launchd")
         with (d.directory / "apply.lock").open("a") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
-            with self.assertRaisesRegex(ValueError, "in progress"):
+            with patch.object(deploy, "LOCK_WAIT_SECONDS", 0), self.assertRaisesRegex(ValueError, "in progress"):
                 self.upgrade(m)
         with patch.object(routes, "Manager", return_value=m), self.assertRaisesRegex(ValueError, "host terminal"):
             with patch.dict(os.environ, {"TMUX": "synthetic"}):
@@ -467,7 +579,7 @@ class Lab(unittest.TestCase):
         path = self.cfg / "cron.yaml"
         with (d.directory / "apply.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with self.assertRaisesRegex(ValueError, "in progress"):
+            with patch.object(deploy, "LOCK_WAIT_SECONDS", 0), self.assertRaisesRegex(ValueError, "in progress"):
                 self.run_cron(m, "disable", "sample", "--execute")
         for args in [
             ["disable", "channel-daemon-keepalive"], ["remove", "../unsafe"],

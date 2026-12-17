@@ -17,7 +17,7 @@ sys.path[:0] = [str(HERE / "internals"), str(HERE.parents[1] / "shared/ops")]
 from cron_catalog import Catalog, TRUE, kb_task
 from cron_edit import business, edit, validate_name
 from service_deploy import Deployment, describe, lock_host
-from service_host import Manager
+from service_host import DeploymentError, Manager
 from service_plan import Plan, compile_tasks
 from service_runtime import atomic
 
@@ -30,7 +30,7 @@ class Parser(argparse.ArgumentParser):
 
 def parse(argv):
     cli = Parser(prog="ka cron", description="Managed business jobs only. See ka services for system jobs.",
-                 epilog="Edits preview by default. Append --execute from an authorized host terminal.")
+                 epilog="Edits preview by default. Check requires_host before appending --execute.")
     sub = cli.add_subparsers(dest="action", required=True)
     for key, help_text in {
         "list": "business schedules and last scheduled results",
@@ -177,13 +177,19 @@ def mutate(p, m, deploy, old, path, raw, args):
     job = next((j for j in catalog.jobs if j["name"] == args.name), None)
     if job and p.kb_disabled and kb_task(job) and catalog.enabled(job) in TRUE:
         raise ValueError("KB disabled by host profile; cannot enable a KB schedule")
+    # A task body or recipient is authority-bearing even without timer drift.
+    metadata = (args.action == "update" and args.description is not None
+                and all(getattr(args, key) is None for key in ("command", "kind", "schedule", "mate")))
+    requires_host = old != new or (candidate != text and not metadata)
     print(json.dumps(dict(mode="execute" if args.execute else "preview", action=args.action,
-                          name=args.name, catalog_changed=candidate != text,
+                          name=args.name, catalog_changed=candidate != text, requires_host=requires_host,
                           mate=job.get("mate") if job else None,
                           schedule=job["schedule"] if job else None, enabled=role in p.jobs,
                           changed=[role] if old != new else [])))
     if not args.execute:
         return
+    if requires_host:
+        m.authorize()
     if m.pid(role):
         raise ValueError("scheduled job is running; retry when idle")
 
@@ -193,7 +199,7 @@ def mutate(p, m, deploy, old, path, raw, args):
         if candidate != text:
             atomic(path, candidate)
 
-    deploy.execute(old, new, commit=commit)
+    deploy.execute(old, new, commit=commit, local_only=not requires_host)
     print("Applied:", args.name)
 
 
@@ -203,14 +209,13 @@ def main(backend, argv):
     name = getattr(args, "name", None)
     if name:
         validate_name(name)
-    p = Plan(backend, schedules=False)
-    m = Manager(p)
-    deploy = Deployment(p, m)
-    path = p.config / "cron.yaml"
     with ExitStack() as stack:
         if getattr(args, "execute", False):
-            m.authorize()
-            lock_host(stack, deploy.directory)
+            lock_host(stack, Plan.state_root() / "service-deployment")
+        p = Plan(backend, schedules=False)
+        m = Manager(p)
+        deploy = Deployment(p, m)
+        path = p.config / "cron.yaml"
         old = deploy.current()
         if not old:
             raise ValueError("managed services not installed")
@@ -237,5 +242,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main({"linux": "systemd", "darwin": "launchd"}.get(sys.platform), sys.argv[1:]))
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-        print("ka cron:", str(exc) if type(exc) is ValueError else type(exc).__name__, file=sys.stderr)
+        print("ka cron:", str(exc) if type(exc) in (ValueError, DeploymentError) else type(exc).__name__, file=sys.stderr)
         sys.exit(1)

@@ -13,7 +13,7 @@ OPS = Path(__file__).resolve().parent
 sys.path[:0] = [str(OPS), str(OPS.parents[1] / "cron/ops/internals")]
 from cron_catalog import Catalog
 from service_deploy import Deployment, changes, describe, lock_host
-from service_host import Manager
+from service_host import DeploymentError, Manager
 from service_plan import Plan
 from service_runtime import atomic, status
 
@@ -74,6 +74,14 @@ class RoutingEdit:
     def check(self):
         if snapshot(self.path) != self.before or snapshot(self.catalog) != self.jobs:
             raise Refused("private inputs changed; preview again")
+
+    def private_only(self):
+        # No inference from an empty unit delta alone: consent and routing
+        # changes can affect jobs even if nothing would restart.
+        return (self.plan["capture"] == "none" and self.plan["inject"] is False
+                and self.plan.get("removed", []) in ([], ["memory.frozen_snapshot"])
+                and self.plan["fields"] in ([], ["kb.distill"])
+                and bool(self.plan.get("removed") or self.plan["fields"]))
 
     def check_reader(self, node, root):
         action = self.plan["capture"]
@@ -145,19 +153,13 @@ def migrate(node, backend, *, execute=False, reloaded=False):
 
     change = RoutingEdit(node, config, state)
     report = dict(mode="execute" if execute else "preview", changed=change.before != change.after,
-                  manager=backend if managed else "standalone", services=[], **change.plan)
+                  manager=backend if managed else "standalone", services=[], requires_host=False, **change.plan)
     if not report["changed"]:
         return report
     change.check_reader(node, root)
     if execute and (not reloaded or os.environ.get("DRY_RUN") == "1"):
         raise Refused("upgrade and drain readers first; need --readers-reloaded outside dry-run")
     with ExitStack() as stack:
-        if managed:
-            plan = Plan(backend)
-            manager = Manager(plan)
-            deployment = Deployment(plan, manager)
-            if execute:
-                manager.authorize()
         if execute:
             lock_host(stack, directory)
             change.check()
@@ -166,6 +168,9 @@ def migrate(node, backend, *, execute=False, reloaded=False):
                     or (not managed and os.path.lexists(directory / "installed.json"))):
                 raise Refused("deployment changed; preview again")
         if managed:
+            plan = Plan(backend)
+            manager = Manager(plan)
+            deployment = Deployment(plan, manager)
             old = deployment.current()
             if changes(old, describe(plan)):
                 raise Refused("existing service drift; review ka services plan first")
@@ -178,10 +183,13 @@ def migrate(node, backend, *, execute=False, reloaded=False):
                 allowed.add("kb")
             if not set(report["services"]) <= allowed:
                 raise Refused("unexpected service impact; review manually")
+            report["requires_host"] = bool(report["services"]) or not change.private_only()
             if execute:
+                if report["requires_host"]:
+                    manager.authorize()
                 if report["fields"] and manager.pid("job.kb-distill"):
                     raise Refused("distillation is running; drain it before upgrading")
-                deployment.execute(old, new, routing=change)
+                deployment.execute(old, new, routing=change, local_only=not report["requires_host"])
         elif execute:
             change.activate()
         if change.backup:
@@ -198,7 +206,13 @@ if __name__ == "__main__":
         platform = {"linux": "systemd", "darwin": "launchd"}[sys.platform]
         print(json.dumps(migrate(node, platform, execute="--execute" in flags,
                                  reloaded="--readers-reloaded" in flags)))
-    except Refused as exc:
+    except (Refused, DeploymentError) as exc:
         sys.exit("ka config migrate: " + str(exc))
-    except (OSError, KeyError, TypeError, ValueError, sp.SubprocessError):
-        sys.exit("ka config migrate: check host authorization, configuration, deployment lock and private journal")
+    except PermissionError:
+        sys.exit("ka config migrate: file access denied; check ownership of private config and state")
+    except sp.TimeoutExpired:
+        sys.exit("ka config migrate: reader or service check timed out; inspect ka services doctor")
+    except OSError:
+        sys.exit("ka config migrate: filesystem or launcher error; check installation and private state")
+    except (KeyError, TypeError, ValueError, sp.SubprocessError):
+        sys.exit("ka config migrate: configuration or deployment verification failed; check ka services doctor and private journal")

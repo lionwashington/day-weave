@@ -17,8 +17,9 @@ export function program(managed: boolean) {
   root.command('config').description('Private configuration upgrades')
     .command('migrate').description('Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot')
     .option('--readers-reloaded', 'Attest that all runners, hooks and long-lived readers use the new policy')
-    .option('--execute', 'Apply after draining; managed hosts require operator authorization')
+    .option('--execute', 'Apply after draining; check requires_host in the preview')
     .addHelpText('after', 'Review fields and removed before applying. Other memory keys and existing logs are preserved.\n' +
+      'On managed hosts, only private cleanup with no service impact can run without host authorization.\n' +
       'Assign every prompt a mate, including disabled jobs. Migration never changes recipients.')
   channel(root.command('channel'))
   kb(root.command('kb'))
@@ -149,7 +150,8 @@ function services(c: Command) {
   c.command('render <directory>').description('Legacy v1 only: render definitions')
   for (const verb of ['install', 'apply', 'uninstall']) {
     c.command(verb).description('Preview ' + verb + ' of managed service definitions')
-      .option('--execute', 'Append last to perform this change with host authorization')
+      .option('--execute', verb === 'apply' ? 'Append last; only actual service changes require host authorization'
+        : 'Append last to perform this change with host authorization')
   }
   c.command('status [role]').description('Check readiness; scheduled does not mean executed')
     .addHelpText('after', roles)
@@ -187,7 +189,7 @@ function cron(c: Command, managed: boolean) {
     : 'Standalone schedules. Changes are immediate unless explicitly previewed.')
   const edit = (verb: string, description: string) => {
     const cmd = c.command(verb).description(description)
-    if (managed) cmd.option('--execute', 'Apply on an authorized host instead of previewing')
+    if (managed) cmd.option('--execute', 'Apply after preview; requires_host indicates whether host authorization is needed')
     return cmd
   }
   c.command('list').description('List jobs, prompt recipients and latest results')
