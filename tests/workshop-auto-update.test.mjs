@@ -6,8 +6,8 @@ import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {checkRelease, runUpgrade} from '../workshop/ops/runtimes/auto-update.mjs'
-import {latest as codexLatest} from '../workshop/ops/runtimes/codex/update.mjs'
+import {checkRelease, runUpgrade, VerificationUnavailable} from '../workshop/ops/runtimes/auto-update.mjs'
+import {adapter as codexAdapter, latest as codexLatest} from '../workshop/ops/runtimes/codex/update.mjs'
 import {adapter as agyAdapter, latest as agyLatest} from '../workshop/ops/runtimes/antigravity/update.mjs'
 
 test('scoped Inbox accepts only the shipped mate wrapper, correct profile and effective shared launcher', async t => {
@@ -81,6 +81,16 @@ test('check is independent, bounded, stable only, never caches release text', as
   assert.deepEqual(events, [])
 })
 
+test('readiness errors are distinct, sanitized and never issue a Channel retry', () => {
+  for (const [status,code] of [[1,'readiness_timeout'],[3,'readiness_failed'],[4,'update_prompt']]) {
+    const probe = codexAdapter({env:{KA_STATE_DIR:'state',KA_WORKSHOP_DIR:'workshop'},run(){
+      throw Object.assign(Error('synthetic-private'),{status})
+    }})
+    assert.throws(()=>probe.wait({id:'%1',name:'a'},'1.2.10'),
+      error=>error.message===code && !(error instanceof VerificationUnavailable))
+  }
+})
+
 test('preview never acts; worker installs once and drains each mate before the next', async t => {
   const {check, run, events} = lab(t)
   await check()
@@ -139,6 +149,52 @@ for (const step of ['install','reload','verify','release']) {
     assert.equal(events.includes('hold:b'), false)
   })
 }
+
+for (const outcome of ['available','still offline','identity changed']) {
+  test('only one matching tick can recheck the pinned replacement: '+outcome, async t => {
+    const {dir, run, check, host, events} = lab(t)
+    await check()
+    const source = host.source
+    host.source = p=>({...source(p),holdId:'operation'})
+    host.verify = (p,target,{retry})=>{
+      assert.equal(target,'1.2.10')
+      events.push('verify:'+p.name)
+      if (!retry || outcome==='still offline') throw new VerificationUnavailable('registration_timeout',{pid:'123'},40)
+      assert.deepEqual(retry,{pid:'123'})
+      if (outcome==='identity changed') throw Error('identity_changed')
+    }
+    await assert.rejects(run(),e=>e.phase==='verify' && e.attempts===40 && e.retryScheduled)
+    const path=join(dir,'pending.json')
+    const receipt=readFileSync(path,'utf8')
+    await assert.rejects(run({execute:false}),/recovery_required/)
+    await assert.rejects(run({runtime:'antigravity'}),/recovery_required/)
+    assert.equal(readFileSync(path,'utf8'),receipt)
+    assert.deepEqual(events,['hold:a','install','reload:a','verify:a'])
+    if (outcome==='available') {
+      assert.deepEqual(await run({runtime:'codex'}),{recovered:true})
+      assert.equal(existsSync(path),false)
+      assert.deepEqual(events.slice(4),['verify:a','release:a'])
+    } else {
+      await assert.rejects(run(),outcome==='still offline'?/registration_timeout/:/identity_changed/)
+      await assert.rejects(run(),/recovery_required/)
+      assert.deepEqual(events.slice(4),['verify:a'])
+      await run({recover:true})
+      assert.equal(events.at(-1),'recover:a')
+    }
+  })
+}
+
+test('failed manual intervention cancels the unattended recheck', async t => {
+  const {run, check, host, events} = lab(t)
+  await check()
+  host.source = p=>({...p,holdId:'operation'})
+  host.verify = ()=>{throw new VerificationUnavailable('channel_unavailable',{pid:'123'},3)}
+  await assert.rejects(run(),/channel_unavailable/)
+  host.recover = ()=>{throw Error('identity_changed')}
+  await assert.rejects(run({recover:true}),/identity_changed/)
+  await assert.rejects(run(),/recovery_required/)
+  assert.deepEqual(events,['hold:a','install','reload:a'])
+})
 
 test('old Channel is refused before any hold without leaving an artificial pending operation', async t => {
   const {host, check, run, events, dir} = lab(t)

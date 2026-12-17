@@ -177,6 +177,11 @@ test('help is inert, even with no socket, disabled KB or missing settings', t =>
         assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr)
         assert.match(r.stdout, new RegExp('ka ' + group))
         assert.match(r.stdout, new RegExp(verb))
+        if (group === 'workshop' && ['upgrade', 'codex-upgrade'].includes(verb)) {
+          const help = r.stdout.replace(/\s+/g, ' ')
+          assert.match(help, /next matching run only rechecks that mate once/)
+          assert.match(help, /manually recover only the interrupted mate; never run the installer/)
+        }
       }
     }
   }

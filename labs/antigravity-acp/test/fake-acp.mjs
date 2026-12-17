@@ -2,9 +2,12 @@
 import {createInterface} from 'node:readline'
 import {execFileSync} from 'node:child_process'
 import {appendFile,readFile,writeFile} from 'node:fs/promises'
-import {join} from 'node:path'
+import {dirname,join} from 'node:path'
 import {randomUUID,createHash} from 'node:crypto'
-const mode=process.argv[2], work=process.cwd(),profile=process.env.HOME
+const mode=process.argv[2], work=process.cwd()
+// The real host can retain the operator's home while selecting a private
+// profile for this mate. Keep synthetic sessions in the fixture profile.
+const profile=process.env.GEMINI_HOME?dirname(process.env.GEMINI_HOME):process.env.HOME
 let id,model='gemini-a',pending,permit,server,approvalCase,forward
 const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\n')
 const result=(id,result)=>send({id,result})

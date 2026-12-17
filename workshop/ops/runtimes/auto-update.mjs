@@ -71,21 +71,60 @@ function acquire(dir, recover) {
   } catch (error) {closeSync(fd);throw error}
 }
 
+// Only a verified replacement waiting for Channel registration can issue
+// this receipt. A crash or an arbitrary verification error is not a receipt.
+export class VerificationUnavailable extends Error {
+  constructor(reason, live, attempts) {
+    super(reason)
+    this.replacement = {pid:live.pid, peerInstance:live.peerInstance}
+    this.attempts = attempts
+  }
+}
+
 export async function runUpgrade({dir, host, runtime, execute=false, recover=false, now=Date.now()}) {
   if (recover && !execute) throw Error('execute_required')
   const unlock = execute ? acquire(dir,recover) : undefined
   const journal = join(dir,'pending.json')
+  async function finish(pane,target,retry) {
+    // Consume the one retry before inspecting anything. A second failure
+    // (or a lost release reply) requires explicit operator recovery.
+    save(journal,{phase:'verify',pane,target})
+    const start = performance.now()
+    try {
+      await host.verify(pane,target,{retry})
+    } catch (error) {
+      if (!retry && error instanceof VerificationUnavailable) {
+        save(journal,{phase:'verify',pane,target,retry:error.replacement})
+        error.retryScheduled = true
+      }
+      error.phase = 'verify'
+      error.elapsedMs = Math.round(performance.now()-start)
+      throw error
+    }
+    save(journal,{phase:'release',pane,target})
+    await host.release(pane)
+    unlinkSync(journal)
+  }
   try {
     const pending = read(journal)
     if (recover) {
       if (pending) {
         if (runtime && pending.pane.runtime!==runtime) throw Error('runtime_mismatch')
+        // Once an operator intervenes, a timer must not pick up an earlier
+        // retry receipt if the manual reconciliation itself fails.
+        if (pending.retry) save(journal,{...pending,retry:undefined})
         await host.recover(pending.pane, pending.phase, stable(pending.target), pending.installer)
         unlinkSync(journal)
       }
       return {recovered:!!pending}
     }
-    if (pending) throw Error('recovery_required')
+    if (pending) {
+      const {phase,pane,target,retry} = pending
+      if (!execute || phase!=='verify' || !pane?.holdId || !/^[1-9]\d*$/.test(retry?.pid) ||
+          (runtime && pane.runtime!==runtime)) throw Error('recovery_required')
+      await finish(pane,stable(target),retry)
+      return {recovered:true}
+    }
 
     // Plan the entire pass before any hold; keep private executable paths
     // out of the result. Do not group the restart order by provider.
@@ -143,11 +182,7 @@ export async function runUpgrade({dir, host, runtime, execute=false, recover=fal
       }
       record('reload')
       await host.reload(pane,target)
-      record('verify')
-      await host.verify(pane,target)
-      record('release')
-      await host.release(pane)
-      unlinkSync(journal)
+      await finish(pane,target)
       result.completed.push(pane.name)
     }
     return result

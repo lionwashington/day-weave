@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {existsSync, realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {checkRelease, runUpgrade} from './auto-update.mjs'
+import {checkRelease, runUpgrade, VerificationUnavailable} from './auto-update.mjs'
 
 import * as codex from './codex/update.mjs'
 import * as antigravity from './antigravity/update.mjs'
@@ -78,15 +78,26 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     if (version && evidence.version!==version) throw Error('version_changed')
     return {...live,...evidence}
   }
-  async function api(p,action) {
-    const res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
-      method:'POST', redirect:'error', signal:AbortSignal.timeout(10000), headers:{'content-type':'application/json'},
-      body:JSON.stringify({action,cwd:p.cwd,thread_id:p.threadId,hold_id:p.holdId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}),
-    })
-    const body = await res.json()
+  async function api(p,action,timeout=10000) {
+    // Synchronous respawn/readiness probes can outlive Channel's HTTP idle
+    // timeout while the local event loop cannot retire the pooled socket.
+    const payload = {action,cwd:p.cwd,thread_id:p.threadId,hold_id:p.holdId,next_runtime:action!=='status'?adapter(p).nextRuntime:undefined}
+    let res, body
+    try {
+      res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
+        method:'POST', redirect:'error', signal:AbortSignal.timeout(timeout),
+        headers:{'content-type':'application/json',connection:'close'}, body:JSON.stringify(payload),
+      })
+      body = await res.json()
+    } catch (error) {
+      if (error.name==='TimeoutError' ||
+          ['UND_ERR_SOCKET','ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT'].includes(error.cause?.code))
+        throw Error('channel_unavailable')
+      throw Error('channel_invalid_response')
+    }
     if (action==='begin' && res.status===409 && ['mate is busy','mate is not idle','mate is offline or busy',
-      'current thread has not persisted; complete its first turn before rotating'].includes(body.error)) return null
-    if (!res.ok || !body.ok || !body.result) throw Error('channel_refused')
+      'current thread has not persisted; complete its first turn before rotating'].includes(body?.error)) return null
+    if (!res.ok || !body?.ok || !body.result) throw Error('channel_refused')
     return body.result
   }
   function identity(p,s) {
@@ -152,30 +163,50 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     input(p,false)
   }
   let checked
-  async function verify(p,target,recovery=false) {
+  async function verify(p,target,{recovery=false,retry}={}) {
     const before=panes().find(item=>item.channel===p.channel)
     if (!before || before.id!==p.id || before.runtime!==p.runtime) throw Error('pane_missing')
+    if (retry && (before.pid!==retry.pid || before.disabled!=='1' || p.id===env.TMUX_PANE ||
+        !enabled(p.runtime) || switching(p) || version(p)!==target)) throw Error('restart_guard_failed')
     // Codex needs time to start and register; the ACP host replies only once
     // it has finished opening the original session on the replacement child.
     await adapter(p).wait?.(p,target)
     const live=await current(p,target,before.pid)
     adapter(p).verify(p,target,live,recovery)
-    for (let n=0;n<40;n++) {
-      const state = await api(p,'status')
+    if (!recovery && live.disabled!=='1') throw Error('input_guard_failed')
+    if (retry && live.peerInstance!==retry.peerInstance) throw Error('identity_changed')
+    const deadline=performance.now()+10000
+    let failures=0, attempts=0
+    while (attempts<40 && performance.now()<deadline) {
+      attempts++
+      let state
+      try {state=await api(p,'status',2500)}
+      catch (error) {
+        if (error.message!=='channel_unavailable') throw error
+        if (++failures===3) throw new VerificationUnavailable('channel_unavailable',live,attempts)
+        await delay(250)
+        continue
+      }
+      if (typeof state.alive!=='boolean') throw Error('channel_invalid_response')
+      if (!recovery && (state.held!==true || state.draining!==false)) throw Error('hold_lost')
+      if (!recovery && state.owned!==true) throw Error('ambiguous_hold')
       if (state.alive) {
         identity(p,state)
-        if ((!state.held || state.draining) && !recovery) throw Error('hold_lost')
-        checked={name:p.name,pid:live.pid,version:target,peerInstance:live.peerInstance}
+        checked={name:p.name,pid:live.pid,version:target,peerInstance:live.peerInstance,recovery}
         return
       }
       await delay(250)
     }
-    throw Error('registration_timeout')
+    throw new VerificationUnavailable('registration_timeout',live,attempts)
   }
   async function release(p) {
     const expected=checked?.name===p.name?checked:p
     const live=await current(p,expected.version,expected.pid)
     if (live.peerInstance!==expected.peerInstance) throw Error('identity_changed')
+    if (expected===checked && !checked.recovery) {
+      if (live.disabled!=='1') throw Error('input_guard_failed')
+      adapter(p).verify(p,expected.version,live,false)
+    }
     await holding(p)
     let failure
     try { await api(p,'release') } catch (error) { failure=error }
@@ -213,7 +244,7 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     }
     const {version}=await current(p)
     if (![p.version,target].includes(version)) throw Error('identity_changed')
-    await verify(p,version,true)
+    await verify(p,version,{recovery:true})
     const state=identity(p,await api(p,'status'))
     if (state.held && !state.draining) await release(p)
     else input(p,true)
@@ -240,6 +271,8 @@ try {
   } else throw Error('invalid_command')
 } catch (error) {
   const code = /^[a-z]+(_[a-z]+)+$/.test(error.message) ? error.message : 'upgrade_failed'
-  console.error(JSON.stringify({error:code,recovery_required:existsSync(join(dir,'pending.json'))}))
+  const details = error.phase==='verify' ? {phase:'verify',elapsed_ms:error.elapsedMs,
+    attempts:error.attempts,retry_scheduled:!!error.retryScheduled} : {}
+  console.error(JSON.stringify({error:code,recovery_required:existsSync(join(dir,'pending.json')),...details}))
   process.exitCode=1
 }

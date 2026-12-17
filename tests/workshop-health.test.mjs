@@ -131,6 +131,6 @@ test('isolated real tmux plus protocol: healthy TUI, wrong version, dead server 
   // An actually dead server with a still-live, ready-looking foreground pane.
   const closed=tcpServer();await new Promise(r=>closed.listen(0,'127.0.0.1',r));const deadEndpoint=`ws://127.0.0.1:${closed.address().port}`;await new Promise(r=>closed.close(r))
   r=await run(['/bin/bash',join(home,'workshop/ops/wait-ready.sh'),'--target',pane,'--timeout','3','--app-server-endpoint',deadEndpoint,'--expected-version','1.2.3'],{env})
-  assert.equal(r.code,1);assert.match(r.stderr,/transport_unavailable|transport_closed/)
+  assert.equal(r.code,1);assert.match(r.stderr,/transport_unavailable/)
   assert.doesNotMatch(r.stderr,/^\[ka\] %\d+ ready \(/m)
 })

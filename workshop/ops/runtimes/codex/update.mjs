@@ -41,8 +41,14 @@ export function adapter({env,run,launch,binary}) {
       run('/bin/bash',[join(env.KA_RUNTIMES_DIR,'codex/post-launch.sh'),p.id,p.name,p.threadId,p.pid],30000)
     },
     wait(p,target) {
-      run(join(env.KA_WORKSHOP_DIR,'wait-ready.sh'),['--target',p.id,'--stable','1','--timeout','60',
-        '--app-server-name',p.name,'--expected-version',target],75000)
+      try {
+        run(join(env.KA_WORKSHOP_DIR,'wait-ready.sh'),['--target',p.id,'--stable','1','--timeout','60',
+          '--app-server-name',p.name,'--expected-version',target],75000)
+      } catch (error) {
+        if (error.status===1 || error.code==='ETIMEDOUT') throw Error('readiness_timeout')
+        if (error.status===4) throw Error('update_prompt')
+        throw Error('readiness_failed')
+      }
     },
     verify(p,target,live,recovery) {
       if (!recovery && live.pid===p.pid) throw Error('old_process')

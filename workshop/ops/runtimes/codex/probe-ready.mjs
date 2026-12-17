@@ -13,7 +13,7 @@ if (!url || url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || !url.port 
 }
 const result = await new Promise(resolve => {
   const ws = new WebSocket(url)
-  let done = false
+  let done = false, opened = false
   const finish = result => {
     if (done) return
     done = true
@@ -22,11 +22,16 @@ const result = await new Promise(resolve => {
     resolve(result)
   }
   const timer = setTimeout(() => finish({ ok: false, reason: 'protocol_timeout' }), timeoutMs)
-  ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: 'initialize', params: {
-    clientInfo: { name: 'ka_startup_probe', version: '0.1.0' }, capabilities: null,
-  } })))
-  ws.addEventListener('error', () => finish({ ok: false, reason: 'transport_unavailable' }))
-  ws.addEventListener('close', () => finish({ ok: false, reason: 'transport_closed' }))
+  ws.addEventListener('open', () => {
+    opened = true
+    ws.send(JSON.stringify({ id: 1, method: 'initialize', params: {
+      clientInfo: { name: 'ka_startup_probe', version: '0.1.0' }, capabilities: null,
+    } }))
+  })
+  // Node may emit error before close on an abrupt post-handshake disconnect.
+  const disconnected = () => finish({ ok: false, reason: opened ? 'transport_closed' : 'transport_unavailable' })
+  ws.addEventListener('error', disconnected)
+  ws.addEventListener('close', disconnected)
   ws.addEventListener('message', event => {
     let message
     try { message = JSON.parse(String(event.data)) } catch {

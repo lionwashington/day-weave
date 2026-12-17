@@ -125,6 +125,23 @@ the rollout before the first reload. No downgrade or automatic rollback.
 
 ### Recovery and disabling
 
+After the replacement passes local runtime checks, the worker checks Channel
+registration for up to 10 seconds. It uses fresh loopback connections so a
+slow synchronous restart cannot leave it reusing a closed idle connection.
+It tolerates up to two transport failures during this check. A third failure
+or registration timeout stops the pass. The error reports `phase: verify`,
+`attempts`, `elapsed_ms` and `retry_scheduled` without exposing the session.
+
+When `retry_scheduled` is true, the next matching `upgrade --execute` spends
+its entire pass rechecking that one replacement. It must still be enabled,
+on the pinned process (and ACP child), at the target version, with input
+disabled, the original session and the same exclusive Channel hold. It
+never reinstalls or restarts. Only a successful check permits queue handoff
+and input restoration. Other mates wait for the following pass. Preview and
+unrelated runtime filters cannot consume the retry. A failed recheck,
+interrupted worker, old record without replacement evidence, readiness
+failure or uncertain handoff still requires manual recovery.
+
 Inspect history and the current phase in private
 `state/workshop-updates/pending.json`. Do not publish this file. Resolve an
 installer error or fix the underlying startup problem before attempting:

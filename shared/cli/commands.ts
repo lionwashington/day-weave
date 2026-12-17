@@ -104,8 +104,8 @@ const layout = (c: Command) => dry(c)
   .addOption(new Option('--pane', 'Split panes (default)').conflicts('window'))
   .option('--window', 'One window per mate')
   .option('--skip-daemon', 'Skip the Channel availability warning')
-const recover = (c: Command) => dry(c)
-  .addOption(new Option('--recover', 'Reconcile an interrupted transaction').conflicts('dryRun'))
+const recover = (c: Command, help = 'Reconcile an interrupted transaction') => dry(c)
+  .addOption(new Option('--recover', help).conflicts('dryRun'))
 
 function workshop(c: Command) {
   c.description('Manage mates; bare workshop starts defaults. Connect with ka workshop attach.')
@@ -124,8 +124,9 @@ function workshop(c: Command) {
   c.command('restore-defaults').description('Restore missing defaults serially, respecting pauses')
   c.command('check-defaults').description('Verify default bindings and readiness (read-only)')
   const filter = () => new Option('--runtime <name>', 'Limit to one runtime').choices(['codex','antigravity'])
-  const upgrade = (cmd: Command) => recover(cmd).addOption(
-    new Option('--execute', 'Apply the plan or explicitly reconcile with --recover').conflicts('dryRun'))
+  const upgrade = (cmd: Command) => recover(cmd,
+    'With --execute, manually recover only the interrupted mate; never run the installer').addOption(
+    new Option('--execute', 'Upgrade idle mates serially. After a transient Channel verification failure, the next matching run only rechecks that mate once').conflicts('dryRun'))
   c.command('update-check').description('Cache stable runtime versions without installing or restarting').addOption(filter())
   upgrade(c.command('upgrade').description('Preview runtime updates; --execute rolls opted-in idle mates serially')).addOption(filter())
   c.command('codex-check').description('Shortcut for update-check --runtime codex')

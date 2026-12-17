@@ -194,9 +194,15 @@ for Codex and Antigravity. Deploy the matching Channel daemon before opting in
 each runtime. Only Workshop Codex launches suppress startup checks. The worker
 defers busy mates, installs once per binary, verifies the original binding and
 restores pane input after Channel accepts the queue, without waiting for model
-completion. An interrupted operation stops automatic retries;
-`ka workshop upgrade --recover --execute` reconciles that step only. Neither a KA install
-nor a version check enables this feature.
+completion. Neither a KA install nor a version check enables this feature.
+
+If final verification reports `"retry_scheduled":true`, let the next matching
+`ka workshop upgrade --execute` recheck just that replacement. It does not
+install or restart again. A preview cannot consume the retry. A successful
+recheck returns `{"recovered":true}`; the following run resumes the rollout.
+For other interrupted steps, inspect the failure first, then use
+`ka workshop upgrade --recover --execute` to reconcile only that mate.
+Manual intervention cancels any outstanding automatic recheck.
 
 Hook-review modals cannot count as ready. The launcher's existing one-off hook
 bypass is applied through exact invocation-local hook hashes, without changing

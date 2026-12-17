@@ -137,11 +137,14 @@ function peerRequest(f,route='/status',generation='') {
   })
 }
 
-for (const scenario of ['mixed serial rollout','release failure','ACP restart failure','lost hold receipt']) {
+for (const scenario of ['mixed serial rollout','release failure','ACP restart failure','lost hold receipt',
+  'verification outage','changed hold after outage']) {
   const failRelease=scenario==='release failure'
+  const outage=scenario.endsWith('outage')
   test('isolated cron + installed Workshop: '+scenario, {skip:!tmux}, async t => {
     const registrations = new Map(), held = new Set(), events = []
     const owners = new Map()
+    let statusDrops = 0, verificationConnection
     let busy = true, reject = failRelease, lost = false, drainingMain = false
     const server = createServer(async (req,res) => {
       let text = ''
@@ -179,6 +182,11 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
           threadId:agy?registration.id:registration?.thread_id,cwd:registration?.cwd,model:registration?.model}
         if (body.action === 'status') {
           if (lost) { lost=false; return res.destroy() }
+          if (name==='main' && held.has(name) && registration && events.includes('stop:main')) {
+            verificationConnection=req.headers.connection
+            const limit = outage ? 3 : scenario==='mixed serial rollout' ? 1 : 0
+            if (statusDrops<limit) { statusDrops++; return res.destroy() }
+          }
           return reply({...state,upgradeProtocol:1,owned:held.has(name)&&owners.get(name)===body.hold_id,draining:drainingMain&&name==='main'})
         }
         if (!body.hold_id || (body.action==='release' && body.hold_id!==owners.get(name))) return refuse('owner')
@@ -256,6 +264,29 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     assert.deepEqual(JSON.parse(await worker()).deferred,['test-mate','third','second'])
     assert.equal(f.journal().some(r=>r.kind==='install'),false)
     busy=false
+    if (outage) {
+      await assert.rejects(cron('update'),e=>e.stdout.includes('channel_unavailable') && e.stdout.includes('"phase":"verify"') &&
+        e.stdout.includes('"attempts":3') && e.stdout.includes('"retry_scheduled":true') && !e.stdout.includes(owners.get('main')))
+      assert.equal(statusDrops,3)
+      assert.equal(verificationConnection,'close')
+      assert.ok(held.has('main'))
+      assert.ok(!events.includes('begin:third'))
+      assert.match(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout,/^main:1$/m)
+      await assert.rejects(ka('upgrade','--runtime','antigravity','--execute'),e=>e.stderr.includes('recovery_required'))
+      if (scenario==='changed hold after outage') {
+        owners.set('main','not-our-operation')
+        await assert.rejects(cron('update'),e=>e.stdout.includes('ambiguous_hold') && e.stdout.includes('"retry_scheduled":false'))
+        await assert.rejects(worker(),e=>e.stderr.includes('recovery_required'))
+        assert.equal(held.size,1)
+        assert.ok(!events.includes('release:main') && !events.includes('begin:third'))
+        assert.match(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout,/^main:1$/m)
+        return
+      }
+      await cron('update')
+      assert.equal(held.size,0)
+      assert.ok(!events.includes('begin:third'))
+      assert.match(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout,/^main:0$/m)
+    }
     if (scenario==='lost hold receipt') {
       await assert.rejects(worker(),e=>e.stderr.includes('recovery_required'))
       assert.ok(held.has('main'))
@@ -300,6 +331,7 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
     }
     await cron('update')
     await worker()
+    if (scenario==='mixed serial rollout') assert.equal(statusDrops,1)
     assert.deepEqual(events,['registered:main','registered:third','registered:second',
       'begin:main','stop:main','registered:main','release:main',
       ...(scenario==='mixed serial rollout' ? ['handoff:main','begin:third','drained:main'] : ['drained:main','begin:third']),
