@@ -281,8 +281,27 @@ function doctorFixture(t) {
     assert.equal(r.status, status, r.stdout + r.stderr)
     return r.stdout
   }
-  return { root, put, env, doctor, online, configCli }
+  return { root, put, call, env, doctor, online, configCli }
 }
+
+test('doctor and installed migration agree on the retired setting without a KB profile', t => {
+  const { root, put, doctor, call } = doctorFixture(t)
+  rmSync(join(root, 'config/native-services'))
+  const file = 'config/config.yaml'
+  const base = readFileSync(join(root, file), 'utf8') + '# frozen_snapshot: true\n'
+  const old = base + 'memory:\n  frozen_snapshot: true\n'
+  put(file, old)
+  assert.match(doctor(0), /memory\.frozen_snapshot is ignored.*ka config migrate/)
+  const preview = JSON.parse(call(...migrate).stdout)
+  assert.deepEqual(preview.removed, ['memory.frozen_snapshot'])
+  assert.deepEqual(preview.services, [])
+  assert.equal(readFileSync(join(root, file), 'utf8'), old)
+  const result = JSON.parse(call(...applyRoutes).stdout)
+  assert.equal(readFileSync(join(root, 'state', result.backup), 'utf8'), old)
+  assert.equal(readFileSync(join(root, file), 'utf8'), base)
+  assert.doesNotMatch(doctor(0), /memory\.frozen_snapshot/)
+  assert.equal(JSON.parse(call(...migrate).stdout).changed, false)
+})
 
 test('doctor skips inject checks without an enabled prompt schedule', t => {
   const { put, doctor } = doctorFixture(t)

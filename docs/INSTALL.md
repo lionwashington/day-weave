@@ -294,7 +294,9 @@ for capture consent, and `mate` on each `inject-prompt` job in `cron.yaml`.
 Set `kb.path`, `kb.distill` and `kb.retrieval` for storage, execution and search.
 The `kb-distill` job alone sets the schedule. Migration leaves KB data and
 the host's `kb-disabled` marker in place.
-Preview upgrades with `ka config migrate`. Follow the
+Preview upgrades with `ka config migrate`. The `removed` list reports the
+obsolete `memory.frozen_snapshot` setting. Topic reads always use the current
+Markdown file; there is no replacement setting. Follow the
 [reader and recipient checks](KA_CLI_USAGE.md#retiring-old-routing-settings) before applying.
 
 ## Step 7 (standalone only): Scheduled jobs — `ka cron install`

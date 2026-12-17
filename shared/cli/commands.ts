@@ -15,10 +15,11 @@ export function program(managed: boolean) {
   workshop(root.command('workshop'))
   services(root.command('services'))
   root.command('config').description('Private configuration upgrades')
-    .command('migrate').description('Preview consolidation under kb and retirement of old Channel lists; never change task recipients')
+    .command('migrate').description('Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot')
     .option('--readers-reloaded', 'Attest that all runners, hooks and long-lived readers use the new policy')
     .option('--execute', 'Apply after draining; managed hosts require operator authorization')
-    .addHelpText('after', 'Preview first. Resolve conflicting consent and assign every prompt a mate, including disabled jobs.')
+    .addHelpText('after', 'Review fields and removed before applying. Other memory keys and existing logs are preserved.\n' +
+      'Assign every prompt a mate, including disabled jobs. Migration never changes recipients.')
   channel(root.command('channel'))
   kb(root.command('kb'))
   cron(root.command('cron'), managed)

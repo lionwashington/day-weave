@@ -1,6 +1,7 @@
 # KB configuration and routing upgrade
 
-Scope: consolidate KB settings and retire the two old Channel lists. No installer
+Scope: consolidate KB settings and retire the two old Channel lists and the
+unused topic snapshot switch. No installer
 side effects, scheduler replacement, new daemon, credential changes, job edits
 or inferred recipients. New readers accept old settings. Retain those settings
 until all older readers have been upgraded and reloaded.
@@ -34,6 +35,15 @@ kb:
 | `retrieval` | `kb.retrieval`, including daemon options |
 | `channels.capture` | `kb.capture.mates` only when the entire KB section was absent |
 | `channels.inject` | No global replacement: assign recipients in the task catalog first |
+| `memory.frozen_snapshot` | Remove either boolean value. No replacement or topic cache. |
+
+The `removed` array lists retired settings separately from `fields` (moved
+KB settings). For the snapshot switch alone expect `fields: []`, `services: []`
+and `removed: ["memory.frozen_snapshot"]`. The edit drops the enclosing
+`memory` map only if nothing else remains. An unexpected non-boolean value
+requires manual review. Upgrade the KB daemon first to stop legacy logging;
+removing the key itself does not require another restart. A second preview
+should show `changed: false` and `removed: []`.
 
 An old field remains readable if the corresponding new field is missing.
 Two copies of the same field must agree as whole values. Never silently

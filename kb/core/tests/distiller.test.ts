@@ -3,7 +3,7 @@ import { Distiller } from '../src/distiller/distiller.js'
 import { KnowledgeStore } from '../src/knowledge-store/store.js'
 import { ConversationCapture } from '../src/capture/capture.js'
 import { WatermarkStore } from '../src/watermark/watermark.js'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -99,6 +99,7 @@ describe('Distiller', () => {
       expect(result.processedConversations).toBe(1)
       expect(result.updatedTopics).toContain('health')
       expect(store.readTopic('health').content).toContain('Running Log')
+      expect(existsSync(join(tempDir, '.last-distill'))).toBe(false)
     })
 
     it('collects new topic suggestions', () => {

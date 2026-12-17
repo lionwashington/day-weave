@@ -8,8 +8,14 @@
   engine (vector ANN + Lance FTS + RRF).
 
 Select the default with `kb.retrieval.mode`; a caller may override it per
-`kb_search` call with `mode: embedding|fts5`. The remaining MCP tools are
-unchanged.
+`kb_search` call with `mode: embedding|fts5`.
+
+`kb_read_topic` accepts `topic` and reads the Markdown file on each call,
+independently of the search index. Older clients may still send `force`;
+it has no effect. The retired `memory.frozen_snapshot` switch controlled
+read logging, not caching. No new `.metrics/kb-read.jsonl` entries or
+`.last-distill` snapshot hints are written. Existing files, captured turns
+and distillation acknowledgements are not removed.
 
 **Only `topics/` is indexed.** Topics are the distilled, structured knowledge —
 the retrieval target. Raw `conversations/*.md` are NOT indexed: per memory-system

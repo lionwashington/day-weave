@@ -182,6 +182,28 @@ class Lab(unittest.TestCase):
             self.assertEqual(auth.call_count, int(execute and result["changed"]))
             return result
 
+    def test_routing_snapshot_only_keeps_managed_services_running(self):
+        for backend in ("systemd", "launchd"):
+            with self.subTest(backend=backend):
+                path = self.cfg / "config.yaml"
+                base = ("channel_kind: telegram\nchannels:\n  telegram:\n    port: 12345\n\n"
+                        "kb: {capture: {mates: [first]}, path: /tmp/synthetic}\n")
+                original = base.replace("kb:", "memory:\n  frozen_snapshot: true\n\nkb:")
+                path.write_text(original)
+                m, d = self.cron_fixture(backend)
+                before = d.current()
+                preview = self.upgrade(m, execute=False)
+                self.assertEqual(preview["removed"], ["memory.frozen_snapshot"])
+                self.assertEqual(preview["services"], [])
+                self.assertEqual(path.read_text(), original)
+                report = self.upgrade(m)
+                self.assertEqual(path.read_text(), base)
+                self.assertEqual((m.p.state / report["backup"]).read_text(), original)
+                self.assertEqual(before, describe(m.p))
+                self.assertFalse(self.upgrade(m)["changed"])
+                self.assertFalse(m.events)
+                d.execute(d.current(), {})
+
     def test_routing_kb_services_and_distill_only(self):
         reader = self.root / "kb/core/dist/config-cli.js"
         reader.parent.mkdir(parents=True, exist_ok=True)

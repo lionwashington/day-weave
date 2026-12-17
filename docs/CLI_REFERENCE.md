@@ -59,7 +59,7 @@ Use the Cron section matching the installed host profile.
 | Invocation | Behavior | Parameters |
 |---|---|---|
 | `ka config` | Private configuration upgrades | — |
-| `ka config migrate` | Preview consolidation under kb and retirement of old Channel lists; never change task recipients | `--readers-reloaded` Attest that all runners, hooks and long-lived readers use the new policy<br>`--execute` Apply after draining; managed hosts require operator authorization |
+| `ka config migrate` | Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot | `--readers-reloaded` Attest that all runners, hooks and long-lived readers use the new policy<br>`--execute` Apply after draining; managed hosts require operator authorization |
 
 ## channel
 

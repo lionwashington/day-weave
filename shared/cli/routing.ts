@@ -32,6 +32,52 @@ function parse(text: string) {
   return doc
 }
 
+export function hasRetiredSnapshot(text: string) {
+  return parse(text).hasIn(['memory', 'frozen_snapshot'])
+}
+
+// Strip only the retired boolean, without serializing unrelated user settings.
+function retireSnapshot(text: string) {
+  const doc = parse(text)
+  const memory = doc.get('memory', true)
+  if (!isMap(memory) || !memory.has('frozen_snapshot')) return text
+  if (!isMap(doc.contents) || doc.contents.flow) throw Error()
+  const expected = doc.toJS()
+  if (typeof expected.memory.frozen_snapshot !== 'boolean') throw Error()
+  const empty = memory.items.length === 1
+  const parent = empty ? doc.contents : memory
+  const name = empty ? 'memory' : 'frozen_snapshot'
+  const i = parent.items.findIndex(p => isScalar(p.key) && p.key.value === name)
+  const {key, value} = parent.items[i]
+  if (!isScalar(key) || !key.range || !isNode(value) || !value.range) throw Error()
+  let start = key.range[0], end = value.range[2]
+  if (parent.flow) {
+    const next = parent.items[i + 1]?.key
+    const prev = parent.items[i - 1]?.value
+    if (isScalar(next) && next.range) end = next.range[0]
+    else if (isNode(prev) && prev.range) start = prev.range[1]
+    else throw Error()
+    if (text.slice(start, end).includes('\n')) throw Error()
+  } else {
+    const line = text.lastIndexOf('\n', start - 1) + 1
+    if (!/^ *$/.test(text.slice(line, start))) throw Error()
+    start = line
+  }
+  if (empty) {
+    delete expected.memory
+    // Do not add the retired block's trailing blank lines to the preceding
+    // Channel section: the native service receipt includes those bytes.
+    const previous = parent.items[i - 1]?.key
+    if (isScalar(previous) && previous.value === 'channels') {
+      end += text.slice(end).match(/^(?:[ \t]*\r?\n)*/)?.[0].length ?? 0
+    }
+  } else delete expected.memory.frozen_snapshot
+  const replacement = Object.keys(expected).length ? '' : (text.includes('\r\n') ? '{}\r\n' : '{}\n')
+  const candidate = text.slice(0, start) + replacement + text.slice(end)
+  if (!isDeepStrictEqual(parse(candidate).toJS(), expected)) throw Error()
+  return candidate
+}
+
 function retireChannels(text: string) {
   const doc = parse(text)
   const channels = doc.get('channels', true)
@@ -99,7 +145,8 @@ function retireChannels(text: string) {
 }
 
 export function routes(text: string) {
-  const result = retireChannels(text)
+  const cleaned = retireSnapshot(text)
+  const result = { ...retireChannels(cleaned), removed: cleaned === text ? [] : ['memory.frozen_snapshot'] }
   if (result.candidate === undefined) return result
   const source = result.candidate
   const doc = parse(source)

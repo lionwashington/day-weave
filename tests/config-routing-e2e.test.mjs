@@ -82,7 +82,7 @@ for (const kind of ['telegram', 'lark']) {
     writeFileSync(file, 'channel_kind: ' + kind + '\nknowledge_base_path: ' + JSON.stringify(at('memory')) +
       '\ndistiller:\n  runtime: codex\n  source: turns\n  parallelism: 3\nretrieval:\n  mode: fts5\n  daemon:\n    port: ' + port +
       '\nstate_dir: ' + JSON.stringify(at('state')) + '\nchannels:\n  capture:\n    - first\n' +
-      '  inject: [first]\n' + channel)
+      '  inject: [first]\n' + channel + 'memory: {frozen_snapshot: true, other: keep}\n')
     writeFileSync(catalog, cron)
     const ka = async (...args) => JSON.parse((await run(at('shared/bin/ka'), args, opts)).stdout)
     const emit = async (mate, source, turn) => {
@@ -119,9 +119,11 @@ for (const kind of ['telegram', 'lark']) {
       const preview = await ka(...migrate)
       assert.equal(preview.changed, before)
       assert.deepEqual(preview.fields, before ? ['kb.path','kb.distill','kb.retrieval'] : [])
+      assert.deepEqual(preview.removed, before ? ['memory.frozen_snapshot'] : [])
       assert.equal((await ka(...execute)).changed, before)
       assert.equal(readFileSync(catalog,'utf8'), cron)
       assert.ok(readFileSync(file,'utf8').includes(channel))
+      assert.ok(readFileSync(file,'utf8').includes('memory: {other: keep}'))
       assert.doesNotMatch(readFileSync(file,'utf8'), /^(knowledge_base_path|distiller|retrieval):/m)
       assert.deepEqual(deliveries, expected)
     }

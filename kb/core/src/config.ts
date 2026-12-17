@@ -43,9 +43,6 @@ const ConfigSchema = z.object({
       }).default({}),
     }).default({}),
   }),
-  memory: z.object({
-    frozen_snapshot: z.boolean().default(false),
-  }).default({}),
   legacyCaptureAllowed: z.boolean(),
   // Legacy config reader for existing installations. Not used for job routing.
   channels: z.object({

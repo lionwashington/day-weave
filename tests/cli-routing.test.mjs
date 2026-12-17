@@ -1,6 +1,33 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { routes, kbService } from '../shared/cli/dist/routing.mjs'
+import { routes, kbService, hasRetiredSnapshot } from '../shared/cli/dist/routing.mjs'
+
+test('retire only the old boolean, including inline maps and comments', () => {
+  const prefix = 'kb: {path: /tmp/demo}\nchannels: {lark: {port: 1234}}\n'
+  for (const [section, kept] of [
+    ['memory:\n  frozen_snapshot: true\n', ''],
+    ['memory: {frozen_snapshot: false}\n', ''],
+    ['memory:\n  frozen_snapshot: true # obsolete\n  other: "yes"\n', 'memory:\n  other: "yes"\n'],
+    ['memory: {other: 2, frozen_snapshot: false}\n', 'memory: {other: 2}\n'],
+    ['memory: {frozen_snapshot: true, other: 2}\n', 'memory: {other: 2}\n'],
+    ['memory: {a: 1, frozen_snapshot: true, b: 2}\n', 'memory: {a: 1, b: 2}\n'],
+  ]) {
+    const before = prefix + section + 'unrelated: true\n'
+    assert.equal(hasRetiredSnapshot(before), true)
+    const r = routes(before)
+    assert.deepEqual(r.removed, ['memory.frozen_snapshot'])
+    assert.deepEqual(r.fields, [])
+    assert.equal(r.candidate, prefix + kept + 'unrelated: true\n')
+    assert.equal(kbService(before).stamp, kbService(r.candidate).stamp)
+    assert.deepEqual(routes(r.candidate).removed, [])
+    assert.equal(routes(r.candidate).candidate, r.candidate)
+  }
+  assert.equal(routes('# kept\r\nmemory:\r\n  frozen_snapshot: false\r\n').candidate, '# kept\r\n{}\r\n')
+  const other = '# memory: {frozen_snapshot: true}\nother: {frozen_snapshot: true}\nmemory: {}\n'
+  assert.equal(hasRetiredSnapshot(other), false)
+  assert.equal(routes(other).candidate, other)
+  assert.throws(() => routes('memory: {frozen_snapshot: {unknown: 1}}'))
+})
 
 test('normalize partial upgrades, nested custom ports, and stop on any conflicting key', () => {
   const text = 'channel_kind: telegram\nknowledge_base_path: "/tmp/not a live kb"\n' +

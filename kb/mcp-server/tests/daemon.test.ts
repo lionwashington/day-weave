@@ -6,7 +6,7 @@
 // no index returns gracefully). A model-backed variant, gated behind RUN_E5=1,
 // proves the shared e5 model is loaded once and hybrid search is served over HTTP.
 import { describe, it, expect } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
@@ -70,7 +70,7 @@ async function removeTempDir(path: string): Promise<void> {
  * the LanceDB index into the temp KB so the daemon's retriever finds it).
  */
 async function withDaemon(
-  fn: (client: Client) => Promise<void>,
+  fn: (client: Client, kbDir: string) => Promise<void>,
   prepare?: (kbDir: string) => Promise<void>,
   mode: 'embedding' | 'fts5' = 'fts5',
   buildFts5 = true,
@@ -98,6 +98,7 @@ async function withDaemon(
       `      host: 127.0.0.1`,
       `      port: ${port}`,
       `state_dir: ${stateDir}`,
+      'memory: {frozen_snapshot: true}', // unmodified legacy installation
     ].join('\n'),
   )
 
@@ -112,7 +113,7 @@ async function withDaemon(
     await waitUntilReady(port)
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`))
     await client.connect(transport)
-    await fn(client)
+    await fn(client, kbDir)
   } finally {
     await client.close().catch(() => {})
     if (server) await new Promise<void>((r) => server!.close(() => r()))
@@ -123,6 +124,24 @@ async function withDaemon(
 const textOf = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0].text
 
 describe('kb-retrieval HTTP daemon', () => {
+  it('re-reads current Markdown in one session without logging topic names', async () => {
+    await withDaemon(async (client, dir) => {
+      const tool = (await client.listTools()).tools.find(t => t.name === 'kb_read_topic')
+      expect(Object.keys(tool!.inputSchema.properties!)).toEqual(['topic'])
+      expect(tool!.description).not.toMatch(/snapshot|force|cached/i)
+      const read = async (extra = {}) => {
+        const result = await client.callTool({ name: 'kb_read_topic', arguments: { topic: 'sample-network', ...extra } })
+        expect(result.isError).not.toBe(true)
+        return textOf(result)
+      }
+      expect(await read()).not.toContain('synthetic-revision')
+      appendFileSync(join(dir, 'topics', 'sample-network.md'), '\nsynthetic-revision\n')
+      expect(await read()).toContain('synthetic-revision')
+      expect(await read({force:true})).toContain('synthetic-revision')
+      expect(existsSync(join(dir, '.metrics', 'kb-read.jsonl'))).toBe(false)
+    })
+  }, 60_000)
+
   it('exposes the kb tool surface and serves store-backed tools over HTTP (no model)', async () => {
     await withDaemon(async (client) => {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort()

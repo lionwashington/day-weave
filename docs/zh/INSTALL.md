@@ -198,8 +198,11 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 知识库目录、蒸馏执行参数和检索配置分别归入 `kb.path`、`kb.distill` 和
 `kb.retrieval`。蒸馏周期仍只看 `cron.yaml` 的 `kb-distill` 任务；迁移不会
 移动知识库数据，也不改变主机的 `kb-disabled` 标记。
-升级旧机器时，先运行 `ka config migrate` 只读预演。核对所有提示任务
-（含已停用的任务）并升级、重载读取器后，才可从主机终端执行
+升级旧机器时，先运行 `ka config migrate` 只读预演。`fields` 列出迁移后的
+字段，`removed` 列出待删除的旧开关 `memory.frozen_snapshot`。它只控制过
+读取日志，没有缓存主题。新版 `kb_read_topic` 每次直接读取 Markdown 文件，
+无需传 `force`。迁移保留其他 `memory` 设置和历史日志，不影响蒸馏进度。
+核对所有提示任务（含已停用的任务）并升级、重载读取器后，才可从主机终端执行
 `ka config migrate --readers-reloaded --execute`。不会自动选择收件人。
 替换磁盘文件不会刷新常驻进程内已加载的采集模块，详见
 [旧配置迁移](../KA_CLI_USAGE.md#retiring-old-routing-settings)。

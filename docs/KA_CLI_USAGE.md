@@ -338,6 +338,10 @@ ka channel restart         # after draining; then check readiness and delivery
 backing `kb_search` over HTTP on port `7705`. `kb.retrieval.mode` selects
 `fts5` (SQLite lexical, default) or `embedding` (LanceDB hybrid, opt-in); `kb_search` may override the mode per call.
 
+`kb_read_topic` reads the current Markdown file on every call. Pass only
+`topic`; a fresh read does not require a reindex or a new session. This
+is independent of the turn snapshots used to track distillation progress.
+
 | Verb | Effect |
 |---|---|
 | `ka kb start` | start the daemon (embedding warms the model; FTS5 does not) |
@@ -463,8 +467,11 @@ separate recipients create separate jobs. Check `ka cron list` (MATE) and
    before re-enabling a prompt. Explicit assignment never grants KB consent.
 3. Run `ka config migrate` to preview the [KB layout upgrade](components/config-routing-upgrade.md).
    It moves `knowledge_base_path` to `kb.path`, `distiller` to `kb.distill`
-   and `retrieval` to `kb.retrieval`. It never edits the
-   catalog. A missing recipient blocks removal of an existing global list.
+   and `retrieval` to `kb.retrieval`. The preview separates moved destinations
+   (`fields`) from obsolete keys (`removed`). `ka doctor` flags the retired
+   `memory.frozen_snapshot` boolean. Migration removes that key and its parent
+   only if empty, retaining all other settings and historical logs. It never
+   edits the catalog. A missing recipient blocks removal of an existing global list.
    If the entire KB section is absent, the old capture list moves to
    `kb.capture.mates`. Equivalent lists are safe; conflicting or malformed
    consent requires manual review. KB-disabled hosts need no KB installation.

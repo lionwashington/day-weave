@@ -1,5 +1,3 @@
-import { writeFileSync } from 'fs'
-import { join } from 'path'
 import type { KnowledgeStore } from '../knowledge-store/store.js'
 import type { ConversationCapture } from '../capture/capture.js'
 import type { WatermarkStore } from '../watermark/watermark.js'
@@ -125,11 +123,6 @@ If no meaningful knowledge to extract, respond: { "extractions": [] }`
 
     if (updatedTopics.size > 0) {
       this.store.updateIndex()
-      try {
-        writeFileSync(join(this.store.root, '.last-distill'), new Date().toISOString() + '\n')
-      } catch {
-        // Non-fatal: stamp is an optimization hint for frozen-snapshot protocol
-      }
     }
 
     return {

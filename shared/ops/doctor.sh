@@ -261,6 +261,11 @@ else
     note_ok "KB capture disabled by host profile"
 fi
 node_bin="$(command -v node || echo /opt/homebrew/bin/node)"
+kb_config="${KA_CONFIG:-$KA_CONFIG_DIR/config.yaml}"
+if grep -q 'frozen_snapshot' "$kb_config" 2>/dev/null &&
+    "$node_bin" "$KA_SHARED_DIR/kb-service.mjs" retired-snapshot < "$kb_config" 2>/dev/null; then
+    hint "memory.frozen_snapshot is ignored; preview removal with ka config migrate"
+fi
 check_mates() {
     local label="$1" list="$2" c before="$issues"
     if [ -z "$list" ]; then
@@ -278,7 +283,7 @@ check_mates() {
 }
 
 if [ "$kb_enabled" = yes ]; then
-    if grep -Eq '^(knowledge_base_path|distiller|retrieval):' "${KA_CONFIG:-$KA_CONFIG_DIR/config.yaml}" 2>/dev/null; then
+    if grep -Eq '^(knowledge_base_path|distiller|retrieval):' "$kb_config" 2>/dev/null; then
         hint "Legacy KB fields: preview ka config migrate for kb.path, kb.distill and kb.retrieval"
     fi
     cfgcli="$KA_HOME/kb/core/dist/config-cli.js"

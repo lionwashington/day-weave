@@ -52,7 +52,6 @@ vi.mock('@ka/core', () => {
         distill: { runtime: 'codex' },
         retrieval: { mode: 'fts5', max_results: 5, daemon: { host: '127.0.0.1', port: 7705 } },
       },
-      memory: { frozen_snapshot: false },
     }),
   }
 })

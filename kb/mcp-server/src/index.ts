@@ -1,8 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { appendFileSync, mkdirSync } from 'fs'
-import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { KnowledgeStore, loadConfig, type KaConfig } from '@ka/core'
 import { createRetriever, SEARCH_MODES, type Retriever } from '@ka/core/retrieval'
@@ -77,28 +75,14 @@ export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig
     }
   )
 
-  const metricsDir = join(config.kb.path, '.metrics')
-  const metricsFile = join(metricsDir, 'kb-read.jsonl')
-  function logRead(topic: string, force: boolean) {
-    if (!config.memory.frozen_snapshot) return
-    try {
-      mkdirSync(metricsDir, { recursive: true })
-      appendFileSync(metricsFile, JSON.stringify({ ts: new Date().toISOString(), topic, force }) + '\n')
-    } catch {
-      // Non-fatal: metrics are an observability aid
-    }
-  }
-
   // kb_read_topic: read full topic content
   server.tool(
     'kb_read_topic',
-    'Read the full content of a knowledge base topic by name. NOTE: when memory.frozen_snapshot is enabled, topics are loaded once per session at startup and cached in conversation context — do NOT re-call this tool for a topic already loaded in this session unless `force: true` (e.g., you know the topic was updated by a distill run since session start).',
+    'Read the current Markdown content of a knowledge base topic by name. Each call reads the file from disk.',
     {
       topic: z.string().describe('The topic name to read'),
-      force: z.boolean().optional().default(false).describe('Force re-read even if topic is already loaded in session context'),
     },
-    async ({ topic, force }) => {
-      logRead(topic, force ?? false)
+    async ({ topic }) => {
       try {
         const t = store.readTopic(topic)
         const text = [

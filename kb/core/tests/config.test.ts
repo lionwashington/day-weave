@@ -37,6 +37,15 @@ describe('loadConfig', () => {
     expect(loadConfig(file).kb.capture.mates).toEqual([])
   })
 
+  it('ignores the retired memory switch without changing effective configuration', () => {
+    const file = join(tempDir, 'config.yaml')
+    writeFileSync(file, 'kb: {capture: {mates: [alpha]}}\n')
+    const clean = loadConfig(file)
+    expect(clean).not.toHaveProperty('memory')
+    writeFileSync(file, 'kb: {capture: {mates: [alpha]}}\nmemory: {frozen_snapshot: true}\n')
+    expect(loadConfig(file)).toEqual(clean)
+  })
+
   it('loads config from YAML and ignores the obsolete distiller interval', () => {
     const configPath = join(tempDir, 'config.yaml')
     writeFileSync(configPath, `

@@ -18,7 +18,9 @@ Use the `kb_search` MCP tool with the provided query. Present results in a reada
 Use the `kb_list_topics` MCP tool. Present all topics with descriptions.
 
 ### `/kb read <topic>`
-Use the `kb_read_topic` MCP tool with the topic name. Display the full topic content.
+Call `kb_read_topic` with `topic` only. It reads the current Markdown file, so
+read again after a relevant update rather than relying on an earlier answer.
+Display the full topic content.
 
 ### `/kb status`
 Use the `kb_status` MCP tool. Show knowledge base statistics.
