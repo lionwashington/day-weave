@@ -4,7 +4,7 @@
 # the kb-retrieval name).
 # The daemon + its launch scripts live in the deployed MCP dir $KA_HOME/kb/mcp/kb
 # (laid down by ./install.sh deploy_kb_mcp). Port = config.yaml
-# retrieval.daemon.port (default 7705). This is the type:http backend CCs register
+# kb.retrieval.daemon.port (default 7705). This is the type:http backend CCs register
 # against; one resident process holds the LanceDB connection + the embedding model
 # loaded once, shared across all CCs.
 set -euo pipefail

@@ -162,10 +162,11 @@ fi
 CONFIG_PATH="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
 KNOWLEDGE_BASE_PATH=""
 if [ -f "$CONFIG_PATH" ]; then
-    KNOWLEDGE_BASE_PATH="$(sed -n 's/^[[:space:]]*knowledge_base_path[[:space:]]*:[[:space:]]*//p' "$CONFIG_PATH" | head -1 | sed 's/[[:space:]]*$//')"
-    KNOWLEDGE_BASE_PATH="${KNOWLEDGE_BASE_PATH#\"}"; KNOWLEDGE_BASE_PATH="${KNOWLEDGE_BASE_PATH%\"}"
-    case "$KNOWLEDGE_BASE_PATH" in "~") KNOWLEDGE_BASE_PATH="$HOME" ;; "~/"*) KNOWLEDGE_BASE_PATH="$HOME/${KNOWLEDGE_BASE_PATH#\~/}" ;; esac
-    KNOWLEDGE_BASE_PATH="${KNOWLEDGE_BASE_PATH%/}"
+    KNOWLEDGE_BASE_PATH="$(node "$KA_HOME/kb/core/dist/config-cli.js" kb-path)" || KNOWLEDGE_BASE_PATH=""
+    if [ -z "$KNOWLEDGE_BASE_PATH" ]; then
+        mark_failed 2 "Cannot resolve kb.path; check config and core-cli"
+        exit 2
+    fi
 fi
 KB_SKILL_PATH="$KA_HOME/kb/skills/kb/SKILL.md"
 

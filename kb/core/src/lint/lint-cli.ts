@@ -46,7 +46,7 @@ Checks dead wikilinks, orphan topics, INDEX drift, frontmatter, raw↔topic
 linkage and the undistilled backlog. No LLM, no native deps.
 
 Options:
-  --kb <path>      KB root (default: knowledge_base_path from config.yaml).
+  --kb <path>      KB root (default: kb.path from config.yaml).
   --config <path>  Config file (default: \$KA_CONFIG_DIR/config.yaml).
   --json           Emit the machine-readable report instead of the text summary.
   --fix            Regenerate a CATALOG INDEX.md from disk (the one safe auto-fix).
@@ -108,7 +108,7 @@ function main(): void {
     kbPath = args.kb
   } else {
     try {
-      kbPath = loadConfig(args.config).knowledge_base_path
+      kbPath = loadConfig(args.config).kb.path
     } catch (e) {
       process.stderr.write(`ka kb lint: failed to load config: ${(e as Error).message}\n`)
       process.exit(2)

@@ -9,14 +9,8 @@
 set -u
 : "${KA_HOME:=$HOME/.knowledge-assistant}"
 HOST="127.0.0.1"
-CONFIG_YAML="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
-PORT="$(awk '
-  { match($0,/^ */); i=RLENGTH }
-  i==0 { k=$0; sub(/:.*/,"",k); gsub(/[ \t]/,"",k); r=(k=="retrieval")?1:0; d=0; next }
-  r&&i==2 { k=$0; gsub(/^ +/,"",k); sub(/:.*/,"",k); gsub(/[ \t]/,"",k); d=(k=="daemon")?1:0; next }
-  r&&d&&i>=4&&/port[ \t]*:/ { v=$0; sub(/.*port[ \t]*:[ \t]*/,"",v); gsub(/[^0-9]/,"",v); if(v!=""){print v; exit} }
-' "$CONFIG_YAML" 2>/dev/null)"
-[ -n "$PORT" ] || PORT="7705"
+source "$KA_HOME/shared/ops/common.sh"
+PORT="$(ka_kb_retrieval_port)" || exit 2
 
 FULL=0; MODE=""; MAXT=300
 while [ "$#" -gt 0 ]; do

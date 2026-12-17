@@ -15,6 +15,28 @@ describe('loadConfig', () => {
     rmSync(tempDir, { recursive: true })
   })
 
+  it('normalizes old, new and identical mixed KB settings without changing targets', () => {
+    const file = join(tempDir, 'config.yaml')
+    const legacy = 'knowledge_base_path: /tmp/fixture/kb\ndistiller: {runtime: codex, parallelism: 3}\nretrieval: {daemon: {port: 17234}}\n'
+    const nested = 'kb:\n  path: /tmp/fixture/kb\n  distill: {runtime: codex, parallelism: 3}\n  retrieval: {daemon: {port: 17234}}\n'
+    for (const data of [legacy, nested, legacy + nested]) {
+      writeFileSync(file, data)
+      const c = loadConfig(file)
+      expect(c.kb).toEqual({path:'/tmp/fixture/kb', capture:{mates:[]},
+        distill:{runtime:'codex',parallelism:3},
+        retrieval:{mode:'fts5',max_results:5,daemon:{host:'127.0.0.1',port:17234}}})
+      expect(c.workspace_path).toBe('/tmp/fixture')
+      expect(c.distiller).toBe(c.kb.distill)
+      expect(c.retrieval).toBe(c.kb.retrieval)
+    }
+    for (const field of ['knowledge_base_path: /tmp/other', 'distiller: {runtime: cc}', 'retrieval: {}']) {
+      writeFileSync(file, nested + field)
+      expect(() => loadConfig(file)).toThrow(/Conflicting KB settings/)
+    }
+    writeFileSync(file, 'channels: {capture: [old]}\n' + nested)
+    expect(loadConfig(file).kb.capture.mates).toEqual([])
+  })
+
   it('loads config from YAML and ignores the obsolete distiller interval', () => {
     const configPath = join(tempDir, 'config.yaml')
     writeFileSync(configPath, `

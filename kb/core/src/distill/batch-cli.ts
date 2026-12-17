@@ -87,9 +87,9 @@ export async function drain(plan:string, root:string, limits:Limits, extract:Ext
 
 async function main([dir,root,status]:string[]) {
   const config=loadConfig(process.env.KA_CONFIG||undefined)
-  if(realpathSync(root)!==realpathSync(config.knowledge_base_path) ||
+  if(realpathSync(root)!==realpathSync(config.kb.path) ||
       dirname(dir)!==dirname(status)) throw Error('worker scope')
-  const cfg=config.distiller
+  const cfg=config.kb.distill
   const limits={
     size:Number(process.env.KA_CODEX_DISTILL_BATCH_SIZE ?? cfg.batch_size ?? 48),
     bytes:Number(process.env.KA_CODEX_DISTILL_BATCH_BYTES ?? cfg.batch_bytes ?? 98304),

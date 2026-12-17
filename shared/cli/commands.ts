@@ -14,6 +14,11 @@ export function program(managed: boolean) {
       'KA_HOME selects the installation. OPS_CONFIG overrides workshop.yaml. NO_COLOR disables color.')
   workshop(root.command('workshop'))
   services(root.command('services'))
+  root.command('config').description('Private configuration upgrades')
+    .command('migrate').description('Preview consolidation under kb and retirement of old Channel lists; never change task recipients')
+    .option('--readers-reloaded', 'Attest that all runners, hooks and long-lived readers use the new policy')
+    .option('--execute', 'Apply after draining; managed hosts require operator authorization')
+    .addHelpText('after', 'Preview first. Resolve conflicting consent and assign every prompt a mate, including disabled jobs.')
   channel(root.command('channel'))
   kb(root.command('kb'))
   cron(root.command('cron'), managed)
@@ -50,7 +55,7 @@ export function select(root: Command, args: string[]) {
         (['services', 'channel'].includes(current.name()) && !tokens.length)) {
       current = current.commands.find(c => c.name() === fallback)!
     }
-    if (['cron', 'kb'].includes(current.name()) && !tokens.length) help = true
+    if (['cron', 'kb', 'config'].includes(current.name()) && !tokens.length) help = true
   }
   // distill is both a leaf (options only) and the parent of status.
   if (tokens.length && current.commands.length &&

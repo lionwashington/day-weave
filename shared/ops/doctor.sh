@@ -70,12 +70,14 @@ else
 fi
 
 # 3b. kb retrieval daemon health — the 2nd resident daemon (LanceDB kb_search
-# backend, port from retrieval.daemon.port, default 7705). No auto-start (matches
+# backend, port from kb.retrieval.daemon.port, default 7705). No auto-start (matches
 # the channel daemon), so visibility here is how a dead one gets noticed.
-KBPORT="$(ka_kb_retrieval_port)"
 if ! ka_kb_enabled; then
     _kb_json=""
     note_ok "kb daemon: disabled by host profile"
+elif ! KBPORT="$(ka_kb_retrieval_port)"; then
+    _kb_json=""
+    note_err "kb daemon: check kb.retrieval configuration and installed reader"
 elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/dev/null)"; then
     if printf '%s' "$_kb_json" | grep -q '"ready"[[:space:]]*:[[:space:]]*true'; then
         note_ok "kb daemon: up (port $KBPORT, ready)"
@@ -276,6 +278,9 @@ check_mates() {
 }
 
 if [ "$kb_enabled" = yes ]; then
+    if grep -Eq '^(knowledge_base_path|distiller|retrieval):' "${KA_CONFIG:-$KA_CONFIG_DIR/config.yaml}" 2>/dev/null; then
+        hint "Legacy KB fields: preview ka config migrate for kb.path, kb.distill and kb.retrieval"
+    fi
     cfgcli="$KA_HOME/kb/core/dist/config-cli.js"
     if [ ! -f "$cfgcli" ] || [ ! -x "$node_bin" ]; then
         note_warn "KB capture: config-cli not found (core-cli not deployed?)"
@@ -284,9 +289,9 @@ if [ "$kb_enabled" = yes ]; then
         case "$("$node_bin" "$cfgcli" capture-policy 2>/dev/null)" in
             channels.capture:*)
                 capture_key=channels.capture
-                hint "Legacy capture policy: migrate to kb.capture.mates before removing channels.capture" ;;
+                hint "Legacy capture policy: migrate to kb.capture.mates before removing channels.capture; preview: ka config migrate" ;;
             *:duplicate)
-                hint "channels.capture duplicates kb.capture.mates; retire only after all readers reload" ;;
+                hint "channels.capture duplicates kb.capture.mates; retire only after all readers reload; preview: ka config migrate" ;;
             *:conflict)
                 note_warn "channels.capture conflicts with kb.capture.mates; review consent before reloading old readers" ;;
         esac
@@ -318,7 +323,7 @@ else
     if [ "$legacy" = yes ]; then
         check_mates channels.inject "$("$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs" 2>/dev/null)" "set mate on each legacy prompt job"
     elif [ "$inactive_legacy" = no ] && "$node_bin" "$KA_HOME/shared/cli/dist/legacy-inject.mjs" --present >/dev/null 2>&1; then
-        hint "channels.inject unused: no prompt job needs global recipients"
+        hint "channels.inject unused: no prompt job needs global recipients; preview: ka config migrate"
     fi
 fi
 

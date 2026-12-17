@@ -7,7 +7,7 @@
 - `embedding`: the existing chunk-level LanceDB hybrid
   engine (vector ANN + Lance FTS + RRF).
 
-Select the default with `retrieval.mode`; a caller may override it per
+Select the default with `kb.retrieval.mode`; a caller may override it per
 `kb_search` call with `mode: embedding|fts5`. The remaining MCP tools are
 unchanged.
 
@@ -77,12 +77,12 @@ Indexes are rebuilt out-of-band, never on the read path. Each mode has its own
 ## Shared daemon (kb-retrieval)
 
 One resident process holds a dual-mode retriever and serves every CC over `/mcp`.
-With `retrieval.mode: fts5`, the e5 model is not loaded at startup; an explicit
+With `kb.retrieval.mode: fts5`, the e5 model is not loaded at startup; an explicit
 embedding search still loads it lazily.
 - Routes: `/mcp`, `/api/status`, `/api/reindex`
   (`?full=1&mode=embedding|fts5|all`), `/api/search` (loopback benchmark), and
   `/api/shutdown`.
-- Singleton via fixed loopback port (`retrieval.daemon.{host,port}`, default
+- Singleton via fixed loopback port (`kb.retrieval.daemon.{host,port}`, default
   `127.0.0.1:7705`) — a second daemon hits EADDRINUSE and exits cleanly.
 - CLI: `ka kb [start|stop|restart|status]`,
   `ka kb reindex [--full] [--mode embedding|fts5|all]`, and

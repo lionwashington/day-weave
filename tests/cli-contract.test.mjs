@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +43,66 @@ function fixture(t, kind = 'telegram') {
   }
   return { root, put, call, journal, env }
 }
+
+const migrate = ['config', 'migrate']
+const applyRoutes = [...migrate, '--readers-reloaded', '--execute']
+
+test('installed routing upgrade: preview, guarded activation, backup and second run without KB', t => {
+  const { root, put, call, journal, env } = fixture(t, 'lark')
+  put('config/kb-disabled', '')
+  const before = 'channel_kind: lark\r\nchannels:\r\n  capture: [alpha, alpha]\r\n  inject: [old]\r\n' +
+    '  # keep me\r\n  lark:\r\n    port: 1234\r\nprivate: "canary"\r\n'
+  const read = path => readFileSync(join(root, path), 'utf8')
+  const cfg = 'config/config.yaml'
+  put(cfg, before)
+  const preview = call(...migrate)
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.doesNotMatch(preview.stdout, /canary|alpha/)
+  assert.equal(JSON.parse(preview.stdout).changed, true)
+  assert.notEqual(call(...migrate, '--execute').status, 0)
+  env.DRY_RUN = '1'
+  assert.notEqual(call(...applyRoutes).status, 0)
+  delete env.DRY_RUN
+  assert.equal(read(cfg), before)
+  const applied = call(...applyRoutes)
+  assert.equal(applied.status, 0, applied.stderr)
+  assert.doesNotMatch(applied.stdout, /canary|alpha/)
+  const backup = join('state', JSON.parse(applied.stdout).backup)
+  assert.equal(read(backup), before)
+  assert.equal(statSync(join(root, backup)).mode & 0o777, 0o600)
+  assert.equal(statSync(join(root, cfg)).mode & 0o777, 0o600)
+  assert.equal(read(cfg), before.replace('  capture: [alpha, alpha]\r\n  inject: [old]\r\n', '')
+    .replace('channels:', 'kb:\r\n  capture:\r\n    mates: ["alpha"]\r\nchannels:'))
+  assert.equal(JSON.parse(call(...applyRoutes).stdout).changed, false)
+  assert.equal(existsSync(journal), false)
+})
+
+test('routing migration never infers a target or broadens malformed consent', t => {
+  const { root, put, call, journal } = fixture(t)
+  const cfg = 'config/config.yaml'
+  function refused(before) {
+    put(cfg, before)
+    const r = call(...applyRoutes)
+    assert.notEqual(r.status, 0)
+    assert.doesNotMatch(r.stdout + r.stderr, /canary/)
+    assert.equal(readFileSync(join(root, cfg), 'utf8'), before)
+    return r.stderr
+  }
+  const old = 'channels:\n  capture: [canary]\n  inject: [first, optional]\n'
+  assert.match(refused(old + 'kb:\n  capture:\n    mates: []\n'), /conflict/)
+  for (const extra of ['kb: null\n','kb: {}\n','channels: {}\n','extra: [canary\n']) refused(old + extra)
+  refused('channels:\n  capture: [canary, false]\n')
+  mkdirSync(join(root, 'kb/core/dist'), {recursive: true})
+  put('kb/core/dist/config-cli.js', 'process.exit(0)')
+  assert.match(refused(old), /reader/)
+  put('kb/core/dist/config-cli.js', 'console.log("channels.capture:none")')
+  put('config/cron.yaml', 'jobs:\n  - name: demo\n    enabled: false\n    kind: inject-prompt\n' +
+    '    command: canary\n    schedule: "daily 07:00"\n')
+  assert.match(refused(old), /mate/)
+  put('config/cron.yaml', 'jobs: [canary]\n')
+  refused(old)
+  assert.equal(existsSync(journal), false)
+})
 
 test('installed bundle works via symlink, scheduler PATH and ka-cli cron runner', t => {
   const { root, put, journal, env } = fixture(t)

@@ -195,9 +195,14 @@ ka workshop restart                # 重启整个 workshop（不带名字 = 全�
 
 两种部署方式都一样：`channels.<kind>` 只配置通信渠道，`kb.capture.mates`
 控制采集授权；`cron.yaml` 中每个 `inject-prompt` 任务用 `mate` 指定收件人。
-升级旧机器时，先核对所有提示任务（含已停用的任务），再清理旧名单。
+知识库目录、蒸馏执行参数和检索配置分别归入 `kb.path`、`kb.distill` 和
+`kb.retrieval`。蒸馏周期仍只看 `cron.yaml` 的 `kb-distill` 任务；迁移不会
+移动知识库数据，也不改变主机的 `kb-disabled` 标记。
+升级旧机器时，先运行 `ka config migrate` 只读预演。核对所有提示任务
+（含已停用的任务）并升级、重载读取器后，才可从主机终端执行
+`ka config migrate --readers-reloaded --execute`。不会自动选择收件人。
 替换磁盘文件不会刷新常驻进程内已加载的采集模块，详见
-[旧配置迁移](KA_CLI_USAGE.md#retiring-old-routing-settings)。
+[旧配置迁移](../KA_CLI_USAGE.md#retiring-old-routing-settings)。
 
 ## 第七步（仅独立部署）：定时任务 —— `ka cron install`
 
@@ -288,8 +293,8 @@ chmod 600 ~/.knowledge-assistant/config/secrets.yaml
 ## /kb 命令与数据流水线
 
 在私有 `config/config.yaml` 的现有 `channels` 下设置 `capture`（mate 名称列表，默认不采集）。
-Codex、Antigravity 可共用工作目录，不共享授权和会话。设置 `distiller.source: turns` 按轮蒸馏；
-`distiller.runtime` 仅指定执行器。兼容默认值 `auto` 对 Codex 使用按轮模式，对 Claude Code
+Codex、Antigravity 可共用工作目录，不共享授权和会话。设置 `kb.distill.source: turns` 按轮蒸馏；
+`kb.distill.runtime` 仅指定执行器。兼容默认值 `auto` 对 Codex 使用按轮模式，对 Claude Code
 保留旧流程。先看 `ka kb capture status --json`、`ka kb distill --dry-run`，再检查
 `ka kb distill status` 与 `ka kb status`。[配置示例与迁移边界](../components/kb-turn-capture.md)。
 
@@ -316,10 +321,10 @@ LLM 即是提炼引擎 —— 无任何外部 API 调用。知识库是纯 Markd
 ### 知识库目录结构
 
 ```
-workspace_path/               # knowledge_base_path 的上级目录
+workspace_path/               # kb.path 的上级目录
 ├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md
 
-memory/ = knowledge_base_path/    # 默认 ~/knowledge-base/
+memory/ = kb.path/    # 默认 ~/knowledge-base/
 ├── INDEX.md                  # 自动同步的主题索引
 ├── raw/                      # 原始会话记录（Stop/PostCompact hooks）
 ├── conversations/            # 每日摘要（提炼输出）
@@ -338,8 +343,8 @@ cp -n config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 
 | 设置项 | 默认值 |
 |---------|---------|
-| `knowledge_base_path` | `~/knowledge-base/` |
-| `workspace_path` | `knowledge_base_path` 的上级目录 |
+| `kb.path` | `~/knowledge-base/` |
+| `workspace_path` | `kb.path` 的上级目录 |
 | 状态目录 | `~/.knowledge-assistant/state` |
 | 密钥文件 | `~/.knowledge-assistant/config/secrets.yaml` |
 | 提炼间隔 | `2h` |

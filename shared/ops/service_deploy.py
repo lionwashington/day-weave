@@ -14,7 +14,7 @@ from service_plan import ROLES, Plan, digest
 from service_runtime import INBOX_MAX_AGE, INBOX_READY, atomic, foreground, inbox_report, status
 
 
-def describe(plan):
+def describe(plan, *, routing_config=None):
     """Fingerprint code entry points, not mutable state, task bodies or credentials."""
     jobs = {}
     for role in plan.jobs:
@@ -37,7 +37,17 @@ def describe(plan):
                 # Only component-specific public configuration affects its restart.
                 key = "retrieval:" if role == "kb" else "channels:"
                 select = False
-                for line in (plan.config / "config.yaml").read_text().splitlines():
+                source = routing_config if routing_config is not None else (plan.config / "config.yaml").read_text()
+                if role == "kb" and "kb" in source and ("path" in source or "retrieval" in source):
+                    # Old top-level retrieval keeps its previous fingerprint. The
+                    # new layout hashes only daemon inputs, not the whole KB block.
+                    probe = sp.run(["node", plan.ops / "kb-service.mjs", "stamp"], env=plan.env,
+                                   input=source.encode(), capture_output=True, timeout=10)
+                    if probe.returncode:
+                        raise ValueError("cannot resolve KB service configuration")
+                    if probe.stdout.strip():
+                        code.append(probe.stdout.decode().strip())
+                for line in source.splitlines():
                     if line and not line[0].isspace() and not line.startswith("#"):
                         select = line.startswith(key)
                     if select:
@@ -122,12 +132,16 @@ class Deployment:
         if old:
             check_drain(self.p, self.m, changed)
 
-    def execute(self, old, new, *, commit=None):
+    def execute(self, old, new, *, commit=None, routing=None):
         """Caller holds apply.lock. Publish a private edit only after activation."""
         changed = changes(old, new)
+        if routing is not None and (not set(changed) <= {"kb", "channel"} or commit is not None):
+            raise ValueError("unexpected migration impact")
         if not changed:
             for role, item in old.items():
                 self.m.verify(role, item["files"])
+            if routing is not None:
+                routing.activate()
             if commit:
                 commit()
             return
@@ -167,6 +181,9 @@ class Deployment:
             for role in changed:
                 if role in new:
                     self.m.verify(role, new[role]["files"])
+            # Readers must see the new config at launch, unlike catalog-only edits.
+            if routing is not None:
+                routing.activate()
             if new:
                 self.publish(new)
             for role in new:
@@ -176,6 +193,8 @@ class Deployment:
                 self.m.enable(role, True)
                 if states.get(role, True):
                     self.m.control("start", role)
+            if routing is not None:
+                routing.verify(self.p, self.m, states)
             if not new:
                 self.publish({})
             if commit:
@@ -197,6 +216,8 @@ class Deployment:
                     self.m.control("stop", role)
                     if role not in old:
                         self.m.enable(role, False)
+                if routing is not None:
+                    routing.rollback()
                 for role, name in reversed(touched):
                     path = self.m.file(role, name)
                     if os.path.lexists(path.with_name("." + name + ".staged")):

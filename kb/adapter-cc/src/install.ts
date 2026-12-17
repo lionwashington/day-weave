@@ -73,12 +73,13 @@ async function setupConfig(): Promise<Record<string, any>> {
 
   const config: Record<string, any> = {
     channel_kind: 'telegram',
-    knowledge_base_path: kbPath,
-    state_dir: stateDir,
-    retrieval: {
-      mode: 'fts5',
-      max_results: 5,
+    kb: {
+      path: kbPath,
+      capture: { mates: [] },
+      distill: { runtime: 'cc' },
+      retrieval: { mode: 'fts5', max_results: 5 },
     },
+    state_dir: stateDir,
   }
 
   mkdirSync(CONFIG_DIR, { recursive: true })
@@ -140,11 +141,11 @@ async function setupSecrets(): Promise<Record<string, any>> {
 
 function setupKnowledgeBase(config: ReturnType<typeof loadConfig>): void {
   printStep(3, 'Knowledge Base')
-  const store = new KnowledgeStore(config.knowledge_base_path)
+  const store = new KnowledgeStore(config.kb.path)
   store.init()
-  printOk(`Initialized at ${config.knowledge_base_path}`)
+  printOk(`Initialized at ${config.kb.path}`)
 
-  const kbGitignorePath = join(config.knowledge_base_path, '.gitignore')
+  const kbGitignorePath = join(config.kb.path, '.gitignore')
   if (!existsSync(kbGitignorePath)) {
     writeFileSync(kbGitignorePath, '.vectors/\n.obsidian/workspace.json\n', 'utf-8')
   }
@@ -242,7 +243,7 @@ export function setupClaudeMd(config: ReturnType<typeof loadConfig>, claudeDir =
   let claudeMd = existsSync(claudeMdPath) ? readFileSync(claudeMdPath, 'utf-8') : ''
 
   const ws = config.workspace_path
-  const kb = config.knowledge_base_path
+  const kb = config.kb.path
 
   const kaSection = `
 ## Session Startup Protocol
@@ -547,7 +548,7 @@ export async function install(): Promise<void> {
   console.log('\n╔══════════════════════════════════════╗')
   console.log('║   Installation Complete! ✅           ║')
   console.log('╚══════════════════════════════════════╝')
-  console.log(`\n  Knowledge base: ${config.knowledge_base_path}`)
+  console.log(`\n  Knowledge base: ${config.kb.path}`)
   console.log('  Restart Claude Code to activate.\n')
 }
 

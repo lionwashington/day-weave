@@ -5,7 +5,7 @@
 #
 # Singleton: `flock -n` non-blocking on Linux; on macOS (no flock) the daemon
 # itself enforces singleton by binding the fixed HTTP port (EADDRINUSE → clean
-# exit 0). The daemon reads config.yaml (retrieval.daemon.port + knowledge_base_path)
+# exit 0). The daemon reads config.yaml (kb.retrieval.daemon.port + kb.path)
 # from $KA_HOME/config.
 #
 # cwd = this dir (the deploy dir $KA_HOME/kb/mcp/kb): the embedding model cache

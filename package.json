@@ -4,6 +4,7 @@
   "scripts": {
     "build:cli": "pnpm --filter @ka/cli build",
     "test:cli": "pnpm --filter @ka/cli test",
+    "test:config-upgrade": "pnpm --filter @ka/core build && pnpm test:cli && python3 -IB tests/service-deployment.py && node --test tests/config-routing-e2e.test.mjs",
     "test:kb:batch": "pnpm --filter @ka/core build && pnpm --filter @ka/core exec vitest run tests/batch-distill.test.ts && node --test tests/distill-batch-e2e.test.mjs",
     "test:kb:turns": "node --test tests/kb-turns-e2e.test.mjs tests/capture-snapshot-e2e.test.mjs tests/distill-codex-ledger.test.mjs kb/adapter-codex/tests/capture-hook.e2e.mjs && KA_TEST_TURN_ROOT=$PWD node --experimental-strip-types --test --test-concurrency=1 channels/telegram/tests/codex-e2e.test.ts tests/channel-core/antigravity-platform-e2e.test.ts",
     "docs:cli": "pnpm --filter @ka/cli docs",

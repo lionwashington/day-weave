@@ -54,6 +54,13 @@ Use the Cron section matching the installed host profile.
 | `ka services stop [role]` | Immediate stop; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
 | `ka services restart [role]` | Immediate restart; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
 
+## config
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka config` | Private configuration upgrades | — |
+| `ka config migrate` | Preview consolidation under kb and retirement of old Channel lists; never change task recipients | `--readers-reloaded` Attest that all runners, hooks and long-lived readers use the new policy<br>`--execute` Apply after draining; managed hosts require operator authorization |
+
 ## channel
 
 | Invocation | Behavior | Parameters |

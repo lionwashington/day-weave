@@ -90,13 +90,14 @@ async function withDaemon(
   writeFileSync(
     configPath,
     [
-      `knowledge_base_path: ${kbDir}`,
+      `kb:`,
+      `  path: ${kbDir}`,
+      `  retrieval:`,
+      `    mode: ${mode}`,
+      `    daemon:`,
+      `      host: 127.0.0.1`,
+      `      port: ${port}`,
       `state_dir: ${stateDir}`,
-      `retrieval:`,
-      `  mode: ${mode}`,
-      `  daemon:`,
-      `    host: 127.0.0.1`,
-      `    port: ${port}`,
     ].join('\n'),
   )
 

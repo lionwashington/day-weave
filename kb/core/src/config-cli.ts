@@ -1,4 +1,7 @@
-import { loadConfig, injectChannels } from './config.js'
+import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
+import { parse } from 'yaml'
+import { loadConfig, normalizeConfig, injectChannels } from './config.js'
 
 // KB settings. "inject" is retained only for older callers during upgrades.
 //
@@ -12,11 +15,20 @@ function main(): void {
   let out: string[] = []
   try {
     const config = loadConfig(process.env.KA_CONFIG || undefined)
+    if (key === 'check-upgrade') {
+      const after = normalizeConfig(parse(readFileSync(0, 'utf8'), { logLevel: 'error' }))
+      if (isDeepStrictEqual(after.kb, config.kb) && after.workspace_path === config.workspace_path) {
+        process.stdout.write('equivalent\n')
+      }
+      return
+    }
+    if (key === 'kb-path') return void process.stdout.write(config.kb.path + '\n')
+    if (key === 'workspace-path') return void process.stdout.write(config.workspace_path + '\n')
     if (key === 'capture') out = config.kb.capture.mates
     else if (key === 'capture-policy') out = [config.capture_key + ':' + config.capture_compat]
     else if (key === 'inject') out = injectChannels(config)
     else if (key === 'distill-runtime') {
-      process.stdout.write(config.distiller.runtime + '\n')
+      process.stdout.write(config.kb.distill.runtime + '\n')
       return
     }
     // unknown key → out stays []

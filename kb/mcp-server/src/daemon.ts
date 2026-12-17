@@ -78,14 +78,14 @@ function makeLogger(stateDir: string): (msg: string) => void {
 export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
   const config = loadConfig(configPath)
   const stateDir = config.state_dir
-  const host = config.retrieval.daemon.host
-  const port = config.retrieval.daemon.port
+  const host = config.kb.retrieval.daemon.host
+  const port = config.kb.retrieval.daemon.port
   const log = makeLogger(stateDir)
 
   // The ONE shared retriever (LanceDB hybrid). Constructing it sets up the
   // embedder; the model itself loads lazily on the first embed. We warm it below
   // so the first real query isn't slow and so /api/status can report readiness.
-  const retriever: Retriever = createRetriever(config.knowledge_base_path, config)
+  const retriever: Retriever = createRetriever(config.kb.path, config.kb)
   let ready = false
   let warmError: string | null = null
   let reindexing = false
@@ -182,13 +182,13 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
       service: 'kb-retrieval',
       pid: process.pid,
       uptime_seconds: Math.floor(process.uptime()),
-      engine: config.retrieval.mode === 'fts5' ? 'fts5' : 'lancedb',
-      search_mode: config.retrieval.mode,
+      engine: config.kb.retrieval.mode === 'fts5' ? 'fts5' : 'lancedb',
+      search_mode: config.kb.retrieval.mode,
       search_modes: SEARCH_MODES,
       ready,
       warm_error: warmError,
       mcp_sessions: sessions.size,
-      knowledge_base_path: config.knowledge_base_path,
+      knowledge_base_path: config.kb.path,
       memory: {
         rss_bytes: memory.rss,
         heap_used_bytes: memory.heapUsed,
@@ -218,7 +218,7 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
     if (!retriever.reindex) { res.status(400).json({ ok: false, error: 'reindex not supported by engine' }); return }
     if (reindexing) { res.status(409).json({ ok: false, error: 'reindex already in progress' }); return }
     const full = (req.query as any)?.full === '1' || (req.body && (req.body as any).full === true)
-    const requestedMode = String((req.query as any)?.mode ?? (req.body && (req.body as any).mode) ?? config.retrieval.mode)
+    const requestedMode = String((req.query as any)?.mode ?? (req.body && (req.body as any).mode) ?? config.kb.retrieval.mode)
     if (![...SEARCH_MODES, 'all'].includes(requestedMode as any)) {
       res.status(400).json({ ok: false, error: `invalid mode: ${requestedMode}` })
       return
@@ -261,13 +261,13 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
   // parsing Markdown tool output.
   app.post('/api/search', async (req, res) => {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : ''
-    const requestedMode = String(req.body?.mode ?? config.retrieval.mode)
+    const requestedMode = String(req.body?.mode ?? config.kb.retrieval.mode)
     if (!query) { res.status(400).json({ ok: false, error: 'query is required' }); return }
     if (!SEARCH_MODES.includes(requestedMode as SearchMode)) {
       res.status(400).json({ ok: false, error: `invalid mode: ${requestedMode}` })
       return
     }
-    const maxResults = Math.max(1, Math.min(50, Number(req.body?.max_results) || config.retrieval.max_results))
+    const maxResults = Math.max(1, Math.min(50, Number(req.body?.max_results) || config.kb.retrieval.max_results))
     const started = performance.now()
     try {
       const results = await retriever.search(query, {
@@ -288,7 +288,7 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
   app.use((_req, res) => res.status(404).json({ ok: false, error: 'not_found' }))
 
   const httpServer = app.listen(port, host, async () => {
-    log(`kb-retrieval daemon listening on ${host}:${port}/mcp (pid=${process.pid}, mode=${config.retrieval.mode})`)
+    log(`kb-retrieval daemon listening on ${host}:${port}/mcp (pid=${process.pid}, mode=${config.kb.retrieval.mode})`)
     // Become searchable ASAP against the EXISTING configured-mode index. FTS5 opens
     // SQLite and becomes ready without indexing. Embedding mode loads its model via
     // the warmup search, then performs its startup incremental reindex in the
@@ -296,7 +296,7 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
     // ready, blocking readiness for minutes and confusing keepalive health checks.
     let didInitialBuild = false
     try {
-      const manifest = retriever.indexStatus ? await retriever.indexStatus(config.retrieval.mode) : null
+      const manifest = retriever.indexStatus ? await retriever.indexStatus(config.kb.retrieval.mode) : null
       // A valid zero-row manifest is still an initialized index (for example an
       // intentionally empty KB). Rebuilding is only necessary when the manifest
       // is absent or explicitly unusable.
@@ -307,16 +307,16 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
       if (!hasIndex && retriever.reindex) {
         reindexing = true
         try {
-          const r = await retriever.reindex({ full: true, mode: config.retrieval.mode })
+          const r = await retriever.reindex({ full: true, mode: config.kb.retrieval.mode })
           log(`initial index build: rows=${r.rowCount ?? 0}`)
           didInitialBuild = true
         } finally {
           reindexing = false
         }
       }
-      await retriever.search('warmup', { maxResults: 1, mode: config.retrieval.mode })
+      await retriever.search('warmup', { maxResults: 1, mode: config.kb.retrieval.mode })
       ready = true
-      const startupNote = config.retrieval.mode === 'embedding' && !didInitialBuild
+      const startupNote = config.kb.retrieval.mode === 'embedding' && !didInitialBuild
         ? '; startup reindex in background'
         : ''
       log(`retriever warm — ready (serving${startupNote})`)
@@ -327,9 +327,9 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
     // Embedding-only background self-heal: fold in files changed while the daemon
     // was down. After its one-time missing-index build, FTS5 incremental sync is
     // owned by distill or an explicit `ka kb reindex`.
-    if (config.retrieval.mode === 'embedding' && retriever.reindex && !reindexing && !didInitialBuild) {
+    if (config.kb.retrieval.mode === 'embedding' && retriever.reindex && !reindexing && !didInitialBuild) {
       reindexing = true
-      void retriever.reindex({ mode: config.retrieval.mode })
+      void retriever.reindex({ mode: config.kb.retrieval.mode })
         .then((r) => log(`startup incremental reindex (background): changed=${r.changedPaths?.length ?? 0} removed=${r.removedPaths?.length ?? 0} rows=${r.rowCount ?? 0}`))
         .catch((e: any) => log(`startup incremental reindex (background) failed: ${e?.message ?? e}`))
         .finally(() => { reindexing = false })

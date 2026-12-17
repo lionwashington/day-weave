@@ -291,7 +291,11 @@ After verifying the switch is healthy, optionally reclaim the old layout:
 
 For both profiles, use `channels.<kind>` for transport, `kb.capture.mates`
 for capture consent, and `mate` on each `inject-prompt` job in `cron.yaml`.
-For upgrades see [retiring old routing settings](KA_CLI_USAGE.md#retiring-old-routing-settings).
+Set `kb.path`, `kb.distill` and `kb.retrieval` for storage, execution and search.
+The `kb-distill` job alone sets the schedule. Migration leaves KB data and
+the host's `kb-disabled` marker in place.
+Preview upgrades with `ka config migrate`. Follow the
+[reader and recipient checks](KA_CLI_USAGE.md#retiring-old-routing-settings) before applying.
 
 ## Step 7 (standalone only): Scheduled jobs — `ka cron install`
 
@@ -413,10 +417,10 @@ is plain Markdown, Obsidian-compatible, git-friendly, and portable.
 ### Knowledge base layout
 
 ```
-workspace_path/               # parent of knowledge_base_path
+workspace_path/               # parent of kb.path
 ├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md
 
-memory/ = knowledge_base_path/    # ~/knowledge-base/ by default
+memory/ = kb.path/    # ~/knowledge-base/ by default
 ├── INDEX.md                  # auto-synced topic index
 ├── raw/                      # raw transcripts (Stop/PostCompact hooks)
 ├── conversations/            # daily summaries (distill output)
@@ -437,8 +441,8 @@ cp -n config/config.example.yaml ~/.knowledge-assistant/config/config.yaml
 
 | Setting | Default |
 |---------|---------|
-| `knowledge_base_path` | `~/knowledge-base/` |
-| `workspace_path` | parent of `knowledge_base_path` |
+| `kb.path` | `~/knowledge-base/` |
+| `workspace_path` | parent of `kb.path` |
 | State directory | `~/.knowledge-assistant/state` |
 | Secrets file | `~/.knowledge-assistant/config/secrets.yaml` |
 | Distillation schedule | Separate `kb-distill` job; inspect with `ka cron status kb-distill` |

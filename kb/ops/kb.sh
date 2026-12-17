@@ -19,6 +19,10 @@ case "$SUB" in
     reindex)   exec "$OPS/kb-reindex.sh" "$@" ;;
     benchmark)
         [[ $# -le 2 && "${1:-}" != -* ]] || ka_usage_error kb
+        if [ -z "${KA_KB_URL:-}" ]; then
+            port="$(ka_kb_retrieval_port)" || exit 2
+            export KA_KB_URL="http://127.0.0.1:$port"
+        fi
         exec node "$OPS/kb-benchmark.mjs" "$@" ;;
     lint)      exec "$OPS/kb-lint.sh" "$@" ;;
     capture)

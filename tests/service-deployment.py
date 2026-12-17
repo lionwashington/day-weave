@@ -17,6 +17,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / "shared/ops"))
 sys.path.insert(0, str(SRC / "cron/ops"))
 import managed  # noqa: E402
+import config_routes as routes  # noqa: E402
 import service_plan as plan  # noqa: E402
 from service_deploy import Deployment, changes, describe  # noqa: E402
 from service_host import Manager  # noqa: E402
@@ -156,6 +157,170 @@ class Lab(unittest.TestCase):
             rc = managed.main(m.p.backend, list(args))
         self.assertNotIn("private-canary", out.getvalue())
         return rc, out.getvalue()
+
+    def route_fixture(self, kind, backend):
+        self.channel(kind)
+        reader = self.root / "kb/core/dist/config-cli.js"
+        reader.parent.mkdir(parents=True, exist_ok=True)
+        reader.write_text("console.log('kb.capture.mates:duplicate')")
+        path = self.cfg / "config.yaml"
+        initial = path.read_text() + (
+            "kb:\n  capture:\n    mates: [alpha, beta]\n"
+            "channels:\n  capture:\n    - beta\n    - alpha\n"
+            "  inject: [other]\n  " + kind + ":\n    port: 1111\n")
+        path.write_text(initial)
+        m, d = self.cron_fixture(backend)
+        return m, d, path, initial
+
+    def upgrade(self, manager, *, execute=True, ready="ready"):
+        with (patch.object(routes, "Manager", return_value=manager),
+              patch.object(manager, "authorize") as auth,
+              patch.object(routes, "status", return_value=ready),
+              patch.object(routes.time, "sleep")):
+            result = routes.migrate(shutil.which("node"), manager.p.backend,
+                                    execute=execute, reloaded=True)
+            self.assertEqual(auth.call_count, int(execute and result["changed"]))
+            return result
+
+    def test_routing_kb_services_and_distill_only(self):
+        reader = self.root / "kb/core/dist/config-cli.js"
+        reader.parent.mkdir(parents=True, exist_ok=True)
+        reader.write_text("console.log(process.argv[2] === 'check-upgrade' ? 'equivalent' : 'channels.capture:none')")
+        path = self.cfg / "config.yaml"
+        for backend in ("systemd", "launchd"):
+            for scope in ("distill", "kb", "both"):
+                with self.subTest(backend=backend, scope=scope):
+                    old = "channel_kind: lark\ndistiller: {runtime: codex, parallelism: 3}\n"
+                    if scope != "distill":
+                        old += "knowledge_base_path: /tmp/synthetic\nretrieval:\n  daemon:\n    port: 18081\n"
+                    if scope == "both":
+                        old += "channels:\n  capture: [first]\n  lark:\n    port: 19222\n"
+                    path.write_text(old)
+                    m, d = self.cron_fixture(backend)
+                    before = d.current()
+                    expected = {"distill": [], "kb": ["kb"], "both": ["kb", "channel"]}[scope]
+                    if expected:
+                        m.fail = ("start", expected[-1])
+                        with self.assertRaisesRegex(ValueError, "restored"):
+                            self.upgrade(m)
+                        self.assertEqual(path.read_text(), old)
+                        self.assertEqual(d.current(), before)
+                        self.assertEqual(m.running, set(before))
+                        m.events.clear()
+                    self.assertEqual(self.upgrade(m)["services"], expected)
+                    self.assertEqual(m.events, [("stop", role) for role in reversed(expected)] +
+                                     [("start", role) for role in expected])
+                    self.assertEqual(d.current(), describe(m.p))
+                    self.assertEqual(m.p.port("kb"), 18081 if expected else 7705)
+                    self.assertFalse(self.upgrade(m)["changed"])
+                    path.write_text(path.read_text().replace("parallelism: 3", "parallelism: 1"))
+                    self.assertEqual(d.current(), describe(m.p))
+                    d.execute(d.current(), {})
+
+    def test_routing_native_matrix(self):
+        for backend in ("systemd", "launchd"):
+            for kind in ("telegram", "lark"):
+                with self.subTest(backend=backend, kind=kind):
+                    m, d, path, old = self.route_fixture(kind, backend)
+                    jobs = (self.cfg / "cron.yaml").read_bytes()
+                    original = d.current()
+                    self.assertEqual(self.upgrade(m, execute=False)["services"], ["channel"])
+                    self.assertFalse(m.events)
+                    self.assertEqual(path.read_text(), old)
+                    if kind == "lark":
+                        m.running.discard("channel")
+                    report = self.upgrade(m)
+                    self.assertEqual(report["capture"], "duplicate")
+                    self.assertEqual((m.p.state / report["backup"]).read_text(), old)
+                    self.assertEqual(changes(original, d.current()), ["channel"])
+                    self.assertEqual(d.current(), describe(m.p))
+                    self.assertIn("mates: [alpha, beta]", path.read_text())
+                    self.assertNotIn("inject:", path.read_text())
+                    self.assertEqual((self.cfg / "cron.yaml").read_bytes(), jobs)
+                    self.assertFalse(self.upgrade(m)["changed"])
+                    self.assertEqual(m.events, [("stop", "channel")] +
+                                     ([("start", "channel")] if kind == "telegram" else []))
+                    d.execute(d.current(), {})
+
+    def test_routing_restore_before_restart(self):
+        m, d, path, old = self.route_fixture("telegram", "systemd")
+        original = d.current()
+        observed = []
+        control = m.control
+
+        def inspect(action, key):
+            if action == "start":
+                observed.append(path.read_text())
+            control(action, key)
+
+        with patch.object(m, "control", inspect):
+            for failure in ("startup", "degraded"):
+                if failure == "startup":
+                    m.fail = ("start", "channel")
+                with self.assertRaisesRegex(ValueError, "restored"):
+                    self.upgrade(m, ready=failure)
+                self.assertNotIn("inject:", observed[-2])
+                self.assertEqual(observed[-1], old)
+                self.assertEqual(path.read_text(), old)
+                self.assertEqual(d.current(), original)
+                self.assertEqual(m.running, set(original))
+                self.assertFalse(d.journal.exists())
+
+    def test_routing_guard_drift_lock_and_concurrent_writer(self):
+        m, d, path, old = self.route_fixture("lark", "launchd")
+        with (d.directory / "apply.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "in progress"):
+                self.upgrade(m)
+        with patch.object(routes, "Manager", return_value=m), self.assertRaisesRegex(ValueError, "host terminal"):
+            with patch.dict(os.environ, {"TMUX": "synthetic"}):
+                routes.migrate(shutil.which("node"), "launchd", execute=True, reloaded=True)
+        path.write_text(old + "retrieval:\n  mode: fts5\n")
+        # This fixture originally simulates a capture-only reader. Reject it
+        # before deployment, then exercise drift with an upgraded reader.
+        with self.assertRaisesRegex(ValueError, "KB reader outdated"):
+            self.upgrade(m)
+        (self.root / "kb/core/dist/config-cli.js").write_text(
+            "console.log(process.argv[2] === 'check-upgrade' ? 'equivalent' : 'kb.capture.mates:duplicate')")
+        with self.assertRaisesRegex(ValueError, "drift"):
+            self.upgrade(m)
+        self.assertFalse(m.events)
+        path.write_text(old)
+        edited = old + "# operator edit\n"
+        with patch.object(m, "validate", side_effect=lambda: path.write_text(edited)):
+            with self.assertRaisesRegex(ValueError, "restored"):
+                self.upgrade(m)
+        self.assertEqual(path.read_text(), edited)
+        self.assertTrue(m.active("channel"))
+
+    def test_routing_interrupted_after_write_does_not_claim_noop(self):
+        m, d, path, old = self.route_fixture("telegram", "systemd")
+        edited = "channel_kind: telegram\n# concurrent change\n"
+        def edit_during_start(*args):
+            path.write_text(edited)
+            return "ready"
+        with (patch.object(routes, "Manager", return_value=m),
+              patch.object(m, "authorize"),
+              patch.object(routes, "status", side_effect=edit_during_start)):
+            with self.assertRaisesRegex(ValueError, "recovery incomplete"):
+                routes.migrate(shutil.which("node"), "systemd", execute=True, reloaded=True)
+        self.assertTrue(d.journal.exists())
+        self.assertEqual(path.read_text(), edited)
+        self.assertEqual(next(m.p.state.glob("routing-*/config.yaml")).read_text(), old)
+        with self.assertRaisesRegex(ValueError, "unfinished deployment"):
+            self.upgrade(m, execute=False)
+
+    def test_routing_rejects_unsafe_files_and_legacy_native(self):
+        path = self.cfg / "config.yaml"
+        target = self.root / "outside"
+        path.rename(target)
+        path.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "without links"):
+            routes.migrate(shutil.which("node"), "systemd")
+        self.assertEqual(target.read_text(), "channel_kind: telegram\n")
+        (self.cfg / "native-services").write_text("systemd\n")
+        with self.assertRaisesRegex(ValueError, "require v2"):
+            routes.migrate(shutil.which("node"), "systemd")
 
     def test_cron_business_only_lifecycle(self):
         path = self.cfg / "cron.yaml"

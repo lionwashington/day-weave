@@ -12,14 +12,8 @@ if [ -L "$marker" ] || { [ -e "$marker" ] && ! grep -Eq '^(systemd|launchd)$' "$
   export KA_HOME
   exec python3 -I "$KA_HOME/shared/ops/native-services.py" stop kb
 fi
-CONFIG_YAML="${KA_CONFIG:-${KA_CONFIG_DIR:-$KA_HOME/config}/config.yaml}"
-PORT="$(awk '
-  { match($0,/^ */); i=RLENGTH }
-  i==0 { k=$0; sub(/:.*/,"",k); gsub(/[ \t]/,"",k); r=(k=="retrieval")?1:0; d=0; next }
-  r&&i==2 { k=$0; gsub(/^ +/,"",k); sub(/:.*/,"",k); gsub(/[ \t]/,"",k); d=(k=="daemon")?1:0; next }
-  r&&d&&i>=4&&/port[ \t]*:/ { v=$0; sub(/.*port[ \t]*:[ \t]*/,"",v); gsub(/[^0-9]/,"",v); if(v!=""){print v; exit} }
-' "$CONFIG_YAML" 2>/dev/null)"
-[ -n "$PORT" ] || PORT="7705"
+source "$KA_HOME/shared/ops/common.sh"
+PORT="$(ka_kb_retrieval_port)" || exit 2
 # shellcheck source=daemon-process.sh
 source "$CODE_ROOT/daemon-process.sh"
 pid="$(kb_daemon_pid "$PORT" 2>/dev/null || true)"

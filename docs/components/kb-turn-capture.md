@@ -20,9 +20,10 @@ the executor; choosing Codex does not mean selecting its last main.thread.
    together. A passing CLI check does **not** upgrade Node modules already
    loaded by the Channel or Antigravity hosts. Drain and reload those older
    processes before dropping their old key. Do not leave two lists permanently.
-3. Keep only `kb.capture.mates` and remove `channels.capture`. Preserve transport
-   settings. On managed hosts inspect `ka services plan` for Channel changes
-   and apply from the host terminal. Verify `ka doctor`, then confirm a new
+3. Preview with `ka config migrate`. Resolve old cron dependencies and
+   [apply the reviewed cleanup](../KA_CLI_USAGE.md#retiring-old-routing-settings).
+   The command checks the installed policy reader, not modules already cached
+   by other processes. Verify `ka doctor`, then confirm a new
    benign turn per authorized runtime using `ka kb capture status`. Counts
    from before migration do not demonstrate current coverage. If rolling
    back to old readers, restore only the currently approved names.
@@ -96,16 +97,17 @@ Example names are illustrative. Never enable a mate just because it shares a cwd
 
 ```yaml
 kb:
+  path: ~/knowledge-base/
   capture:
     mates: [alpha, beta]
-distiller:
-  runtime: codex       # executor: codex or cc
-  source: turns        # auto | turns | legacy
-  max_turns: 96        # 1..256 per plan; defaults: Codex 96, Claude 32
-  batch_size: 48       # built-in Codex: 1..64 per extraction
-  batch_bytes: 98304   # serialized input budget, 4096..196608
-  parallelism: 2       # 1..3 read-only extractors, always one writer
-  stale_hours: 24      # 1..8760; warnings, not automatic retries
+  distill:
+    runtime: codex       # executor: codex or cc
+    source: turns        # auto | turns | legacy
+    max_turns: 96        # 1..256 per plan; defaults: Codex 96, Claude 32
+    batch_size: 48       # built-in Codex: 1..64 per extraction
+    batch_bytes: 98304   # serialized input budget, 4096..196608
+    parallelism: 2       # 1..3 read-only extractors, always one writer
+    stale_hours: 24      # 1..8760; warnings, not automatic retries
 ```
 
 With the default `auto`, Codex uses turns and Claude Code keeps the legacy

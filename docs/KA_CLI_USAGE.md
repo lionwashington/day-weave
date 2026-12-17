@@ -286,7 +286,7 @@ legacy controls require a role.
 | Subsystem | Default loopback port | Configuration |
 |---|---|---|
 | Channel | Telegram 9877 or Lark 9876 | `channels.<kind>.port` |
-| Optional KB | 7705 | `retrieval.daemon.port` |
+| Optional KB | 7705 | `kb.retrieval.daemon.port` |
 
 Standalone recovery requires a separately configured scheduler. Do not assume a
 keepalive is installed. On a managed host, lifecycle verbs delegate to native
@@ -335,7 +335,7 @@ ka channel restart         # after draining; then check readiness and delivery
 ## `ka kb` — the kb retrieval daemon (+ index / distill)
 
 `ka kb start|stop|restart|status` operate the shared dual-mode retrieval daemon,
-backing `kb_search` over HTTP on port `7705`. `retrieval.mode` selects
+backing `kb_search` over HTTP on port `7705`. `kb.retrieval.mode` selects
 `fts5` (SQLite lexical, default) or `embedding` (LanceDB hybrid, opt-in); `kb_search` may override the mode per call.
 
 | Verb | Effect |
@@ -383,7 +383,7 @@ session is still reported, even after a deliberate whole-Workshop stop.
 - Channel: use the configured kind and port (Telegram 9877 or Lark 9876
   by default). HTTP reachability is separate from inbound polling / event
   health and attachment readiness. `starting` is not yet healthy.
-- KB: use `retrieval.daemon.port` (default 7705). `disabled by host profile`
+- KB: use `kb.retrieval.daemon.port` (default 7705). `disabled by host profile`
   is intentional. Warming, failed warmup and unavailable retrieval are degraded.
   Idle client streams alone are not failures.
 - Managed: includes business schedule status and native job readiness.
@@ -461,14 +461,25 @@ separate recipients create separate jobs. Check `ka cron list` (MATE) and
    `ka cron update JOB --mate NAME`, then repeat with `--execute` from the host
    terminal. On standalone hosts edit the private catalog. Set the recipient
    before re-enabling a prompt. Explicit assignment never grants KB consent.
-3. After confirming no prompt needs the global list, remove only
-   `channels.inject`. To retire `channels.capture`, first follow the
-   [capture reader migration](components/kb-turn-capture.md#retiring-the-old-capture-list).
-   Preserve transport blocks and secrets. On managed hosts a change in the
-   `channels:` block can require Channel reconciliation even if no timer
-   changes: review `ka services plan`, drain affected work, then apply from
-   the host. Recheck `ka doctor` and `ka cron status`. A future scheduled run
-   is not evidence of delivery.
+3. Run `ka config migrate` to preview the [KB layout upgrade](components/config-routing-upgrade.md).
+   It moves `knowledge_base_path` to `kb.path`, `distiller` to `kb.distill`
+   and `retrieval` to `kb.retrieval`. It never edits the
+   catalog. A missing recipient blocks removal of an existing global list.
+   If the entire KB section is absent, the old capture list moves to
+   `kb.capture.mates`. Equivalent lists are safe; conflicting or malformed
+   consent requires manual review. KB-disabled hosts need no KB installation.
+4. Follow the [reader rollout](components/kb-turn-capture.md#retiring-the-old-capture-list).
+   Drain work. Only after verifying the installed runners, hooks and resident
+   readers, run `ka config migrate --readers-reloaded --execute` from the
+   owning account. On managed v2 use a host terminal outside Workshop and
+   authenticate with `sudo -v` first. Do **not** run ka as root. Only affected
+   active Channel and KB jobs restart. Distill tuning needs no daemon restart.
+   Standalone does not manage processes;
+   legacy native v1 and ambiguous files require manual review.
+5. Check that a second preview reports `changed: false`. Verify `ka doctor`,
+   `ka cron status` and fresh authorized captures. A schedule is not evidence
+   of delivery. Keep the [private rollback copy](components/config-routing-upgrade.md)
+   outside Git. This command never sends a test message.
 
 ### Managed v2 (systemd / system LaunchDaemons)
 

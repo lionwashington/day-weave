@@ -19,37 +19,29 @@ channels:
     page_size: 10               # lark-cli chat-messages-list page size
     lark_cli_bin: lark-cli      # lark-cli binary (path or $PATH name)
 
-# Explicit registered names, never shared workdirs. Empty disables capture.
-# Every new inject-prompt job in cron.yaml requires its own mate field.
+# Runtime state is shared by components; KB enablement stays in the host profile.
+state_dir: ~/.knowledge-assistant/state
+
 kb:
+  path: ~/knowledge-base/
+
+  # Explicit Workshop registration names only. Prompt jobs set mate in cron.yaml.
   capture:
     mates: []
 
-# Knowledge base location (absolute path)
-knowledge_base_path: ~/knowledge-base/
+  # Scheduling is separate: see ka cron status kb-distill.
+  distill:
+    runtime: cc          # cc | codex
+    source: auto         # auto | turns | legacy
+    # max_turns: 96      # 1..256; defaults: Codex 96, Claude 32
+    batch_size: 48       # built-in Codex snapshots; 1..64
+    batch_bytes: 98304   # 4096..196608
+    parallelism: 2       # 1..3 read-only extractors, one writer
+    stale_hours: 24      # capture health threshold, not a schedule
 
-# Runtime state directory (watermarks, etc.)
-state_dir: ~/.knowledge-assistant/state
-
-# Distillation settings
-distiller:
-  # Scheduling is separate: config/cron.yaml; inspect with ka cron status kb-distill.
-  # Headless executor: cc (default) or codex
-  runtime: cc
-  # auto = turns for Codex executor, legacy JSONL for Claude Code.
-  # Select turns explicitly to use Claude Code to process Workshop turns.
-  source: auto
-  # Optional per-plan limit (Codex defaults to 96, Claude to 32), 1..256.
-  # max_turns: 96
-  # Built-in Codex snapshot extractor only. First limit reached closes the batch.
-  batch_size: 48      # 1..64
-  batch_bytes: 98304  # 4096..196608; a large individual record may run alone
-  parallelism: 2      # 1..3 read-only extractors; one serial writer
-  stale_hours: 24
-
-# RAG retrieval
-retrieval:
-  # Search backend: fts5 (low-memory default) | embedding (LanceDB hybrid, on demand)
-  mode: fts5
-  # Max search results
-  max_results: 5
+  retrieval:
+    mode: fts5           # fts5 | embedding
+    max_results: 5
+    daemon:
+      host: 127.0.0.1
+      port: 7705

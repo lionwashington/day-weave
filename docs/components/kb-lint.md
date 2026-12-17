@@ -12,7 +12,7 @@ ka kb lint --kb ./example-kb --json
 ```
 
 An explicit `--kb PATH` selects the KB root. Otherwise the command reads
-`knowledge_base_path` from the selected configuration (override with
+`kb.path` from the selected configuration (override with
 `--config PATH`). Reports include private paths, file names and link text;
 keep raw output out of public logs.
 

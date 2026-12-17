@@ -130,7 +130,7 @@ if (isDirectRun) {
         writeFileSync(debugPath, JSON.stringify(input, null, 2), 'utf-8')
       }
 
-      const rawDir = join(config.knowledge_base_path, 'raw')
+      const rawDir = join(config.kb.path, 'raw')
       await handleStopEvent(input, rawDir)
     } catch (err) {
       console.error('[ka] capture-hook error:', err)

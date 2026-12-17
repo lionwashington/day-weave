@@ -780,7 +780,7 @@ seed_config() {          # seed config/data directories (never overwrites existi
   fi
   # Data lives in exactly two buckets: config/ (declarative) + state/ (mutable).
   # (The KB store creates its own raw/ + pending-topics under the configured
-  # knowledge_base_path, not here.)
+  # kb.path, not here.)
   mkdir -p "$KA_HOME"/config "$KA_HOME"/state
   local seeded=0
   if [ -f "$REPO_ROOT/config/workshop.example.yaml" ] && [ ! -f "$KA_HOME/config/workshop.yaml" ]; then

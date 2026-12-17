@@ -47,9 +47,11 @@ vi.mock('@ka/core', () => {
     createRetriever: vi.fn().mockReturnValue(mockRetrieval),
     loadConfig: vi.fn().mockReturnValue({
       channel_kind: 'telegram',
-      knowledge_base_path: '/tmp/test-kb',
-      distiller: { runtime: 'codex' },
-      retrieval: { mode: 'fts5', max_results: 5, daemon: { host: '127.0.0.1', port: 7705 } },
+      kb: {
+        path: '/tmp/test-kb',
+        distill: { runtime: 'codex' },
+        retrieval: { mode: 'fts5', max_results: 5, daemon: { host: '127.0.0.1', port: 7705 } },
+      },
       memory: { frozen_snapshot: false },
     }),
   }

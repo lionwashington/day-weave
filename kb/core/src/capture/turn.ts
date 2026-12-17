@@ -15,11 +15,11 @@ export function capturePolicy() {
   const disabled = existsSync(join(dir, 'kb-disabled'))
   const paused = existsSync(join(state, 'paused')) || existsSync(join(config.state_dir, 'paused'))
   const mates = config.kb.capture.mates
-  const mode = config.distiller.source ?? 'auto'
-  const executor = process.env.KA_DISTILL_RUNTIME || config.distiller.runtime
+  const mode = config.kb.distill.source ?? 'auto'
+  const executor = process.env.KA_DISTILL_RUNTIME || config.kb.distill.runtime
   const turns = mode === 'turns' || (mode === 'auto' && executor === 'codex')
   const enabled = !disabled && !paused && mates.length > 0
-  return { config, state, disabled, paused, mates, enabled, turns, executor, raw: join(config.knowledge_base_path, 'raw') }
+  return { config, state, disabled, paused, mates, enabled, turns, executor, raw: join(config.kb.path, 'raw') }
 }
 
 type Turn = {

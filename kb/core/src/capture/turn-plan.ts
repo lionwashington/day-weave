@@ -56,7 +56,7 @@ export function scanTurns(planDir?: string) {
       if (!item.done) { mate.pending++; pending.push(file) }
     }
   }
-  const ageHours = config.distiller.stale_hours ?? 24
+  const ageHours = config.kb.distill.stale_hours ?? 24
   const rows = [...byMate.values()].map(({ latest, ...m }) => ({
     ...m, last_capture: latest ? new Date(latest).toISOString() : null,
     health: !enabled ? 'inactive' : !latest ? 'unseen' :
@@ -65,7 +65,7 @@ export function scanTurns(planDir?: string) {
   const warnings = rows.filter(m => m.health !== 'ok').map(m => m.name + ':' + m.health)
   if (!mates.length) warnings.push('no-mates')
   if (!policy.turns) warnings.push('legacy-source')
-  const limit = config.distiller.max_turns ?? (policy.executor === 'codex' ? 96 : 32)
+  const limit = config.kb.distill.max_turns ?? (policy.executor === 'codex' ? 96 : 32)
   // inspected is cache work, not a denominator. Include previously verified hits.
   const total = rows.reduce((n, m) => n + m.codex + m.antigravity, 0)
   const report = {

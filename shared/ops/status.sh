@@ -97,13 +97,16 @@ else
 fi
 
 # kb retrieval daemon health — the 2nd resident daemon (LanceDB kb_search backend,
-# port from retrieval.daemon.port, default 7705). Same HTTP-probe shape as the
+# port from kb.retrieval.daemon.port, default 7705). Same HTTP-probe shape as the
 # channel daemon, plus a warm/ready distinction. (Only liveness/readiness is shown;
 # the daemon's knowledge_base_path is intentionally NOT printed.)
-_kbport="$(ka_kb_retrieval_port)"
 if ! ka_kb_enabled; then
     _kb_json=""
     printf '  kb: disabled by host profile\n'
+elif ! _kbport="$(ka_kb_retrieval_port)"; then
+    _kb_json=""
+    printf '  kb: invalid kb.retrieval configuration or missing reader\n'
+    degraded=1
 elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
     _kb_ready="$(printf '%s' "$_kb_json" | sed -n 's/.*"ready":[[:space:]]*\([a-z]*\).*/\1/p')"
     _kb_pid="$(printf '%s' "$_kb_json" | sed -n 's/.*"pid":[[:space:]]*\([0-9]*\).*/\1/p')"

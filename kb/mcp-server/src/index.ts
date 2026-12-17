@@ -17,8 +17,8 @@ import { createRetriever, SEARCH_MODES, type Retriever } from '@ka/core/retrieva
  */
 export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig } = {}) {
   const config = opts.config ?? loadConfig()
-  const store = new KnowledgeStore(config.knowledge_base_path)
-  const retriever = opts.retriever ?? createRetriever(config.knowledge_base_path, config)
+  const store = new KnowledgeStore(config.kb.path)
+  const retriever = opts.retriever ?? createRetriever(config.kb.path, config.kb)
 
   // Get topic names dynamically for kb_search description
   let topicNames: string[] = []
@@ -45,13 +45,13 @@ export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig
       query: z.string().describe('Search query'),
       max_results: z.number().optional().describe('Maximum number of results to return (default: 5)'),
       mode: z.enum(SEARCH_MODES).optional().describe(
-        `Search mode; defaults to configured retrieval.mode (${config.retrieval.mode})`,
+        `Search mode; defaults to configured kb.retrieval.mode (${config.kb.retrieval.mode})`,
       ),
     },
     async ({ query, max_results, mode }) => {
       try {
         const results = await retriever.search(query, {
-          maxResults: max_results ?? config.retrieval.max_results,
+          maxResults: max_results ?? config.kb.retrieval.max_results,
           mode,
         })
 
@@ -77,7 +77,7 @@ export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig
     }
   )
 
-  const metricsDir = join(config.knowledge_base_path, '.metrics')
+  const metricsDir = join(config.kb.path, '.metrics')
   const metricsFile = join(metricsDir, 'kb-read.jsonl')
   function logRead(topic: string, force: boolean) {
     if (!config.memory.frozen_snapshot) return
@@ -194,13 +194,13 @@ export function createMcpServer(opts: { retriever?: Retriever; config?: KaConfig
 
         const lines = [
           `**Knowledge Base Status**`,
-          `Path: ${config.knowledge_base_path}`,
+          `Path: ${config.kb.path}`,
           `Topics: ${topics.length}`,
           topics.length > 0 ? `Topic names: ${topics.map((t) => t.name).join(', ')}` : null,
-          `Default search mode: ${config.retrieval.mode}`,
+          `Default search mode: ${config.kb.retrieval.mode}`,
           ...indexLines,
           'Distillation schedule: check ka cron status kb-distill',
-          `Max search results: ${config.retrieval.max_results}`,
+          `Max search results: ${config.kb.retrieval.max_results}`,
         ]
           .filter((line) => line !== null)
           .join('\n')

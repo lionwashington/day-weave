@@ -3,6 +3,7 @@ import { parse as parseYaml } from 'yaml'
 import { join, dirname } from 'path'
 import { homedir } from 'os'
 import { z } from 'zod'
+import { kbLayout } from './kb-layout.js'
 
 const mateNames = z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/))
 const ConfigSchema = z.object({
@@ -10,42 +11,42 @@ const ConfigSchema = z.object({
   // command derives the daemon type from here (default telegram). The port
   // lives in config.yaml channels.<kind>.port (read by the daemon directly).
   channel_kind: z.enum(['telegram', 'lark']).default('telegram'),
-  knowledge_base_path: z.string().default('~/knowledge-base'),
   workspace_path: z.string().optional(),
   state_dir: z.string().default('~/.knowledge-assistant/state'),
-  distiller: z.object({
-    // Scheduling belongs to the kb-distill job. Zod strips the legacy interval key.
-    runtime: z.enum(['cc', 'codex']).default('cc'),
-    source: z.enum(['auto', 'turns', 'legacy']).optional(),
-    max_turns: z.number().int().min(1).max(256).optional(),
-    batch_size: z.number().int().min(1).max(64).optional(),
-    batch_bytes: z.number().int().min(4096).max(196608).optional(),
-    parallelism: z.number().int().min(1).max(3).optional(),
-    stale_hours: z.number().int().min(1).max(8760).optional(),
-  }).default({}),
-  retrieval: z.object({
-    max_results: z.number().default(5),
-    // Two user-visible search modes:
-    // - fts5: SQLite FTS5 lexical search; low-memory default, no embedding model
-    // - embedding: existing LanceDB vector + lexical hybrid, available on demand
-    mode: z.enum(['embedding', 'fts5']).default('fts5'),
-    // Shared HTTP retrieval daemon (kb-retrieval): one resident process holds the
-    // LanceDB connection + embedding model (loaded once) and serves every CC over
-    // /mcp, instead of each CC spawning its own stdio server. Loopback-only by
-    // default. The backend is LanceDB hybrid (vector + Intl-FTS + RRF, top-k) —
-    // the single retrieval engine; there is no min_score cutoff (rank-based fusion).
-    daemon: z.object({
-      host: z.string().default('127.0.0.1'),
-      port: z.number().default(7705),
+  kb: z.object({
+    path: z.string().min(1).default('~/knowledge-base'),
+    capture: z.object({ mates: mateNames }).catch({ mates: [] }),
+    distill: z.object({
+      // Scheduling belongs to the kb-distill job. Zod strips the legacy interval key.
+      runtime: z.enum(['cc', 'codex']).default('cc'),
+      source: z.enum(['auto', 'turns', 'legacy']).optional(),
+      max_turns: z.number().int().min(1).max(256).optional(),
+      batch_size: z.number().int().min(1).max(64).optional(),
+      batch_bytes: z.number().int().min(4096).max(196608).optional(),
+      parallelism: z.number().int().min(1).max(3).optional(),
+      stale_hours: z.number().int().min(1).max(8760).optional(),
     }).default({}),
-  }).default({}),
+    retrieval: z.object({
+      max_results: z.number().default(5),
+      // Two user-visible search modes:
+      // - fts5: SQLite FTS5 lexical search; low-memory default, no embedding model
+      // - embedding: existing LanceDB vector + lexical hybrid, available on demand
+      mode: z.enum(['embedding', 'fts5']).default('fts5'),
+      // Shared HTTP retrieval daemon (kb-retrieval): one resident process holds the
+      // LanceDB connection + embedding model (loaded once) and serves every CC over
+      // /mcp, instead of each CC spawning its own stdio server. Loopback-only by
+      // default. The backend is LanceDB hybrid (vector + Intl-FTS + RRF, top-k) —
+      // the single retrieval engine; there is no min_score cutoff (rank-based fusion).
+      daemon: z.object({
+        host: z.string().default('127.0.0.1'),
+        port: z.number().int().min(1).max(65535).default(7705),
+      }).default({}),
+    }).default({}),
+  }),
   memory: z.object({
     frozen_snapshot: z.boolean().default(false),
   }).default({}),
-  // Only a missing KB section permits legacy consent. Empty or malformed
-  // settings must never restore an older, broader allowlist.
-  kb: z.object({ capture: z.object({ mates: mateNames }) })
-    .catch({ capture: { mates: [] } }).optional(),
+  legacyCaptureAllowed: z.boolean(),
   // Legacy config reader for existing installations. Not used for job routing.
   channels: z.object({
     capture: mateNames.catch([]).optional(),
@@ -53,13 +54,18 @@ const ConfigSchema = z.object({
   }).default({}).catch({ capture: [], inject: [] }),
 }).transform(config => {
   const legacy = config.channels.capture
-  const mates = [...new Set(config.kb === undefined ? legacy : config.kb.capture.mates)]
-  const capture_key = config.kb !== undefined ? 'kb.capture.mates' :
+  const { legacyCaptureAllowed, ...rest } = config
+  const mates = [...new Set(legacyCaptureAllowed ? legacy : config.kb.capture.mates)]
+  const capture_key = !legacyCaptureAllowed ? 'kb.capture.mates' :
     legacy !== undefined ? 'channels.capture' : 'unset'
-  const capture_compat = config.kb === undefined || legacy === undefined ? 'none' :
+  const capture_compat = legacyCaptureAllowed || legacy === undefined ? 'none' :
     new Set(legacy).size === mates.length && mates.every(m => legacy.includes(m)) ? 'duplicate' : 'conflict'
   // Preserve the old accessor for callers upgrading in stages, never union lists.
-  return { ...config, capture_key, capture_compat, kb: { capture: { mates } }, channels: { ...config.channels, capture: mates } }
+  const path = expandHome(config.kb.path).replace(/\/+$/, '')
+  if (!path) throw new Error('Invalid kb.path')
+  const kb = { ...config.kb, path, capture: { mates } }
+  return { ...rest, capture_key, capture_compat, kb, channels: { ...config.channels, capture: mates },
+    knowledge_base_path: path, distiller: kb.distill, retrieval: kb.retrieval }
 })
 
 const SecretsSchema = z.object({
@@ -127,14 +133,18 @@ export function loadConfig(configPath?: string): KaConfig {
     }
   }
 
-  const config = ConfigSchema.parse(raw)
-  config.knowledge_base_path = expandHome(config.knowledge_base_path).replace(/\/+$/, '')
+  return normalizeConfig(raw)
+}
+
+export function normalizeConfig(raw: Record<string, unknown>): KaConfig {
+  // Determine legacy consent before inserting a normalized KB section.
+  const config = ConfigSchema.parse({ ...raw, kb: kbLayout(raw), legacyCaptureAllowed: !Object.hasOwn(raw, 'kb') })
   config.state_dir = expandHome(config.state_dir).replace(/\/+$/, '')
-  // workspace_path defaults to parent of knowledge_base_path
+  // workspace_path defaults to parent of kb.path
   if (config.workspace_path) {
     config.workspace_path = expandHome(config.workspace_path)
   } else {
-    config.workspace_path = dirname(config.knowledge_base_path)
+    config.workspace_path = dirname(config.kb.path)
   }
   return config
 }
