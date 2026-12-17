@@ -188,17 +188,21 @@ class Lab(unittest.TestCase):
         reader.write_text("console.log(process.argv[2] === 'check-upgrade' ? 'equivalent' : 'channels.capture:none')")
         path = self.cfg / "config.yaml"
         for backend in ("systemd", "launchd"):
-            for scope in ("distill", "kb", "both"):
+            for scope in ("distill", "kb", "both", "adjacent"):
                 with self.subTest(backend=backend, scope=scope):
                     old = "channel_kind: lark\ndistiller: {runtime: codex, parallelism: 3}\n"
                     if scope != "distill":
                         old += "knowledge_base_path: /tmp/synthetic\nretrieval:\n  daemon:\n    port: 18081\n"
                     if scope == "both":
                         old += "channels:\n  capture: [first]\n  lark:\n    port: 19222\n"
+                    if scope == "adjacent":
+                        old = ("channel_kind: lark\nknowledge_base_path: /tmp/synthetic\n"
+                               "kb: {capture: {mates: []}}\n\nchannels:\n  lark:\n    port: 19222\n\n"
+                               "distiller: {parallelism: 3}\n\nretrieval: {daemon: {port: 18081}}\n\nmemory: {}\n")
                     path.write_text(old)
                     m, d = self.cron_fixture(backend)
                     before = d.current()
-                    expected = {"distill": [], "kb": ["kb"], "both": ["kb", "channel"]}[scope]
+                    expected = {"distill": [], "kb": ["kb"], "both": ["kb", "channel"], "adjacent": ["kb"]}[scope]
                     if expected:
                         m.fail = ("start", expected[-1])
                         with self.assertRaisesRegex(ValueError, "restored"):

@@ -146,9 +146,15 @@ export function routes(text: string) {
   const fresh = new Document({kb: section})
   const block = fresh.toString({lineWidth: 0}).replace(/\n/g, source.includes('\r\n') ? '\r\n' : '\n')
   let candidate = source
-  const first = ranges[0][0]
+  // Native Channel receipts include whitespace and comments up to the next
+  // top-level key. If we remove that key, put the KB block in its place so
+  // unrelated whitespace further down cannot become part of that receipt.
+  const channel = doc.contents.items.findIndex(p => isScalar(p.key) && p.key.value === 'channels')
+  const next = channel < 0 ? undefined : doc.contents.items[channel + 1]?.key
+  const boundary = isScalar(next) ? next.range?.[0] : undefined
+  const anchor = ranges.find(([at]) => at === boundary)?.[0] ?? ranges[0][0]
   for (const [start, end] of ranges.reverse()) {
-    candidate = candidate.slice(0, start) + (start === first ? block : '') + candidate.slice(end)
+    candidate = candidate.slice(0, start) + (start === anchor ? block : '') + candidate.slice(end)
   }
   if (!isDeepStrictEqual(parse(candidate).toJS(), expected)) throw Error()
   return { ...result, fields: fields.map(([, key]) => 'kb.' + key), candidate }

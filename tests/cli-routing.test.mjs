@@ -19,6 +19,15 @@ test('normalize partial upgrades, nested custom ports, and stop on any conflicti
   assert.doesNotMatch(upgraded, /interval/)
 })
 
+test('relocating KB keys on both sides of channels preserves its service fingerprint', () => {
+  const channel = 'channels:\n  telegram:\n    port: 10001\n\n'
+  const old = 'knowledge_base_path: /tmp/demo\nkb: {capture: {mates: []}}\n\n' +
+    channel + 'distiller: {runtime: cc}\n\n# retrieval settings\nretrieval: {mode: fts5}\n\nmemory: {}\n'
+  const {candidate} = routes(old)
+  assert.ok(candidate.includes(channel + 'kb:\n'))
+  assert.equal(routes(candidate).candidate, candidate)
+})
+
 test('legacy flow map keeps scalar types, transport fields and following comments', () => {
   const before = 'channels: {capture: ["00", "true", "00"], telegram: {port: 1234}, inject: []} # retained\n'
   const result = routes(before)
