@@ -516,6 +516,8 @@ Manual `run` is **real**, not a preview.
 ka cron list
 ka cron status report
 ka cron history report --limit 5
+ka cron report
+ka cron report --json
 ka cron add --name report --schedule "daily 07:00" --command "echo demo" --disabled
 ka cron update daily-brief --mate main
 ka cron update report --schedule "daily 07:30"
@@ -544,6 +546,30 @@ result, not success. History reads runner markers from the last MiB of
 the private log (up to 100 entries), never job output. `ka cron run NAME`
 executes an enabled job immediately; manual markers are separate from
 scheduled results. Use `ka services doctor` for full native integrity checks.
+
+`report` is a **current**, read-only morning snapshot, not a failure count
+or a historical replay. It checks the latest due local slot of each configured
+built-in (workspace backup, KB distillation, version check, rollout, previous
+brief), KB capture when applicable, and service health. A new tick gets one
+minute to start. While a scheduled run is active the preceding slot is assessed.
+A verified manual catch-up in the same slot supersedes a failure, but does not
+repair a stopped timer. A previous success never covers a missed slot.
+The private runner log tail is bounded to 1 MiB per job; missing or incomplete
+evidence is not success. Older manual runs without classified receipts may be
+unverified. A stale capture can also mean an idle mate. Newly queued turns
+within one batch are not by themselves an incident.
+
+There is one scheduled job, `daily-brief`, with one target mate. Changing
+its runtime does not create another timer. Both Codex and Antigravity use
+the same workflow: attempt the authorized wellness refresh once in the
+target workspace, read the local wake-date cache, validate all seven
+sections, then append the one-line status outside the model. Missing
+access or failed checks must be stated; an acknowledgement alone fails.
+The runner does not retry the report or post a second status message.
+JSON callers should inspect `ok` and `checks`: exit zero means the snapshot
+was produced, not that every check passed. No job output is returned.
+This check neither retries jobs nor sends an independent alert if the brief
+itself cannot be delivered.
 
 ### Standalone only (crontab / LaunchAgents)
 

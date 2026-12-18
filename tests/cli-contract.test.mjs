@@ -169,7 +169,7 @@ test('help is inert, even with no socket, disabled KB or missing settings', t =>
     channel: 'start stop restart status config hook-report',
     kb: 'start stop restart status distill lint benchmark reindex',
     workshop: 'start stop restart attach status startup-plan check-defaults restore-defaults update-check upgrade codex-check codex-upgrade new-session runtime-status switch-runtime remove-mate spawn-mates peek poke',
-    cron: 'add update list status history run enable disable remove',
+    cron: 'add update list status report history run enable disable remove',
   })) {
     for (const verb of verbs.split(' ')) {
       for (const args of [[group, verb, '--help'], ['help', group, verb]]) {

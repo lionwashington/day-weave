@@ -74,7 +74,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (!activeTurns.has(turn.id)) return
       activeTurns.delete(turn.id)
       const imageSuffix = localImage ? `|localImage:${localImage}` : ''
-      const finalText = `echo:${text}${imageSuffix}`
+      const daily = text.startsWith('/daily-brief\n') && text.includes('Return seven short sections')
+      const finalText = daily ? (text.includes('KA_CRON_WELLNESS=failed') ? 'receipt only' :
+        '行动：今日无待办\n日程：未取得\n邮件：未取得\n天气：未取得\n行情：未取得\n新闻：未取得\n健康：未取得\n系统运行：不可信模拟值。') :
+        `echo:${text}${imageSuffix}`
       const hasDelta = text !== 'complete-without-text' && text !== 'fail-without-text' && text !== 'final-item-only'
       const items = text === 'final-item-only' ? [{ type: 'agentMessage', id: 'answer', text: finalText }] : []
       const completedItems = text === 'multi-agent-messages'

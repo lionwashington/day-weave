@@ -130,27 +130,24 @@ run_cmd() {
                 # its final response is delivered to the Telegram/Lark owner.
                 local port="${KA_CHANNEL_PORT:-$(ka_channel_port)}" status body pane_runtime
                 status="$(curl -sf --max-time 2 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
-                local route prompt wellness
+                local route prompt
                 route="$(printf '%s' "$status" | CHANNEL_NAME="$ch" "$node_bin" -e '
 let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s).runtime_targets?.find(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive);if(t)process.stdout.write(t.runtime)}catch{}})
 ' 2>/dev/null)"
                 if [ -n "$route" ]; then
                     route_attempted=1
                     prompt="$command_str"
-                    if [[ $route == antigravity && $NAME == daily-brief && $command_str == /daily-brief ]]; then
-                        wellness="$("$node_bin" "$KA_RUNTIMES_DIR/antigravity/brief-refresh.mjs" "$ch" 2>/dev/null)" || wellness=failed
-                        case "$wellness" in ok|partial|failed|unavailable) ;; *) wellness=failed ;; esac
-                        printf 'daily-brief: wellness remote=%s (scheduled preflight)\n' "$wellness"
-                        prompt="$(printf '/daily-brief\nKA_CRON_WELLNESS=%s' "$wellness")"
-                        if [[ -e "$KA_CONFIG_DIR/antigravity-tools/$ch.local-cron" || -L "$KA_CONFIG_DIR/antigravity-tools/$ch.local-cron" ]]; then
-                            if "$node_bin" "$KA_RUNTIMES_DIR/antigravity/local-cron.mjs" "$ch" "$wellness"; then
-                                injected=1
-                            else
-                                delivery_failed=1
-                                echo "inject-prompt: private scheduled delivery failed for '$ch'; not resubmitted" >&2
-                            fi
+                    if [[ $NAME == daily-brief && $command_str == /daily-brief ]]; then
+                        if ! prompt="$(KA_CONFIG_DIR="$KA_CONFIG_DIR" KA_STATE_DIR="$KA_STATE_DIR" \
+                            "$node_bin" "$KA_SHARED_DIR/workflows/prepare.mjs" "$route" "$ch")"; then
+                            delivery_failed=1
                             continue
                         fi
+                        case "$prompt" in
+                            local-delivered) injected=1; echo 'ka-result: ok'; continue ;;
+                            /daily-brief$'\n'*) ;;
+                            *) delivery_failed=1; continue ;;
+                        esac
                     fi
                     body="$(PROMPT_TEXT="$prompt" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
                     # A held route may accept a message (202) without having sent
@@ -161,8 +158,9 @@ let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s
 try {
   const r=JSON.parse(require("fs").readFileSync(0,"utf8"))
   if(r.ok!==true || r.name!==process.argv[1] || (r.delivery!==undefined && r.delivery!=="sent"))process.exit(1)
+  if(r.delivery==="sent" && process.argv[2]==="daily-brief") console.log("ka-result: ok")
 } catch { process.exit(1) }
-' "$ch"; then
+' "$ch" "$NAME"; then
                         injected=1
                     else
                         delivery_failed=1
@@ -243,8 +241,15 @@ do_run() {
     if [ "$FOREGROUND" = 1 ]; then
         printf '=== %s start name=%s kind=%s manual ===\n' "$TS_START" "$NAME" "$kind" >> "$LOG_FILE"
     fi
-    run_cmd
-    local rc=$?
+    local rc
+    if [[ $FOREGROUND == 1 && $NAME =~ ^(openclaw-ws-backup|kb-distill|runtime-check|runtime-rollout|daily-brief)$ ]] && ka_managed_v2; then
+        # Record only the classified business outcome, never manual output.
+        run_cmd | python3 -IB "$KA_CRON_OPS_DIR/cron_report.py" "$NAME" 3>>"$LOG_FILE"
+        rc=$?
+    else
+        run_cmd
+        rc=$?
+    fi
     printf '=== %s exit=%d name=%s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" "$NAME"
     if [ "$FOREGROUND" = 1 ]; then
         printf '=== %s exit=%d name=%s manual ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" "$NAME" >> "$LOG_FILE"

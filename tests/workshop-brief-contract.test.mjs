@@ -3,12 +3,31 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,writeFile,readFile,rm,chmod,symlink,copyFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {briefMode,briefGuide,composeBriefGuide,briefClock,isBriefBody} from '../workshop/ops/runtimes/antigravity/brief-contract.mjs'
+import {briefMode,briefGuide,composeBriefGuide,briefClock,isBriefBody,beginWorkflow,scheduledInput,briefRules} from '../shared/ops/workflows/daily-brief.mjs'
 import {invokeDaily} from '../workshop/ops/runtimes/antigravity/daily-tools.mjs'
 import {WELLNESS_ALGORITHM_VERSION} from '../kb/skills/coros-health/scripts/coros-wellness.mjs'
-import {refresh} from '../workshop/ops/runtimes/antigravity/brief-refresh.mjs'
+import {refresh} from '../shared/ops/workflows/prepare.mjs'
 import {publicLookup} from '../workshop/ops/runtimes/antigravity/brief-public.mjs'
 const labels=['行动','日程','邮件','天气','行情','新闻','健康']
+test('both adapters share one report, validation and host-owned status',()=>{
+ const footer='系统运行：未核验。',input=scheduledInput('partial',footer)
+ const body=labels.map(x=>x+'：示例数据').join('\n')
+ for(const opts of [{trusted:true},{broker:true},{broker:true,trusted:true}]){
+  const flow=beginWorkflow(input,{scheduled:true,...opts})
+  assert.equal(flow.prompt,scheduledInput('partial'))
+  assert.ok(flow.guide.includes(labels.join('、')))
+  for(const rule of Object.values(briefRules))assert.ok(flow.guide.includes(rule))
+  assert.match(flow.guide,/Do NOT call coros_wellness_refresh or sync again/)
+  assert.doesNotMatch(flow.guide+flow.prompt+flow.compose,/系统运行|KA_CRON_SYSTEM/)
+  assert.equal(flow.finish(body+'\n**系统运行：**伪造。'),body+'\n\n'+footer)
+  assert.throws(()=>flow.finish(body.split('\n').slice(0,-1).join('\n')+'\n'+footer),/incomplete/)
+  assert.equal(flow.finish(body),body+'\n\n'+footer)
+ }
+ assert.equal(beginWorkflow(input),null)
+ assert.equal(beginWorkflow('forward /daily-brief'),null)
+ assert.throws(()=>beginWorkflow(input+'\nextra',{scheduled:true}),/invalid_status/)
+ assert.throws(()=>scheduledInput('ok',footer+'\ncommand'),/invalid_status/)
+})
 test('manual, scheduled and compose-only briefs reference the same read-only sleep line', async t=>{
  const ka=await mkdtemp(join(tmpdir(),'brief-sleep-'));t.after(()=>rm(ka,{recursive:true,force:true}))
  const skills=join(ka,'kb/skills'),cwd=join(ka,'work'),derived=join(cwd,'data/health/coros/wellness/derived')
@@ -62,12 +81,12 @@ test('fixed preflight never accepts a model command, leaks measurements or broad
  await writeFile(b,JSON.stringify({mate:'mate',v:1,runtime:'antigravity',cwd:work,id:'fixture'}),{mode:0o600})
  const policy={version:1,skills:['daily-brief'],daily:['coros_wellness_refresh']}
  await writeFile(p,JSON.stringify(policy),{mode:0o600})
- let n=0;const invoke=async(name,args,c)=>{n++;assert.equal(name,'coros_wellness_refresh');assert.deepEqual(args,{});assert.equal(c.cwd,work);return JSON.stringify({remote:{status:'partial'},private_value:'hidden'})}
- assert.equal(await refresh('mate',env,invoke),'partial')
+ let n=0;const invoke=async c=>{n++;assert.equal(c.cwd,work);return JSON.stringify({remote:{status:'partial'},private_value:'hidden'})}
+ assert.equal(await refresh('antigravity','mate',env,invoke),'partial')
  await writeFile(p,JSON.stringify({...policy,daily:[]}))
- assert.equal(await refresh('mate',env,invoke),'unavailable')
- await chmod(b,0o666);assert.equal(await refresh('mate',env,invoke),'unavailable')
- assert.equal(await refresh('../mate',env,invoke),'unavailable');assert.equal(n,1)
+ assert.equal(await refresh('antigravity','mate',env,invoke),'unavailable')
+ await chmod(b,0o666);assert.equal(await refresh('antigravity','mate',env,invoke),'unavailable')
+ assert.equal(await refresh('antigravity','../mate',env,invoke),'unavailable');assert.equal(n,1)
 })
 test('public lookup: only city/symbol/edition at fixed sources, handle time/partial bars and malformed feeds',async()=>{
  const reject=async()=>{throw Error('no request expected')}

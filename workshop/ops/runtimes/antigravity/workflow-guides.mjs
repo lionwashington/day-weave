@@ -1,4 +1,4 @@
-import {searchGuide,sleepGuide} from './brief-contract.mjs'
+import {searchGuide,briefRules} from '../../../../shared/ops/workflows/daily-brief.mjs'
 // These three host Skills contain operator-only setup commands. Generate their
 // agent-facing view from the actual gateway catalog, never by redacting shell text.
 const google = {
@@ -23,10 +23,10 @@ export function workflowGuide(skill,c,reference){
  const normal=c.permissions==='codex',rule=normal?normalWorkflowRule:channelWorkflowRule
  if(skill!=='daily-brief')return [rule,section(skill,google[skill],
    (normal?'Use installed account tools only for actions requested by the owner.':'Use only the listed operations. Changes require separate local approval.')+(skill==='calendar'?calendarAliases:aliases))].join('\n')
- const mail=section('Email',['gmail_search'],'Look back three days for important actions, not an unread count.'+aliases)
- const calendar=section('Calendar',['calendar_list'],'Read the requested date window; identify conflicts.'+calendarAliases)
- const health=section('Health',['coros_read','coros_wellness_refresh'],'Verify report.date/ready/metrics and distinguish cache from refresh. '+sleepGuide)
- const todo=section('Todos',['todo_plan'],'Present up to three verified user actions, preparation/waiting/deferred separately. review_candidates are unverified. A scheduled reminder is not work performed; never change a task or contact anyone for a brief.')
+ const mail=section('Email',['gmail_search'],briefRules.mail+aliases)
+ const calendar=section('Calendar',['calendar_list'],briefRules.calendar+calendarAliases)
+ const health=section('Health',['coros_read','coros_wellness_refresh'],briefRules.health)
+ const todo=section('Todos',['todo_plan'],briefRules.todo)
  return [rule,todo,calendar,mail,health,
-  'Weather: use the current Location in USER.md when shared; do not infer a city. For weather, news and market data, use brief_public_lookup when advertised; otherwise use dated native web sources. Disclose anything not verified. Keep these sections concise.', searchGuide].join('\n')
+  briefRules.public,'Use brief_public_lookup when advertised.',searchGuide].join('\n')
 }

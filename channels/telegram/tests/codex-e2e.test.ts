@@ -47,10 +47,19 @@ test('Telegram routes an owner message through a persistent Codex target', async
 
     const scheduled = await fetch(`${daemon.baseUrl}/api/runtimes/codex/codex-main/deliver`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content: '/daily-brief' }),
+      body: JSON.stringify({ content: '/daily-brief\nKA_CRON_WELLNESS=partial\nKA_CRON_SYSTEM=系统运行：未核验。' }),
     })
     assert.equal(scheduled.ok, true, await scheduled.text())
-    assert.equal(await waitFor(() => telegram.sent().some(message => message.text.includes('echo:/daily-brief')), 5_000), true)
+    const brief = telegram.sent().find(message => message.text.includes('行动：今日无待办'))?.text ?? ''
+    assert.match(brief, /系统运行：未核验。$/)
+    assert.equal(brief.match(/系统运行/g)?.length, 1)
+    assert.doesNotMatch(brief, /模拟值/)
+    const incomplete = await fetch(`${daemon.baseUrl}/api/runtimes/active/codex-main/deliver`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '/daily-brief\nKA_CRON_WELLNESS=failed' }),
+    })
+    assert.equal(incomplete.ok, false)
+    assert.ok(!telegram.sent().some(m => m.text.includes('receipt only')))
 
     const push = (id: number, text: string) => telegram.push({
       update_id: id,
@@ -71,7 +80,8 @@ test('Telegram routes an owner message through a persistent Codex target', async
       assert.match(captured, /echo:hello/)
     }
     const routed = JSON.parse(readFileSync(statePath, 'utf8')).requests.filter((r: any) => r.method === 'turn/start')
-    assert.equal(routed.length, 2) // scheduled and owner messages
+    assert.equal(routed.length, 3) // complete brief, rejected receipt, owner message
+    assert.equal(telegram.sent().filter(message => message.text.includes('行动：今日无待办')).length, 1)
     assert.ok(routed.every((r: any) => r.params.threadId === 'thread-1' && !Object.hasOwn(r.params, 'model')))
     assert.ok(telegram.sent().some(message =>
       message.text === '**[#1-codex-main]**\n\necho:hello',

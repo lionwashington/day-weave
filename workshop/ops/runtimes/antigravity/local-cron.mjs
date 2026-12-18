@@ -6,6 +6,7 @@ import {lstat,open,realpath} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {isAbsolute,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {scheduledInput} from '../../../../shared/ops/workflows/daily-brief.mjs'
 
 const validMate=m=>typeof m==='string'&&/^[a-z0-9][a-z0-9_-]{0,63}$/.test(m)
 const validWellness=w=>['ok','partial','failed','unavailable'].includes(w)
@@ -13,11 +14,11 @@ const prefix='/_workshop_local_job/'
 export function localJobs(){
  const entries=new Map()
  return {
-  issue(wellness){
+  issue(wellness,footer=''){
    if(!validWellness(wellness))throw Error('invalid_wellness')
    if(entries.size>=8)throw Error('busy')
    const key=prefix+randomUUID()
-   entries.set(key,'/daily-brief\nKA_CRON_WELLNESS='+wellness)
+   entries.set(key,scheduledInput(wellness,footer))
    return key
   },
   take(key){

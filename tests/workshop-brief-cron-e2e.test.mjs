@@ -10,6 +10,46 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {AntigravityTarget} from '../channels/core/src/antigravity-target.ts'
 const exec=promisify(execFile),root=fileURLToPath(new URL('../',import.meta.url))
+
+test('managed Codex brief: bounded status, no CLI output leakage, no replay when status is unavailable', async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'cron-codex-')),cfg=join(dir,'config'),calls=[]
+ const server=createServer(async(req,res)=>{
+  if(req.url==='/api/status')return res.end(JSON.stringify({runtime_targets:[{name:'reporter',runtime:'codex',alive:true}]}))
+  if(req.url!=='/api/runtimes/active/reporter/deliver'){res.writeHead(404);res.end();return}
+  let data='';for await(const b of req)data+=b
+  calls.push(JSON.parse(data).content)
+  res.end(JSON.stringify({ok:true,name:'reporter',delivery:'sent'}))
+ })
+ t.after(async()=>{server.closeAllConnections();server.close();await rm(dir,{recursive:true,force:true})})
+ await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+ await mkdir(join(dir,'shared/bin'),{recursive:true})
+ for(const part of ['shared/ops','workshop','cron'])await symlink(join(root,part),join(dir,part))
+ await mkdir(cfg)
+ await writeFile(join(cfg,'native-services'),'systemd:v2\n')
+ const cwd=join(dir,'work'),script=join(dir,'kb/skills/coros-health/scripts/coros-health.mjs')
+ await mkdir(cwd);await mkdir(dirname(script),{recursive:true})
+ await writeFile(join(cfg,'workshop.yaml'),'session: lab\nmates:\n  - name: reporter\n    cwd: '+cwd+'\n')
+ await writeFile(script,"import {appendFileSync} from 'node:fs';if(process.argv[2]!=='wellness-sync'||process.argv[4]!==process.cwd())process.exit(1);appendFileSync('refresh-count','1');console.log(JSON.stringify({remote:{status:'partial'},hidden:'private-canary'}))")
+ await writeFile(join(cfg,'cron.yaml'),'jobs:\n  - name: daily-brief\n    kind: inject-prompt\n    command: "/daily-brief"\n    mate: reporter\n    schedule: "daily 07:00"\n')
+ const env={PATH:process.env.PATH, HOME:process.env.HOME,NVM_DIR:dir,KA_HOME:dir,KA_CONFIG_DIR:cfg,KA_STATE_DIR:join(dir,'state'),
+   KA_CRON_LOG_DIR:dir,KA_CHANNEL_PORT:String(server.address().port),KA_MANAGED_TASK:'1'}
+ for(const expected of ['系统运行：工作区备份：缺少本期记录（上次成功 2031-03-04 03:01）。','系统运行：未核验。']){
+  const line=calls.length?'private-canary':expected
+  await writeFile(join(dir,'shared/bin/ka'),'#!/bin/sh\n[ "$*" = "cron report --json" ] || exit 1\necho \''+
+    JSON.stringify({brief:line,detail:'private-canary'})+'\'\n',{mode:0o700})
+  await exec('bash',[join(root,'cron/ops/cron-run.sh'),'daily-brief'],{env,timeout:15000})
+  const [prompt,footer]=calls.at(-1).split('\nKA_CRON_SYSTEM=')
+  assert.equal(prompt,'/daily-brief\nKA_CRON_WELLNESS=partial')
+  assert.equal(footer,expected)
+  assert.doesNotMatch(calls.at(-1),/private-canary/)
+ }
+ assert.equal(calls.length,2)
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'11')
+ const logs=await readFile(join(dir,'daily-brief.log'),'utf8')
+ assert.equal(logs.match(/^ka-result: ok$/gm)?.length,2)
+ assert.doesNotMatch(logs,/private-canary/)
+})
+
 test('actual cron runner → route → actual host/gateway → synthetic ACP → delivery: receipt-only fails; degraded report delivers once', {skip:process.env.KA_TEST_SANDBOX!=='1',timeout:40000},async t=>{
  const dir=await mkdtemp(join(tmpdir(),'brief-e2e-')),ka=join(dir,'ka'),state=join(dir,'state'),cwd=join(dir,'work'),profile=join(dir,'profile'),cfg=join(ka,'config')
  const put=async(p,s,mode=0o600)=>{await mkdir(dirname(p),{recursive:true,mode:0o700});await writeFile(p,s,{mode})}
@@ -30,7 +70,10 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  }catch{res.statusCode=502;res.end('{}')}})
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
  t.after(async()=>{if(host&&host.exitCode===null&&host.signalCode===null){const done=new Promise(ok=>host.once('exit',ok));host.stdin.end();host.kill();const timeout=setTimeout(()=>host.kill('SIGKILL'),1500);await done;clearTimeout(timeout)}server.closeAllConnections();await new Promise(ok=>server.close(ok));await rm(dir,{recursive:true,force:true})})
- await mkdir(cwd);await mkdir(ka);for(const name of ['shared','workshop','cron'])await symlink(join(root,name),join(ka,name))
+ await mkdir(cwd);await mkdir(ka);for(const name of ['shared/ops','workshop','cron']){
+   await mkdir(dirname(join(ka,name)),{recursive:true});await symlink(join(root,name),join(ka,name))
+ }
+ await put(join(ka,'shared/bin/ka'),'#!/bin/sh\necho \'{"brief":"系统运行：工作区备份：缺少本期记录。","ignore":"private-canary"}\'\n',0o700)
  await put(join(cfg,'config.yaml'),'channels: {inject: [other]}\n')
  if(process.env.KA_TEST_NO_KB==='1')await put(join(cfg,'kb-disabled'),'')
  await put(join(cfg,'cron.yaml'),'jobs:\n  - name: daily-brief\n    schedule: "daily 07:00"\n    kind: inject-prompt\n    mate: main\n    command: "/daily-brief"\n    enabled: "true"\n')
@@ -63,13 +106,20 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
    assert.equal(submissions.length,attempts+1);assert.equal(finals.length,n+Number(ok))
  }
  assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'11111')
+ await put(join(cfg,'native-services'),'systemd:v2\n')
+ await put(join(cwd,'scenario'),'shell-valid')
+ await run()
+ assert.match(submissions.at(-1),/KA_CRON_SYSTEM=系统运行：工作区备份：缺少本期记录。$/)
+ assert.doesNotMatch(submissions.at(-1),/private-canary/)
+ assert.match(finals.at(-1),/系统运行：工作区备份：缺少本期记录。$/)
  await put(marker,'daily-brief\n')
  await put(join(cwd,'scenario'),'trusted')
  const n=finals.length,previous=submissions.length
  await run()
  assert.equal(finals.length,n+1);assert.equal(submissions.length,previous+1)
  assert.equal(await readFile(join(cwd,'clock-check'),'utf8'),'Thursday')
- assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'111111')
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'1111111')
+ assert.match(finals.at(-1),/系统运行：工作区备份：缺少本期记录。$/)
  const consumed=submissions.at(-1)
  assert.match(consumed,/^\/_workshop_local_job\/[a-f0-9-]{36}$/)
  await assert.rejects(target.deliver({content:consumed,meta:{source:'cc'}}))
@@ -77,7 +127,7 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  await put(join(cwd,'scenario'),'shell-valid');await put(join(cwd,'passes'),'')
  await target.deliver({content:'/daily-brief\nKA_CRON_WELLNESS=partial',meta:{source:'cc'}})
  assert.equal(await readFile(join(cwd,'passes'),'utf8'),'I') // synthetic peer requires native shell DENIED
- assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'111111')
+ assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'1111111')
  await put(join(cwd,'scenario'),'verification')
  const nn=finals.length,ns=submissions.length
  await assert.rejects(run())
