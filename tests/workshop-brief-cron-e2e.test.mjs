@@ -50,7 +50,10 @@ test('managed Codex brief: bounded status, no CLI output leakage, no replay when
  assert.doesNotMatch(logs,/private-canary/)
 })
 
-test('actual cron runner → route → actual host/gateway → synthetic ACP → delivery: receipt-only fails; degraded report delivers once', {skip:process.env.KA_TEST_SANDBOX!=='1',timeout:40000},async t=>{
+// Eight separate runner invocations. Bound each one as in the Codex case;
+// don't share one turn's deadline across sequential cold starts.
+const turnLimit=15000
+test('actual cron runner → route → actual host/gateway → synthetic ACP → delivery: receipt-only fails; degraded report delivers once', {skip:process.env.KA_TEST_SANDBOX!=='1',timeout:9*turnLimit},async t=>{
  const dir=await mkdtemp(join(tmpdir(),'brief-e2e-')),ka=join(dir,'ka'),state=join(dir,'state'),cwd=join(dir,'work'),profile=join(dir,'profile'),cfg=join(ka,'config')
  const put=async(p,s,mode=0o600)=>{await mkdir(dirname(p),{recursive:true,mode:0o700});await writeFile(p,s,{mode})}
  let target,host;const finals=[],errors=[],submissions=[]
@@ -89,8 +92,9 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  let diag='';host.stderr.on('data',b=>{diag+=b});for(let i=0;i<120&&!target&&host.exitCode===null;i++)await delay(50)
  assert.ok(target,'fixture host did not register: '+diag)
  await rm(marker)
- const run=()=>exec('bash',[join(root,'cron/ops/cron-run.sh'),'daily-brief','--foreground'],{env})
- await put(join(cwd,'scenario'),'empty');await assert.rejects(run(),e=>e.code!==0&&/exit=1/.test(e.stdout+e.stderr)&&!/no pane resolved/.test(e.stdout+e.stderr))
+ const run=()=>exec('bash',[join(root,'cron/ops/cron-run.sh'),'daily-brief','--foreground'],{env,timeout:turnLimit})
+ const rejected=()=>assert.rejects(run(),e=>e.code===1&&!e.killed&&/exit=1 name=daily-brief/.test(e.stdout)&&!/no pane resolved/.test(e.stderr))
+ await put(join(cwd,'scenario'),'empty');await rejected()
  assert.deepEqual(finals,[]);assert.deepEqual(submissions,['/daily-brief\nKA_CRON_WELLNESS=partial'])
  assert.match(errors[0],/日报未生成/)
  await put(join(cwd,'scenario'),'valid');const out=await run()
@@ -101,7 +105,7 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  for(const [scenario,expected,ok] of [['shell-cancel','IC',true],['shell-valid','I',true],['shell-empty','IC',false]]){
    await put(join(cwd,'passes'),'');await put(join(cwd,'scenario'),scenario)
    const n=finals.length,attempts=submissions.length
-   if(ok)await run();else await assert.rejects(run())
+   if(ok)await run();else await rejected()
    assert.equal(await readFile(join(cwd,'passes'),'utf8'),expected)
    assert.equal(submissions.length,attempts+1);assert.equal(finals.length,n+Number(ok))
  }
@@ -130,7 +134,7 @@ test('actual cron runner → route → actual host/gateway → synthetic ACP →
  assert.equal(await readFile(join(cwd,'refresh-count'),'utf8'),'1111111')
  await put(join(cwd,'scenario'),'verification')
  const nn=finals.length,ns=submissions.length
- await assert.rejects(run())
+ await rejected()
  assert.equal(finals.length,nn);assert.equal(submissions.length,ns+1)
  assert.match(errors.at(-1),/Google 要求本人验证/)
  assert.doesNotMatch(errors.at(-1),/SYNTHETIC-one|accounts\.google\.com/)
