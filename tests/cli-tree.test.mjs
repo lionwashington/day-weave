@@ -65,6 +65,9 @@ test('scheduler grammar follows the host; only environment entries repeat', () =
     assert.throws(() => parse([...prompt, '--mate', 'beta'], managed))
   }
   assert.throws(() => parse(['cron', 'install']))
+  assert.equal(parse(['cron', 'report', '--json']).opts.json, true)
+  assert.throws(() => parse(['cron', 'report', '--execute']))
+  assert.throws(() => parse(['cron', 'report'], false))
   assert.equal(parse(['cron', 'update', 'brief', '--mate', 'beta']).opts.mate, 'beta')
   assert.throws(() => parse(['cron', 'remove', 'example', '--execute'], false))
   assert.deepEqual(parse(['cron', 'install', '--only', 'example'], false).opts, { only: 'example' })

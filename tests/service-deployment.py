@@ -2,6 +2,8 @@
 
 import fcntl
 import io
+import json
+from datetime import datetime
 import os
 from contextlib import redirect_stdout
 import plistlib
@@ -17,6 +19,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC / "shared/ops"))
 sys.path.insert(0, str(SRC / "cron/ops"))
 import managed  # noqa: E402
+import cron_report  # noqa: E402
 import config_routes as routes  # noqa: E402
 import service_deploy as deploy  # noqa: E402
 import service_plan as plan  # noqa: E402
@@ -598,6 +601,35 @@ class Lab(unittest.TestCase):
         self.assertEqual(m.events, [("stop", "job.sample")])
         self.assertIn("job.weekly", d.current())
         self.assertIn("apply-required", self.run_cron(m, "list")[1])
+
+    def test_brief_report_both_schedulers(self):
+        for backend in ("systemd", "launchd"):
+            with self.subTest(backend=backend), patch.object(cron_report, "sp") as mock:
+                mock.SubprocessError = sp.SubprocessError
+                mock.CalledProcessError = sp.CalledProcessError
+                mock.run.return_value.stdout = b'{"mode":"enabled","source":"turns","mates":[{"health":"ok"}],"pending":0,"deferred":0,"warnings":[]}'
+                (self.cfg / "cron.yaml").write_text(
+                    TASKS.replace("name: sample\n", "name: runtime-rollout\n"))
+                m, d = self.cron_fixture(backend)
+                logs = Path(os.environ["KA_CRON_LOG_DIR"])
+                logs.mkdir(exist_ok=True)
+                now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                (logs / "runtime-rollout.log").write_text(
+                    f"=== {now} start name=runtime-rollout kind=ka-cli ===\n"
+                    'private-canary\n{"plans":[{"fresh":true}],"completed":[],"candidates":[],"deferred":[]}\n'
+                    f"=== {now} exit=0 name=runtime-rollout ===\n")
+                rc, output = self.run_cron(m, "report", "--json")
+                self.assertEqual(rc, 0)
+                self.assertTrue(json.loads(output)["ok"], output)
+                pending = m.p.state / "workshop-updates/pending.json"
+                pending.parent.mkdir(exist_ok=True)
+                pending.write_text("private-canary")
+                self.assertIn("未完成的升级事务", self.run_cron(m, "report")[1])
+                pending.unlink()
+                m.running.discard("job.runtime-rollout")
+                self.assertIn("调度未就绪", self.run_cron(m, "report")[1])
+                self.assertFalse(m.events)
+                d.execute(d.current(), {})
 
     def test_cron_cli_and_history(self):
         backend = "launchd" if sys.platform == "darwin" else "systemd"

@@ -1,4 +1,5 @@
 import type { AppServerClient } from './app-server-client.ts'
+import {beginWorkflow} from '../../../../shared/ops/workflows/daily-brief.mjs'
 import {dirname,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {existsSync} from 'node:fs'
@@ -296,6 +297,9 @@ export class CodexChannelTarget implements RuntimeTarget {
         if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
       }
       this.activeSource = source
+      const workflow = source.attachments?.length || source.meta.attachment_path ? null :
+        beginWorkflow(source.content, {scheduled: source.meta.source === 'cron', trusted: true})
+      const request = workflow ? {...source, content: workflow.prompt + '\n' + workflow.guide} : source
       let text = ''
       let lastAgentMessageItemId = ''
       let lastNotificationAt = Date.now()
@@ -374,13 +378,16 @@ export class CodexChannelTarget implements RuntimeTarget {
             // commentary updates followed by the final answer). Delta text has
             // no separator of its own, so preserve the App Server item boundary
             // instead of concatenating independent messages into one paragraph.
+            // Some App Server versions omit turn.items on completion. Keep
+            // only the latest message for a report, never an earlier draft.
+            if (workflow && itemId && lastAgentMessageItemId && itemId !== lastAgentMessageItemId) text = ''
             const separator = text && itemId && lastAgentMessageItemId && itemId !== lastAgentMessageItemId
               ? messageItemBoundary(text, rawDelta)
               : ''
             const delta = `${separator}${rawDelta}`
             text += delta
             if (itemId) lastAgentMessageItemId = itemId
-            void this.options.onEvent({ type: 'text-delta', threadId: binding!.runtimeSessionId, turnId: eventTurnId, delta }, source)
+            if (!workflow) void this.options.onEvent({ type: 'text-delta', threadId: binding!.runtimeSessionId, turnId: eventTurnId, delta }, source)
           } else if (message.method === 'turn/completed') {
             finish({ turn: params.turn, text })
           }
@@ -396,7 +403,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       void completed.catch(() => {})
       const started = await this.options.client.request('turn/start', {
         threadId: binding.runtimeSessionId,
-        input: buildCodexTurnInput(source,this.options.platform),
+        input: buildCodexTurnInput(request,this.options.platform),
         approvalPolicy: 'never',
         sandboxPolicy: DANGER_FULL_ACCESS,
       }, this.options.turnStartTimeoutMs ?? 10 * 60_000)
@@ -407,7 +414,10 @@ export class CodexChannelTarget implements RuntimeTarget {
         if (turn) resolveCompleted({ turn, text: finalAgentText(turn) || text })
       }).catch(() => {})
       const result = await completed
-      const finalText = result.text || finalAgentText(result.turn)
+      // A workflow validates the final item, not concatenated progress messages.
+      if (workflow && result.turn.status !== 'completed') throw Error('workflow_incomplete')
+      const finalText = workflow ? workflow.finish(finalAgentText(result.turn) || result.text || '') :
+        result.text || finalAgentText(result.turn)
       // An App Server final may have no Stop hook. Both observers use the
       // native turn id; a missing/failed optional KB never retries delivery.
       if (!source.meta.source && result.turn.status === 'completed' && finalText && process.env.KA_HOME) {

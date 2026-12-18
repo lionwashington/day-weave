@@ -11,9 +11,10 @@ import {receipts} from './turn-outcome.mjs'
 import {privateLinkFilter} from './verification-url.mjs'
 import {conversationStore,nativeSteps,looksLikeChallenge,lookupChallenge} from './verification.mjs'
 import {peerReplyGrant} from './peer-reply.mjs'
-import {briefMode,briefGuide,briefClock,composeBriefGuide,isBriefBody} from './brief-contract.mjs'
+import {beginWorkflow} from '../../../../shared/ops/workflows/daily-brief.mjs'
 import {todoReview} from './todo-review.mjs'
 import {localJobs,localBriefEnabled,deliverRef} from './local-cron.mjs'
+import {localStatus} from '../../../../shared/ops/workflows/brief-status.mjs'
 
 const [mate,work,...args]=process.argv.slice(2), e=process.env
 const name=e.KA_CHANNEL || mate, generation=randomUUID(), envRoot=e.KA_STATE_DIR
@@ -157,29 +158,24 @@ try {
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
-    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0) {
+    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0,scheduledInput=false) {
       if(frozen||closing||busy)abort('busy')
+      const workflow=beginWorkflow(input,{scheduled:source==='local-cron'||scheduledInput===true,trusted:permissions==='codex'&&verified===true,broker:true})
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
       ui.write('['+source+']'+(ui.show()?' '+(Array.isArray(input)?input.find(x=>x.type==='text')?.text||'[media]':input):' (private)'))
       ownerTurn=permissions==='codex'&&verified===true
       peerShellTurn=permissions==='codex'&&policy?.peerShell===true&&verifiedPeer===true
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
-      const briefRun=briefMode(input)
-      peerReply=verifiedPeer===true&&source==='channel'&&!briefRun&&!verified?peerReplyGrant({policy,mate:name,caller:peerName}):null
-      activeBrief=!!briefRun
-      unattendedBrief=activeBrief&&briefRun!=='interactive'&&!verified
+      peerReply=verifiedPeer===true&&source==='channel'&&!workflow&&!verified?peerReplyGrant({policy,mate:name,caller:peerName}):null
+      activeBrief=!!workflow
+      unattendedBrief=!!workflow?.unattended
       declinedShell=false;composeOnly=false
-      const clock=briefRun?briefClock():null
       const replyGuide=peerReply?' When the delegating mate requests a report, send it once via send_to_channel to '+peerReply.target+' (maximum 3000 characters). Do not send unsolicited acknowledgements or repeat a send.':''
-      const payload=policy||briefRun?[{type:'text',text:guide+replyGuide+(briefRun?'\n'+briefGuide(briefRun,clock,ownerTurn):'')},...(Array.isArray(input)?input:[{type:'text',text:input}])]:input
+      const payload=policy||workflow?[{type:'text',text:guide+replyGuide+(workflow?'\n'+workflow.guide:'')},...(workflow?[{type:'text',text:workflow.prompt}]:Array.isArray(input)?input:[{type:'text',text:input}])]:input
       const rec=receipts();let body=''
       reportApproval=({operation,outcome})=>rec.add(operation,outcome);remoteReview=review
       function finish(interrupted=false){
-        if(briefRun&&!isBriefBody(body)){
-          ui.end();ui.write('[failed] daily brief not produced')
-          const err=Error('daily_brief_incomplete');err.receipt='日报未生成完整正文，已记为失败；没有自动重跑。';throw err
-        }
-        const r=rec.final(body,interrupted)
+        const r=rec.final(workflow?workflow.finish(body):body,interrupted)
         ui.end();if(r.suffix&&ui.show())ui.write(r.suffix)
         ui.write((r.partial?'[partial] ':'[done] ')+brief().elapsed_s+'s')
         return r.text
@@ -190,7 +186,7 @@ try {
         async function generate(input){
           const path=store(),baseline=path?await nativeSteps(path): -1,since=Date.now()
           let problem
-          const filter=privateLinkFilter(t=>{body+=t;ui.delta(t);if(!briefRun)emit(t)})
+          const filter=privateLinkFilter(t=>{body+=t;ui.delta(t);if(!workflow)emit(t)})
           try{await peer.prompt(input,filter.write)}catch(err){problem=err}finally{filter.end()}
           const suspect=looksLikeChallenge(body)
           if(!cancelled&&!closing&&(suspect||problem)){
@@ -209,11 +205,11 @@ try {
           // Never recover an operator cancellation or a transport/auth failure.
           if(!unattendedBrief||!declinedShell||cancelled||closing||!['cancelled','incomplete_turn'].includes(err.code))throw err
         }
-        if(unattendedBrief&&declinedShell&&!cancelled&&!closing&&!isBriefBody(body)){
+        if(unattendedBrief&&declinedShell&&!cancelled&&!closing&&!workflow.valid(body)){
           // One composition pass in the same session, NOT a replay of the job.
           // The broker and all ACP permission requests are closed for this pass.
           composeOnly=true;body='';ui.write('[daily brief] composing from collected results')
-          await generate(composeBriefGuide(clock))
+          await generate(workflow.compose)
         }
         if(cancelled||closing)abort('cancelled')
         const answer=finish()
@@ -276,7 +272,7 @@ try {
           let s='';for await(const b of req){s+=b;if(s.length>100)return finish(400,{ok:false})}
           const job=JSON.parse(s)
           if(!job||Object.keys(job).length!==1)return finish(400,{ok:false})
-          const ref=jobs.issue(job.wellness)
+          const ref=jobs.issue(job.wellness,await localStatus(ka,e.KA_CONFIG_DIR))
           try{
             await deliverRef(Number(e.KA_CHANNEL_PORT),name,ref)
             if(jobs.drop(ref))throw Error('job_not_claimed')
@@ -310,7 +306,7 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength}=JSON.parse(s)
+        const {content,scheduledInput,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -332,7 +328,7 @@ try {
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength,scheduledInput)
         })
         return finish(200,{kind:'final',text:answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}

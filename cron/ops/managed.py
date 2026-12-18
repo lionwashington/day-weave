@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE / "internals"), str(HERE.parents[1] / "shared/ops")]
+sys.path[:0] = [str(HERE), str(HERE / "internals"), str(HERE.parents[1] / "shared/ops")]
 from cron_catalog import Catalog, TRUE, kb_task
 from cron_edit import business, edit, validate_name
 from service_deploy import Deployment, describe, lock_host
@@ -36,6 +36,7 @@ def parse(argv):
         "list": "business schedules and last scheduled results",
         "status": "check one job or all; nonzero for scheduling errors or failed runs",
         "history": "recent manual and scheduled results, without job output",
+        "report": "current brief: latest due outcomes and unresolved issues",
         "run": "execute an enabled job now (not a preview)",
         "add": "create a job; defaults to enabled shell",
         "update": "change specified fields only",
@@ -48,6 +49,8 @@ def parse(argv):
             p.add_argument("--name", required=True)
             p.add_argument("--disabled", action="store_true")
             p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+        elif key == "report":
+            p.add_argument("--json", action="store_true")
         elif key != "list":
             p.add_argument("name", nargs="?" if key == "status" else None)
         if key in ("add", "update"):
@@ -59,7 +62,7 @@ def parse(argv):
                            default="shell" if key == "add" else None)
         if key == "history":
             p.add_argument("--limit", type=int, default=10)
-        if key not in ("list", "status", "history", "run"):
+        if key not in ("list", "status", "history", "report", "run"):
             p.add_argument("--execute", action="store_true", help="commit the edit and apply only this job")
     return cli.parse_args(["--help"] if argv == ["help"] else argv)
 
@@ -126,6 +129,14 @@ def matches(p, m, role, receipt):
             and plistlib.loads(data).get("StartCalendarInterval") == p.jobs[role])
 
 
+def timer_state(p, m, old, role):
+    if role not in old:
+        return "missing" if role in p.jobs else "disabled"
+    if role not in p.jobs or not matches(p, m, role, old[role]):
+        return "apply-required"
+    return "scheduled" if m.active(role) else "stopped"
+
+
 def report(p, m, old, cat, name):
     p.jobs.update(compile_tasks(p.root, cat.schedules(kb_disabled=p.kb_disabled)))
     jobs = {j["name"]: j for j in cat.jobs if business(j)}
@@ -138,12 +149,7 @@ def report(p, m, old, cat, name):
     for key in [name] if name else names:
         job = jobs.get(key, {})
         role = "job." + key
-        if role not in old:
-            state = "missing" if role in p.jobs else "disabled"
-        elif role not in p.jobs or not matches(p, m, role, old[role]):
-            state = "apply-required"
-        else:
-            state = "scheduled" if m.active(role) else "stopped"
+        state = timer_state(p, m, old, role)
         upcoming = next_plan(p.jobs[role], now) if state == "scheduled" else "-"
         last = next((r for r in history(key, 100) if r[1] == "scheduled"), None)
         result = last[0] + " " + last[2] if last else "unknown"
@@ -224,9 +230,15 @@ def main(backend, argv):
                 print(*row)
             return
         raw = snapshot(path)
-        if args.action not in ("list", "status", "run"):
+        if args.action not in ("list", "status", "report", "run"):
             return mutate(p, m, deploy, old, path, raw, args)
         cat = Catalog(raw.decode() if raw is not None else "jobs: []", strict=True)
+        if args.action == "report":
+            from cron_report import summarize
+            p.jobs.update(compile_tasks(p.root, cat.schedules(kb_disabled=p.kb_disabled)))
+            result = summarize(p, m, old, timer_state)
+            print(json.dumps(result, ensure_ascii=False) if args.json else result["brief"])
+            return 0
         if args.action == "run":
             job = next((j for j in cat.jobs if j["name"] == name and business(j)), None)
             if not job or cat.enabled(job) not in TRUE:

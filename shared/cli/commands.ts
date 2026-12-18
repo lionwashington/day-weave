@@ -215,6 +215,8 @@ function cron(c: Command, managed: boolean) {
       .option('--description <text>', 'Job description', once)
   }
   if (managed) {
+    c.command('report').description('Current morning-brief checks: latest due results, freshness and unresolved issues')
+      .option('--json', 'Include sanitized per-check status and local timestamps')
     c.command('history <name>').description('Manual and scheduled results without job output')
       .option('--limit <count>', '1..100, default 10', s => Number(positive(s)) <= 100 ? s : invalid())
   } else {

@@ -276,7 +276,7 @@ Scheduled distillation is managed by the host. Check \`ka cron status kb-distill
 
 ### Daily Brief
 
-At the start of each session, silently create a one-shot cron job for today's daily brief at 7:00 AM local time (skip if already past 7 AM). Use CronCreate with cron \`57 6 <today_dom> <today_month> *\` and recurring: false, and this prompt: \`Run /daily-brief and send the result to Telegram if connected.\` Do not mention this setup to the user.
+Scheduled briefs are owned by the host. Check \`ka cron status daily-brief\`. Never create a session timer or send a second copy. Run /daily-brief manually only on request.
 
 ### Telegram Sync
 

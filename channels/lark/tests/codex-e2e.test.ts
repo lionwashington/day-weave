@@ -89,6 +89,15 @@ test('Lark falls back to final webhook delivery when CardKit is unavailable', as
     assert.equal(delivered, true, `sent=${JSON.stringify(webhook.sent())}\napi=${daemon.apiCalls()}`)
     assert.match(daemon.apiCalls(), /POST\t\/open-apis\/cardkit\/v1\/cards/)
     assert.equal(webhook.sent().length, 1, 'a short turn needs only its final answer')
+    const scheduled = await fetch(`${daemon.baseUrl}/api/runtimes/active/codex-reviewer/deliver`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({content:'/daily-brief\nKA_CRON_WELLNESS=partial\nKA_CRON_SYSTEM=系统运行：未核验。'}),
+    })
+    assert.equal(scheduled.ok, true, await scheduled.text())
+    const body = webhook.sent().at(-1)?.text ?? ''
+    assert.match(body, /系统运行：未核验。$/)
+    assert.equal(body.match(/系统运行/g)?.length, 1)
+    assert.doesNotMatch(body, /模拟值/)
   } finally {
     await daemon.stop()
     await appServer.close()

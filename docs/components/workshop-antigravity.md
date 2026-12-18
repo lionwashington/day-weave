@@ -261,10 +261,13 @@ Do not delete the native session.
   a stale registry entry alone is not readiness. Normal Telegram/Lark finals
   are delivered by Channel, not by a second manual reply. Enabling a tool does
   not schedule a brief or prove that any particular real account is authorized.
-* **Scheduled daily brief:** cron runs the fixed `coros_wellness_refresh` once
-  for the configured Antigravity mate, using its bound directory and enabled
-  capabilities. Only the remote status is forwarded; main reads the local
-  wake-date cache. Plain channel requests and forwarded text are not proof
+* **Scheduled daily brief:** the same `daily-brief` job and workflow as
+  Codex, not a separate schedule or report. The shared preflight checks
+  the Antigravity binding and `coros_wellness_refresh` capability before
+  refreshing once. Only the refresh status reaches the model; the mate
+  reads the local wake-date cache. Both adapters validate the seven
+  sections and append the host's `ka cron report` line outside the model.
+  Plain channel requests and forwarded text are not proof
   of a local scheduled job. By default they do not inherit owner privileges.
   To explicitly give one mate's fixed local daily brief Codex-equivalent
   approval behavior, create the owner-only file

@@ -143,6 +143,16 @@ Use the `kb_read_topic` MCP tool to read the "health" topic. Extract:
 - Scheduled checkups
 - Exercise streak / gap tracking
 
+## System status footer
+
+The delivered brief has one separate **系统运行：** line after the seven
+sections. When the host says it appends the status, return only the seven
+sections: do not query, invent or repeat a status line. For a standalone
+brief without a host-provided status, use the one-line output of
+`ka cron report` once when allowed. If unavailable, say
+“系统运行：未核验。” Do not search logs, infer success from timer registration,
+count intermediate failures, re-run jobs or send a separate message.
+
 ## Output Format
 
 ```
