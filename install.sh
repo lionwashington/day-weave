@@ -60,6 +60,7 @@ Usage: ./install.sh [options]
   -h, --help                 Show this help and exit
 Managed services: inspect ka services plan after deployment. Definition
 changes need separate host approval; --switch does not apply managed units.
+Guarded production: install clean local main, test, then push and run ka doctor.
 EOF
 }
 while [ "$#" -gt 0 ]; do
@@ -1161,8 +1162,10 @@ precheck_deps() {        # dependency precheck (fail-closed style: clear warning
 }
 
 main() {
-  if [ "$DRY_RUN" = 0 ] && [ -e "$RUNTIME/state/require-published-main" ]; then
-    bash "$REPO_ROOT/scripts/verify-production-source.sh" "$REPO_ROOT" || exit 1
+  local candidate=""
+  if [ "$DRY_RUN" = 0 ] && { [ -e "$RUNTIME/state/require-published-main" ] || [ -L "$RUNTIME/state/require-published-main" ]; }; then
+    candidate="$(bash "$REPO_ROOT/scripts/verify-production-source.sh" "$REPO_ROOT")" || exit 1
+    log "verified clean local main: $candidate"
   fi
   log "REPO        = $REPO_ROOT"
   if [ "$WITHOUT_KB" = 1 ]; then
@@ -1218,6 +1221,11 @@ main() {
     return 1
   fi
   echo "----"
+  if [ -n "$candidate" ] && [ "$ONLY" != config ] && [ "$ONLY" != cron ]; then
+    bash "$REPO_ROOT/scripts/verify-production-source.sh" "$REPO_ROOT" "$candidate" >/dev/null || exit 1
+    node "$REPO_ROOT/shared/ops/production-source.mjs" record "$RUNTIME" "$REPO_ROOT" "$candidate" "${ONLY:-all}" "$SKILL_FILTER" || exit 1
+    log "installed source recorded; verify production before pushing, then run ka doctor"
+  fi
   log "done. all requested deployment steps completed"
 }
 main

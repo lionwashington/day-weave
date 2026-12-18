@@ -421,6 +421,21 @@ unused routing keys produce migration hints, not a second policy. Inactive
 prompts without a mate are reported separately, without checking for a live pane.
 The final configuration and hook summaries are informational; hook arguments are not printed.
 
+On hosts with the historical `state/require-published-main` marker, the
+installer accepts a clean **local main** containing the last fetched
+`origin/main`, even offline. Install the tested integration candidate,
+activate only changed components, and verify production **before** pushing.
+`ka doctor` compares the latest successful code install with the recorded
+checkout's local main and a bounded, noninteractive live remote query.
+It warns (exit 1) on a missing receipt, entrypoint mismatch, pending push,
+unreachable remote or revision drift. An expected pending push alone is not
+a failed smoke test. Push only the tested SHA; rerun the check afterwards.
+The private `state/production-source.json` retains up to 30 scoped receipts
+and selected entrypoint checksums. These identify the installation source,
+not a complete inventory or proof that a running process reloaded.
+Retain known-good artifacts and receipts for rollback. See
+[release workflow](../CONTRIBUTING.md).
+
 Exit 0 means all checks passed, 1 means warnings/errors, 2 means invalid
 arguments or invalid Channel configuration. A reachable daemon can still
 have stale inbound delivery. On managed hosts use `ka services doctor` for

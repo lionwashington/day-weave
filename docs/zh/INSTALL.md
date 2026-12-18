@@ -6,6 +6,8 @@
 
 **先选一种服务管理方式。** 无人值守的 Linux（systemd）与 macOS（系统 LaunchDaemons）建议使用[托管 v2](../components/service-design.md)。先部署代码并设置私有配置，再按托管手册预览、授权和验收。跳过下文独立启动、整套 `--switch` 和 `ka cron install`，不要重复注册服务或调度。生产发布遵循[仓库流程](../../CONTRIBUTING.md)。
 
+受保护的生产安装保留原标记 `state/require-published-main`。先把测试通过的改动合入本地 `main`，从干净且包含最近拉取的 `origin/main` 的工作树安装。生产验收通过后才推送，再用 `ka doctor` 核对安装记录、本地与远端。推送前仅提示 `publication pending` 属于预期；远端无法核实不能算发布完成。验收失败不推送，恢复保留的上一版组件和安装记录。
+
 不需要本地 KB 时先执行 `./install.sh --without-kb --dry-run` 预览，确认后去掉 `--dry-run`。安装器会保留 `config/kb-disabled` 标记，后续升级仍生效。不会主动删除旧数据、订阅或停止现有进程。已有部署请先读[转换与恢复](../components/service-design.md#optional-knowledge-services)。
 
 ## 安装如何运作（design ↔ runtime）

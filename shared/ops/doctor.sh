@@ -29,6 +29,15 @@ hint()      { printf '       %s↳ %s%s\n' "$C_DIM" "$*" "$C_RST"; }
 echo "── ka doctor ──"
 echo "  profile: $(ka_profile)"
 
+if [ -e "$KA_HOME/state/require-published-main" ] || [ -L "$KA_HOME/state/require-published-main" ]; then
+    if release="$(node "$KA_SHARED_DIR/production-source.mjs" check "$KA_HOME" 2>/dev/null)"; then
+        note_ok "release: $release"
+    else
+        note_warn "release: ${release:-verification unavailable}"
+        hint "verify the installed candidate, local main and publication; never force push"
+    fi
+fi
+
 # 1. config present
 if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
     note_ok "config: $CONFIG"

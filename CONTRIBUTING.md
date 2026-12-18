@@ -7,21 +7,27 @@
    a temporary state directory, independent channels and no production credentials.
    Review staged files and outgoing history for personal data and credentials.
 3. Integrate the tested branch into local `main`, resolving overlapping changes
-   by behavior. Test the actual integration candidate before pushing. Push normally
-   (never force main) and confirm the remote main SHA matches. A topic push is
-   not a production release. A non-fast-forward push means fetch and retest.
-4. From a clean checkout of that SHA, build using locked dependencies. Stage and
+   by behavior. Test the actual integration candidate in isolation. Do not
+   publish it yet. Keep the clean main checkout available for diagnostics.
+4. Keep the empty `state/require-published-main` marker in managed production
+   (historical filename, no migration needed). The installer checks the actual
+   local branch, clean tree, and ancestry of the last fetched origin/main,
+   without contacting the network. A detached checkout, topic branch or
+   missing baseline is not a candidate. Dry runs and separate unmarked
+   staging runtimes remain available. Never bypass the production guard.
+5. From that local main, build using locked dependencies. Stage and
    verify each affected component; retain the prior artifact for rollback.
    Install only affected code, reload only components that load it into memory,
    and confirm readiness. Record the Git SHA, installed component checksums and
    verification result in **private** operational state. Health checks are not
    a substitute for end-to-end tests.
-5. In a managed production runtime, create the empty marker
-   `state/require-published-main`. The installer will refuse writes from a
-   dirty checkout, a SHA different from the live remote main, or an unverifiable
-   remote. Dry runs and separate unmarked staging runtimes remain available.
-   A rollback uses the retained known-good release; reconcile main and record
-   what is actually running. Do not bypass the check to install a working tree.
+6. If production tests fail, do not push. Roll back affected components and
+   the installation receipt together using the retained known-good release.
+   If they pass, push the tested main SHA normally (never force main).
+   Verify the published SHA with `ka doctor`. Before publication, a pending
+   push is expected; other issues require investigation. If the network is
+   unavailable the release is not complete. On a non-fast-forward rejection,
+   fetch, integrate, reinstall and retest the new candidate before pushing.
 
 Keep private configuration, credentials, conversations, attachment originals,
 health data and host-specific recovery files outside this public repository.

@@ -26,6 +26,7 @@ export function program(managed: boolean) {
   cron(root.command('cron'), managed)
   root.command('status').description('Read-only readiness summary. Exit 0 healthy, 1 degraded, 2 session down or invalid configuration.')
   root.command('doctor').description('Read-only consistency checks and recovery hints. Exit 0 OK, 1 issues, 2 invalid arguments or Channel configuration.')
+    .addHelpText('after', 'Guarded installs: compare installed source, local main and live remote main. A pending push is expected before production acceptance.')
   return root
 }
 
