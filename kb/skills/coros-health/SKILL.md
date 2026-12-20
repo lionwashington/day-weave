@@ -78,6 +78,12 @@ tool failures get at most three attempts with 1s/2s delays; authorization and
 invalid-request errors stop immediately. `tool_attempts` shows actual attempts;
 `tool_errors` contains only safe error categories, never provider messages.
 
+When the official catalogue consolidates tools, daily Test RHR and average
+stress come from the dated daily summary. EvoLab recovery history and recent
+training load use separate requests and keys (`queryEvoLab:recovery` and
+`queryEvoLab:trainingLoad`). Never substitute an undated snapshot for a day.
+Offline `wellness-rebuild` can recover cached Test RHR but cannot fetch recovery.
+
 For morning reports, check `missing_latest_metrics` and `metric_data_through`,
 not only the aggregate date or successful tool calls. Watch data may arrive late;
 never relabel yesterday's sleep/HRV as today's. `sleep_minutes` is dedicated Main

@@ -41,6 +41,16 @@ The training-load join is by local calendar date against cached normalized activ
 
 ## Normalized metrics
 
+Wellness algorithm 5 recognizes daily `Test RHR: … bpm` only within a date
+block, below a dedicated resting-HR observation in priority. Ignore the header's
+current HR, sleep HR and daily average HR. A single summary with the metrics
+selector covers both resting-HR and stress capabilities, not proof of values.
+EvoLab historical recovery requires dated percentages (0–100) in the requested
+range. The recent training-load query accepts days only. Store section and args
+on these observations; include section in logical keys and call diagnostics.
+Existing observations and their provenance remain readable. Offline rebuild
+updates derived values, not the last network result. Sync refreshes both.
+
 Wellness algorithm 4 accepts both `Naps Total` and `Naps Total (asleep)` as
 `naps_minutes`. `Naps Period (incl. awake)` is not actual sleep and is never a
 fallback for that field. Offline `wellness-rebuild` applies this correction to

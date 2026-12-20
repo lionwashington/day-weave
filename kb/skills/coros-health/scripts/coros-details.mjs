@@ -30,6 +30,7 @@ export const DATASETS = {
   queryDailyHealthData: {kind:'daily',semantics:'COROS local date; Total sleep includes awake; recent-window query'},
   queryRestingHeartRate: {kind:'resting_hr',semantics:'COROS local date; bpm; recent-window query'},
   queryStressLevel: {kind:'stress_daily',semantics:'COROS local date; vendor score, not a clinical measure'},
+  queryEvoLab: {kind:'evolab',semantics:'section=recovery: dated history (%); trainingLoad: recent assessment; overview: current fitness'},
   queryRecoveryStatus: {kind:'recovery',semantics:'current snapshot only; percentage, level and duration'},
   queryTrainingLoadAssessment: {kind:'training_load',semantics:'daily assessment; vendor load units and dimensionless ratio'},
   queryAvgHeartRate: {kind:'average_hr',semantics:'daily average bpm, distinct from resting HR'},
@@ -78,7 +79,16 @@ export function buildJobs(tools,activities,start,end,index={},refresh=false) {
   for(const tool of tools){const name=tool.name;if(!DATASETS[name])continue;
     if(['getActivityDetail','queryActivityLapData'].includes(name)) {
       for(const a of activities)if(a.labelId!=null&&a.sportType!=null)add(name,{labelId:String(a.labelId),sportType:Number(a.sportType)},{activity_id:String(a.labelId)},recent.includes(day(a.date)));
-    } else if(['queryDevices','queryUserInfo','queryFitnessAssessmentOverview','queryRecoveryStatus'].includes(name))add(name,{}, {snapshot_day:end});
+    } else if(name==='queryEvoLab' && tool.inputSchema?.properties?.section) {
+      add(name,{section:'overview'},{section:'overview',snapshot_day:end});
+      add(name,{section:'trainingLoad',days:Math.min(days.length,7)},{section:'trainingLoad',recent_to:end,requested_days:Math.min(days.length,7)});
+      for(let i=0;i<days.length;i+=366){
+        const first=days[i],last=days[Math.min(i+365,days.length-1)];
+        add(name,{section:'recovery',startDate:compact(first),endDate:compact(last)},
+          {section:'recovery',range:{start_date:first,end_date:last}},recent.includes(last));
+      }
+    } else if(name==='queryEvoLab')continue;
+    else if(['queryDevices','queryUserInfo','queryFitnessAssessmentOverview','queryRecoveryStatus'].includes(name))add(name,{}, {snapshot_day:end});
     else if(['queryDailyHealthData','queryRestingHeartRate','queryStressLevel','queryTrainingLoadAssessment'].includes(name))add(name,{days:Math.min(days.length,7)},{recent_to:end,requested_days:Math.min(days.length,7)});
     else for(const d of days){let args={startDate:compact(d),endDate:compact(d)};
       if(name==='queryMenstruationCycles')args={startDay:Number(compact(d)),endDay:Number(compact(d))};
@@ -93,7 +103,7 @@ export function readDetails(paths, options={}) {
   const p=detailsPaths(paths);const index=read(p.index,{});
   if(options.schema)return read(p.schema,{error:'details not initialized'});
   if(options.key){if(!/^[a-f0-9]{64}$/.test(options.key)||!index[options.key])throw Error('unknown detail key');return index[options.key].file?read(join(p.root,index[options.key].file),null):index[options.key];}
-  const selected=Object.entries(index).filter(([,r])=>(!options.tool||r.tool===options.tool)&&(!options.date||r.scope?.date===options.date||r.scope?.snapshot_day===options.date));
+  const selected=Object.entries(index).filter(([,r])=>(!options.tool||r.tool===options.tool)&&(!options.date||r.scope?.date===options.date||r.scope?.snapshot_day===options.date||(r.scope?.range?.start_date<=options.date&&options.date<=r.scope?.range?.end_date)));
   const offset=Math.max(0,Number(options.offset)||0),limit=Math.min(100,Math.max(1,Number(options.limit)||20));
   return {schema_version:VERSION,total:selected.length,offset,records:selected.slice(offset,offset+limit).map(([key,r])=>({key,...r})),state:read(p.state,{})};
 }
@@ -123,7 +133,7 @@ async function syncDetailsUnlocked(paths,options={}) {
   }
   // Import all already-fetched wellness evidence without another network call.
   for(const row of lines(join(paths.root,'wellness','raw','observations.jsonl'))){const key=hash(['wellness',row.key]);if(index[key]?.fetched_at===row.fetched_at)continue;
-    retain({key,tool:row.tool,args:null,scope:{range:row.range,imported:true}},row.payload,row.fetched_at);
+    retain({key,tool:row.tool,args:row.args??null,scope:{range:row.range,imported:true,...(row.section?{section:row.section}:{})}},row.payload,row.fetched_at);
   }
   const jobs=buildJobs(tools,read(paths.activities,[]),start,end,index,options.refresh);
   const max=options.maxCalls===undefined?jobs.length:Math.max(0,Number(options.maxCalls));

@@ -35,3 +35,13 @@ test('persistent jobs resume, preserve changed revisions, query full schema and 
  assert.ok(readDetails(paths,{key:fresh.records[0].key}).payload);
  assert.throws(()=>readDetails(paths,{key:'../escape'}));
 });
+
+test('EvoLab sections retain independent keys and load uses days only',()=>{
+ const evo=tool('queryEvoLab');
+ evo.inputSchema.properties.section={type:'string'};
+ const jobs=buildJobs([evo],[],'2031-05-01','2031-05-03');
+ assert.equal(new Set(jobs.map(j=>j.key)).size,3);
+ assert.deepEqual(jobs.map(j=>j.args),[{section:'overview'},{section:'trainingLoad',days:3},
+    {section:'recovery',startDate:'20310501',endDate:'20310503'}]);
+ assert.equal(buildJobs([tool('queryEvoLab')],[],'2031-05-01','2031-05-03').length,0);
+});

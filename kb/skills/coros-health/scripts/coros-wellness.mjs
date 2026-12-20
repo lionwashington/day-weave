@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { assertSafeHelper } from './prepare-helper.mjs';
 
 export const WELLNESS_SCHEMA_VERSION = 1;
-export const WELLNESS_ALGORITHM_VERSION = 4;
+export const WELLNESS_ALGORITHM_VERSION = 5;
 const SECRET_KEY = /(?:access|refresh)[_-]?token|authorization|password|secret|code[_-]?verifier|poll[_-]?token|login[_-]?ticket/i;
 const DAY_MS = 86_400_000;
 const OFFICIAL_TOOL_GROUPS = {
@@ -166,29 +166,43 @@ export function createOfficialProvider(options = {}) {
 export function selectWellnessTools(tools) {
   const selected = [];
   const used = new Set();
+  const daily = tools.find(t => t.name === 'queryDailyHealthData' && t.inputSchema?.properties?.metrics);
+  const evo = tools.find(t => t.name === 'queryEvoLab' && t.inputSchema?.properties?.section);
   for (const [kind, patterns] of Object.entries(OFFICIAL_TOOL_GROUPS)) {
     const preferred = OFFICIAL_TOOL_NAMES[kind] || [];
     // Names are capabilities; incidental words in descriptions are not. A daily
     // summary mentioning sleep must not consume the dedicated sleep category.
     const tool = preferred.map(name => tools.find(candidate => candidate.name === name && !used.has(name))).find(Boolean)
       || tools.find((candidate) => !used.has(candidate.name)
+        && candidate.name !== 'queryStressTimeSeries'
         && !Object.values(OFFICIAL_TOOL_NAMES).flat().includes(candidate.name)
         && (kind !== 'sleep' || !/hrv/i.test(candidate.name))
         && patterns.some((pattern) => pattern.test(candidate.name)));
     if (tool && !used.has(tool.name)) {
       selected.push({ kind, tool });
       used.add(tool.name);
+    } else if (evo && (kind === 'recovery' || kind === 'training_load')) {
+      selected.push({kind, tool:evo, section:kind === 'recovery' ? 'recovery' : 'trainingLoad'});
     }
   }
+  // Raw stress samples are not the daily stress score. One consolidated
+  // summary can supply both it and dated Test RHR; no extra call needed.
+  const summary = daily && selected.find(entry => entry.tool === daily);
+  if (summary) summary.covers = ['resting_heart_rate', 'stress'];
   return selected;
 }
 
 function compactDay(day) { return day.replaceAll('-', ''); }
 
-export function argumentsForTool(tool, startDate, endDate) {
+export function argumentsForTool(tool, startDate, endDate, section) {
   const properties = tool?.inputSchema?.properties || {};
   const args = {};
   const days = Math.max(1, Math.floor((new Date(`${endDate}T12:00:00Z`) - new Date(`${startDate}T12:00:00Z`)) / DAY_MS) + 1);
+  if (tool.name === 'queryEvoLab') {
+    if (section === 'trainingLoad') return {section, days: Math.min(days, 7)};
+    if (section === 'recovery') return {section, startDate:compactDay(startDate), endDate:compactDay(endDate)};
+    throw new Error('unsupported EvoLab section');
+  }
   const candidates = [
     [['startDate'], compactDay(startDate)],
     [['endDate'], compactDay(endDate)],
@@ -329,7 +343,18 @@ function durationMinutes(line) {
   return plain ? Number(plain[1]) : null;
 }
 
-function textRecords(text, kind, fallbackDate) {
+function textRecords(text, kind, fallbackDate, evoHistory) {
+  if (evoHistory) {
+    // The current snapshot is undated. Only calendar rows from the explicitly
+    // requested history can fill a day. Ignore current values and durations.
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      const match = line.trim().match(/^(\d{4}-\d{2}-\d{2}|\d{8}):\s*(\d+(?:\.\d+)?)\s*%$/);
+      if (match && Number(match[2]) <= 100)
+        rows.push({date: normalizeDate(match[1]), recovery:Number(match[2])});
+    }
+    return rows;
+  }
   const byDate = new Map();
   let currentDate = null;
   const row = () => {
@@ -371,6 +396,8 @@ function textRecords(text, kind, fallbackDate) {
     } else if (kind === 'stress' || kind === 'daily') {
       if (/^(Average )?Stress:/i.test(line)) target.stress = valueAfterColon(line);
       else if (/^Steps:/i.test(line)) target.steps = valueAfterColon(line);
+      else if (kind === 'daily' && /^Test RHR:\s*[1-9]\d{0,2}\s*bpm$/i.test(line))
+        target.resting_hr_bpm = valueAfterColon(line);
       // Daily Total includes awake time, unlike dedicated Main Sleep.
       else if (/^Total:/i.test(line) && kind === 'daily') target.sleep_window_minutes = durationMinutes(line.split('|')[0]);
     } else if (kind === 'recovery') {
@@ -396,13 +423,16 @@ export function normalizeObservations(observations) {
   const ordered = [...observations].sort((a,b) => String(a.fetched_at || '').localeCompare(String(b.fetched_at || '')) || String(a.key || '').localeCompare(String(b.key || '')));
   for (const observation of ordered) {
     const payload = unwrapMcpResult(observation.payload);
+    const evoHistory = observation.tool === 'queryEvoLab' && observation.kind === 'recovery';
     const records = typeof payload === 'string'
-      ? textRecords(payload, observation.kind, observation.range?.end_date)
+      ? textRecords(payload, observation.kind, observation.range?.end_date, evoHistory)
       : objectsWithDates(payload);
     for (const record of records) {
       const date = dateFromRecord(record);
       const metrics = metricFields(record, observation.kind);
       if (!date || !Object.keys(metrics).length) continue;
+      if (evoHistory && (date < observation.range?.start_date || date > observation.range?.end_date ||
+        !(metrics.recovery >= 0 && metrics.recovery <= 100))) continue;
       const prior = byDate.get(date) || { schema_version: WELLNESS_SCHEMA_VERSION, algorithm_version: WELLNESS_ALGORITHM_VERSION, date, sources: [], metric_sources: {} };
       for (const [field, value] of Object.entries(metrics)) {
         const priority = owners[field] === observation.kind ? 2 : 1;
@@ -509,24 +539,27 @@ export async function syncWellness(paths, options = {}) {
     const selected = selectWellnessTools(tools);
     if (!selected.length) throw new Error('official COROS MCP exposed no supported wellness tools');
     result.missing_categories = ['hrv', 'sleep', 'resting_heart_rate', 'stress', 'recovery']
-      .filter((kind) => !selected.some((entry) => entry.kind === kind));
+      .filter((kind) => !selected.some((entry) => entry.kind === kind || entry.covers?.includes(kind)));
     const existing = readJsonl(wp.raw);
     const incoming = [];
     result.tools_failed = [];
     result.tool_attempts = {};
     result.tool_errors = {};
-    for (const { kind, tool } of selected) {
-      const args = argumentsForTool(tool, start, today);
-      result.tools_called.push(tool.name);
+    for (const { kind, tool, section } of selected) {
+      const args = argumentsForTool(tool, start, today, section);
+      const request = section ? `${tool.name}:${section}` : tool.name;
+      result.tools_called.push(request);
       const call = await callWellnessTool(provider, tool, args, options);
-      result.tool_attempts[tool.name] = call.attempts;
+      result.tool_attempts[request] = call.attempts;
       if (call.failure) {
-        result.tools_failed.push(tool.name);
-        result.tool_errors[tool.name] = call.failure;
+        result.tools_failed.push(request);
+        result.tool_errors[request] = call.failure;
         continue;
       }
       const payload = scrub(call.response);
-      incoming.push({ key: `${tool.name}:${start}:${today}`, schema_version: WELLNESS_SCHEMA_VERSION, fetched_at: new Date().toISOString(), range: { start_date: start, end_date: today }, kind, tool: tool.name, payload });
+      incoming.push({ key: `${request}:${start}:${today}`, schema_version: WELLNESS_SCHEMA_VERSION,
+        fetched_at: new Date().toISOString(), range: { start_date: start, end_date: today },
+        kind, tool: tool.name, ...(section ? {section, args} : {}), payload });
     }
     const merged = mergeByKey(existing, incoming, 'key');
     // Preserve superseded raw observations before replacing logical keys.

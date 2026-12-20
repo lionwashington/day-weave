@@ -560,3 +560,77 @@ else {
     assert.equal(again.tool_attempts.querySleepHrv,1);assert.equal(readFileSync(wellnessPaths({root:data}).raw,'utf8'),raw);
   }
 });
+
+function consolidatedTools() {
+  return ['querySleepOverview', 'querySleepHrv', 'queryDailyHealthData', 'queryStressTimeSeries', 'queryEvoLab']
+    .map(name => ({name, inputSchema:{properties:{
+      startDate:{}, endDate:{}, days:{},
+      ...(name==='queryDailyHealthData' ? {metrics:{type:'string'}} : {}),
+      ...(name==='queryEvoLab' ? {section:{type:'string'}} : {}),
+    }}}));
+}
+
+test('dated daily Test RHR only; old dedicated records win; no header, sleep or average HR substitution', () => {
+  const rows = normalizeObservations([
+    {kind:'resting_heart_rate', tool:'queryRestingHeartRate', payload:'2031-05-01: 58 bpm'},
+    {kind:'daily', tool:'queryDailyHealthData', fetched_at:'2031-05-03', payload:
+      'Resting HR (current): 99 bpm\n--- 20310501 ---\nTest RHR: 61 bpm\n--- 20310502 ---\nTest RHR: 55 bpm\n--- 20310503 ---\nSteps: 22\nTest RHR: No data\nSleep HR: Avg 72 bpm\nHeart Rate: Avg 64 bpm'},
+  ]);
+  assert.deepEqual(rows.map(x=>x.resting_hr_bpm),[58,55,undefined]);
+  assert.equal(rows[1].metric_sources.resting_hr_bpm,'queryDailyHealthData');
+  const mixed=selectWellnessTools([...consolidatedTools(), ...['queryRecoveryStatus','queryTrainingLoadAssessment','queryRestingHeartRate','queryStressLevel'].map(name=>({name}))]);
+  assert.ok(!mixed.some(x=>x.tool.name==='queryEvoLab'));
+  assert.equal(mixed.filter(x=>x.tool.name==='queryDailyHealthData').length,1);
+});
+
+test('EvoLab history requires dated percentages and never assigns snapshots to the requested day', () => {
+  const rows=normalizeObservations([{kind:'recovery',tool:'queryEvoLab',range:{start_date:'2031-05-01',end_date:'2031-05-04'},
+    payload:'Recovery — 2031-05-01 to 2031-05-04\nRecovery: 99%\n2031-05-01: 0 %\n2031-05-02: 73%\n2031-05-03: 105 %\n2031-05-04: No data\nRecovery: 60%\n2031-04-03: 75 %'}]);
+  assert.deepEqual(rows.map(x=>[x.date,x.recovery]),[['2031-05-01',0],['2031-05-02',73]]);
+});
+
+test('consolidated API: one daily summary, section-specific calls, cache, attribution and failure evidence',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'coros-evo-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const calls=[];
+  let fail=false;
+  const provider={listTools:consolidatedTools,callTool(name,args){
+    calls.push({name,args});
+    if(args.section==='recovery' && fail)throw Error('network timeout');
+    const data={
+      querySleepOverview:'2031-05-03\nMain Sleep (asleep): 7h 1min',
+      querySleepHrv:'2031-05-03:\nHRV Avg: 47 ms',
+      queryDailyHealthData:'Resting HR (current): 97 bpm\n--- 20310503 ---\nAverage Stress: 35\nTest RHR: 55 bpm',
+      recovery:'Recovery — 2031-05-01 to 2031-05-03\n2031-05-01: 68 %\n2031-05-02: 45 %\n2031-05-03: 89 %',
+      trainingLoad:'Training Load Assessment\n2031-05-03\nShort-Term Load: 41\nLong-Term Load: 42\nLoad Ratio: 0.98',
+    }[args.section||name];
+    assert.ok(data);
+    return {content:[{type:'text',text:JSON.stringify(data)}]};
+  }};
+  const options={provider,startDate:'2031-05-01',endDate:'2031-05-03',retrySleep:async()=>{}};
+  const paths={root},wp=wellnessPaths(paths);
+  const result=await syncWellness(paths,options);
+  assert.equal(result.remote.status,'ok');
+  assert.deepEqual(result.missing_categories,[]);
+  assert.equal(calls.length,5);
+  assert.deepEqual(calls.filter(x=>x.name==='queryEvoLab').map(x=>x.args),[
+    {section:'recovery',startDate:'20310501',endDate:'20310503'},{section:'trainingLoad',days:3}]);
+  const raw=readFileSync(wp.raw,'utf8');
+  assert.equal(new Set(raw.trim().split('\n').map(s=>JSON.parse(s).key)).size,5);
+  const trend=()=>wellnessTrend(paths,{date:options.endDate});
+  assert.equal(trend().report.ready,true);
+  assert.equal(trend().latest.recovery,89);
+  assert.equal(trend().latest.short_term_training_load,41);
+  assert.equal(trend().latest.resting_hr_bpm,55);
+  assert.equal(trend().latest.metric_sources.recovery,'queryEvoLab');
+  assert.equal((await syncWellness(paths,options)).observations_new,0);
+  assert.equal(readFileSync(wp.raw,'utf8'),raw);
+  fail=true;
+  const partial=await syncWellness(paths,options);
+  assert.equal(partial.remote.status,'partial');
+  assert.deepEqual(partial.tools_failed,['queryEvoLab:recovery']);
+  assert.equal(partial.tool_attempts['queryEvoLab:recovery'],3);
+  assert.equal(partial.tool_attempts['queryEvoLab:trainingLoad'],1);
+  assert.deepEqual(partial.missing_latest_metrics,['recovery']);
+  assert.equal(trend().latest.recovery,89);
+});
