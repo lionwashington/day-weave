@@ -35,10 +35,10 @@ JSON types and preserves new fields; actual labels/types come from each payload.
 | Sleep | Main Sleep, Sleep Score, Deep/Light/REM Ratio, Awake Ratio/Time/Count, Main Sleep Window, Naps Total/windows | source h/min, ratios %, vendor score; dates are wake-up days; retain actual local start/end strings |
 | Sleep HRV | HRV Avg, Normal Range, Baseline, evaluation; timestamp, timezone, hrv, status, confidence | assessment ms; raw timestamp seconds as labelled; timezone/status/confidence are vendor codes until documented; do not average raw samples to replace assessment |
 | Daily health | Steps, Calories, Exercise, Floors, Stress, Total/Deep/Light/REM/Awake, Sleep HR Avg/Min/Max | counts, kcal, h/min, bpm; sleep Total includes awake |
-| Resting/average HR | daily date and value | bpm; resting, daily average and sleep average are different series |
+| Resting/average HR | dated Test RHR, distinct daily average, or dedicated series | bpm; resting, daily average and sleep average are different series |
 | Stress samples | timestamp, timezone, stress, display score, stress HRV, stress HR | preserve source units/codes; no automatic clinical interpretation |
 | Wellness check | timestamp/window, heart rate, HRV, stress, respiration, SpO2 | bpm, ms, vendor score, breaths/min, % where explicitly labelled; most recent complete check per query, not continuous monitoring |
-| Recovery | Recovery, Level, Estimated Full Recovery | %, vendor label, duration; current snapshot, not historical backfill |
+| Recovery | EvoLab section=recovery with dates; legacy Recovery, Level, Estimated Full Recovery | Dated history in %; undated current snapshots are not historical backfill |
 | Training load | comments, Short-Term/Long-Term Load, Load Ratio | vendor load units, dimensionless ratio; dates as returned |
 | Fitness | VO2max, running level, threshold pace, race predictions | device estimates; preserve labelled unit and race distance; never turn predictions into actual results |
 | Devices | device ID, firmware type, custom name | private identifiers/string codes; not necessarily firmware version |
@@ -56,6 +56,9 @@ points to current revisions. Changed data never deletes the prior revision.
 finished, NOT that the provider returned every historical datum. A requested date
 is not a returned observation date. Check actual response/no-data notices.
 
+The consolidated EvoLab endpoint separates overview, recent trainingLoad
+(days only) and recovery history (dated ranges up to 366 days). Scope records
+the requested section. A date-filtered range is not proof of a returned value.
 Current-only tools cannot recover yesterday's snapshot; recent-only tools cannot
 prove unlimited history. Daily Wellness Check queries can still omit multiple
 checks on the same day. Activity catalogue uses daily partitions with limit 1000;
