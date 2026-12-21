@@ -6,6 +6,7 @@ unset KA_CODEX_ROLLOUT_THREAD
 # The inbox launcher execs bwrap, which remains the verified pane group
 # leader. Never accept a PID outside this group or forward it to nested jobs.
 INSTANCE_PID=$$
+PRIVATE_APP_SOCKET=''
 if [ -n "${KA_INBOX_PANE_LEADER:-}" ]; then
     [[ "$KA_INBOX_PANE_LEADER" =~ ^[1-9][0-9]*$ ]] &&
         [ "$KA_INBOX_PANE_LEADER" = "$(ps -o pgid= -p "$$" | tr -d ' ')" ] || {
@@ -99,9 +100,10 @@ cleanup() {
     [ "$INSTANCE_LOCK_HELD" = "1" ] || return 0
     [ -n "$REGISTRAR_PID" ] && kill "$REGISTRAR_PID" 2>/dev/null || true
     [ -n "$REGISTRAR_PID" ] && wait "$REGISTRAR_PID" 2>/dev/null || true
-    curl -sf -X DELETE -H "x-workshop-generation: $KA_CODEX_INSTANCE" "http://127.0.0.1:${KA_CHANNEL_PORT:-9877}/api/runtimes/codex/$SAFE_NAME" >/dev/null 2>&1 || true
+    ka_local_curl channel -sf -X DELETE -H "x-workshop-generation: $KA_CODEX_INSTANCE" "http://127.0.0.1:${KA_CHANNEL_PORT:-9877}/api/runtimes/codex/$SAFE_NAME" >/dev/null 2>&1 || true
     [ -n "$APP_SERVER_PID" ] && kill "$APP_SERVER_PID" 2>/dev/null || true
     [ -n "$APP_SERVER_PID" ] && wait "$APP_SERVER_PID" 2>/dev/null || true
+    if [ -n "${PRIVATE_APP_SOCKET:-}" ] && [ -S "$PRIVATE_APP_SOCKET" ]; then rm -f "$PRIVATE_APP_SOCKET"; fi
     rm -f "$INSTANCE_OWNER_FILE"
     rmdir "$INSTANCE_LOCK_DIR" 2>/dev/null || true
 }
@@ -147,8 +149,13 @@ CODEX_MCP_OVERRIDES=(
     -c 'mcp_servers.telegram.command="/usr/bin/true"'
     -c 'mcp_servers.telegram.args=[]'
     -c 'mcp_servers.telegram.enabled=false'
-    -c "mcp_servers.${CHANNEL_MCP_SERVER}.url=\"${CHANNEL_MCP_URL}\""
 )
+if ka_private_auth; then
+    managed_mcp="$(node "$KA_SHARED_DIR/local-client.mjs" codex "$CHANNEL_KIND" "$SAFE_NAME" "$CODEX_LAUNCH_BIN")" || exit 1
+    while IFS= read -r override; do [ -n "$override" ] || continue; CODEX_MCP_OVERRIDES+=(-c "$override"); done <<< "$managed_mcp"
+else
+    CODEX_MCP_OVERRIDES+=(-c "mcp_servers.$CHANNEL_MCP_SERVER.url=\"$CHANNEL_MCP_URL\"")
+fi
 # Resolve the explicit mate model as the sidecar startup default (never a Channel turn override).
 if [ -f "$KA_CONFIG_DIR/codex-auto-update" ]; then
     CODEX_MCP_OVERRIDES+=(-c check_for_update_on_startup=false)
@@ -191,8 +198,14 @@ for _ in $(seq 1 200); do
     sleep 0.05
 done
 [ "$PORT_LOCK_HELD" = "1" ] || { echo "[start-pane:$PANE_NAME] ERROR: timed out allocating App Server port"; exit 1; }
-APP_SERVER_PORT="$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})')"
-APP_SERVER_ENDPOINT="ws://127.0.0.1:$APP_SERVER_PORT"
+if ka_private_auth; then
+    APP_SERVER_PORT=""
+    PRIVATE_APP_SOCKET="$KA_STATE_DIR/local-auth/c-${KA_CODEX_INSTANCE:0:16}.sock"
+    APP_SERVER_ENDPOINT="unix://$PRIVATE_APP_SOCKET"
+else
+    APP_SERVER_PORT="$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})')"
+    APP_SERVER_ENDPOINT="ws://127.0.0.1:$APP_SERVER_PORT"
+fi
 if [ -n "${TMUX_PANE:-}" ]; then
     "${TMUX_BIN:-tmux}" set-option -p -t "$TMUX_PANE" @ka_codex_app_server_endpoint "$APP_SERVER_ENDPOINT" 2>/dev/null || true
 fi
@@ -208,7 +221,11 @@ APP_SERVER_PID=$!
 
 APP_SERVER_LISTEN_READY=0
 for _ in $(seq 1 100); do
-    if node -e 'const net=require("net");const s=net.connect(Number(process.argv[1]),"127.0.0.1",()=>{s.end();process.exit(0)});setTimeout(()=>{s.destroy();process.exit(1)},300);s.on("error",()=>process.exit(1))' "$APP_SERVER_PORT" >/dev/null 2>&1; then
+    if [ -n "${PRIVATE_APP_SOCKET:-}" ] && [ -S "$PRIVATE_APP_SOCKET" ]; then
+        APP_SERVER_LISTEN_READY=1
+        break
+    fi
+    if [ -n "$APP_SERVER_PORT" ] && node -e 'const net=require("net");const s=net.connect(Number(process.argv[1]),"127.0.0.1",()=>{s.end();process.exit(0)});setTimeout(()=>{s.destroy();process.exit(1)},300);s.on("error",()=>process.exit(1))' "$APP_SERVER_PORT" >/dev/null 2>&1; then
         APP_SERVER_LISTEN_READY=1
         break
     fi
@@ -333,11 +350,11 @@ register_loop() {
         fi
         body="$(PANE_NAME="$SAFE_NAME" PANE_CWD="$EXPECTED_CWD" APP_SERVER_ENDPOINT="$APP_SERVER_ENDPOINT" THREAD_ID="$canonical_thread_id" THREAD_PATH="$thread_path" ALLOW_UNPERSISTED_THREAD="$allow_unpersisted" node -e \
             'process.stdout.write(JSON.stringify({name:process.env.PANE_NAME,generation:process.env.KA_CODEX_INSTANCE,cwd:process.env.PANE_CWD,endpoint:process.env.APP_SERVER_ENDPOINT,thread_id:process.env.THREAD_ID,thread_path:process.env.THREAD_PATH||undefined,allow_unpersisted_thread:process.env.ALLOW_UNPERSISTED_THREAD==="1"}))')"
-        status="$(curl -sf --max-time 1 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
+        status="$(ka_local_curl channel -sf --max-time 1 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
         if [ "$last_registered_allow" != "$allow_unpersisted" ] || ! printf '%s' "$status" | PANE_NAME="$SAFE_NAME" node -e \
             'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);process.exit(j.runtime_targets?.some(x=>x.name===process.env.PANE_NAME)?0:1)}catch{process.exit(1)}})' \
             2>/dev/null; then
-            if curl -sf --max-time 5 -H 'content-type: application/json' -d "$body" \
+            if ka_local_curl channel -sf --max-time 5 -H 'content-type: application/json' -d "$body" \
                 "http://127.0.0.1:$port/api/runtimes/codex" >/dev/null 2>&1; then
                 last_registered_allow="$allow_unpersisted"
             fi

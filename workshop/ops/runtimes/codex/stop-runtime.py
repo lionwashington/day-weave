@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 import signal
 import subprocess
 import time
@@ -84,19 +85,16 @@ def stop(home, name, pane_name, port, expected_pid=None):
         owner.unlink()
     if lock.exists():
         lock.rmdir()
-    url = f'http://127.0.0.1:{port}'
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "shared/ops"))
+    from local_http import channel_api
     try:
-        with urllib.request.urlopen(url + '/api/status', timeout=2) as response:
+        with channel_api(port, timeout=2, root=home) as response:
             json.load(response)
-    except urllib.error.URLError as error:
-        if not isinstance(error.reason, ConnectionRefusedError) and getattr(error.reason, 'errno', None) != errno.ECONNREFUSED:
-            raise
-        # Offline daemon has no live registration; do not start it.
+    except (ConnectionRefusedError, FileNotFoundError):
         return
-    request = urllib.request.Request(url + '/api/runtimes/codex/' + name, method='DELETE')
-    with urllib.request.urlopen(request, timeout=3) as response:
+    with channel_api(port, '/api/runtimes/codex/' + name, 'DELETE', root=home) as response:
         response.read()
-    with urllib.request.urlopen(url + '/api/status', timeout=3) as response:
+    with channel_api(port, root=home) as response:
         status = json.load(response)
     # A durable Channel hold is not a running native process. Ignore it only
     # after the daemon explicitly confirms no underlying runtime registration.

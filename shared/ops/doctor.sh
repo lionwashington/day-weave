@@ -27,6 +27,15 @@ note_err()  { printf '  %s %s\n' "$(glyph_err)" "$*"; issues=$((issues + 1)); }
 hint()      { printf '       %s↳ %s%s\n' "$C_DIM" "$*" "$C_RST"; }
 
 echo "── ka doctor ──"
+if ka_private_auth; then
+    if python3 -IB "$KA_SHARED_DIR/auth.py" doctor >/dev/null 2>&1; then
+        note_ok "local auth: private credentials, installed readers and data boundaries checked"
+    else
+        note_err "local auth: check ka auth doctor before enabling other users"
+    fi
+else
+    echo "  local auth: legacy loopback; use ka auth enable before adding another OS user"
+fi
 echo "  profile: $(ka_profile)"
 
 if [ -e "$KA_HOME/state/require-published-main" ] || [ -L "$KA_HOME/state/require-published-main" ]; then
@@ -61,12 +70,12 @@ fi
 # 3. channel daemon health (daemon kind = KA_CHANNEL_KIND: lark→9876 / telegram→9877)
 # Capture the status BODY (not just exit) — section 4c reuses channels_online to
 # cross-check which panes actually hold a channel connection.
-_chan_json="$(curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" 2>/dev/null)"
+_chan_json="$(ka_local_curl channel -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" 2>/dev/null)"
 if [ -n "$_chan_json" ]; then
     if inbound="$(ka_inbound_health "$_chan_json")"; then
-        note_ok "$DKIND daemon: up (port $PORT, inbound $inbound)"
+        note_ok "$DKIND daemon: up ($(ka_local_label "$PORT"), inbound $inbound)"
     else
-        note_err "$DKIND daemon: reachable but inbound $inbound (port $PORT)"
+        note_err "$DKIND daemon: reachable but inbound $inbound ($(ka_local_label "$PORT"))"
         hint "inspect ka channel status; check the transport before restarting mates"
     fi
     if ! ka_inbox_ready "$_chan_json"; then
@@ -74,7 +83,7 @@ if [ -n "$_chan_json" ]; then
         hint "ka channel status; check service readiness on the host and relaunch only stale mates when idle"
     fi
 else
-    note_err "$DKIND daemon: down (port $PORT) — channels offline"
+    note_err "$DKIND daemon: down ($(ka_local_label "$PORT")) — channels offline"
     hint "$(ka_recovery_hint channel)"
 fi
 
@@ -87,11 +96,11 @@ if ! ka_kb_enabled; then
 elif ! KBPORT="$(ka_kb_retrieval_port)"; then
     _kb_json=""
     note_err "kb daemon: check kb.retrieval configuration and installed reader"
-elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/dev/null)"; then
+elif _kb_json="$(ka_local_curl kb -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/dev/null)"; then
     if printf '%s' "$_kb_json" | grep -q '"ready"[[:space:]]*:[[:space:]]*true'; then
-        note_ok "kb daemon: up (port $KBPORT, ready)"
+        note_ok "kb daemon: up ($(ka_local_label "$KBPORT"), ready)"
     else
-        note_warn "kb daemon: up but not ready (port $KBPORT)"
+        note_warn "kb daemon: up but not ready ($(ka_local_label "$KBPORT"))"
         hint "check ka kb status; embedding cold starts may require model warmup"
     fi
     if printf '%s' "$_kb_json" | grep -qE '"warm_error"[[:space:]]*:[[:space:]]*"'; then
@@ -99,7 +108,7 @@ elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$KBPORT/api/status" 2>/
         hint "inspect: ka kb status;  restart: ka kb restart"
     fi
 else
-    note_err "kb daemon: down (port $KBPORT) — kb_search offline"
+    note_err "kb daemon: down ($(ka_local_label "$KBPORT")) — kb_search offline"
     hint "$(ka_recovery_hint kb)"
 fi
 

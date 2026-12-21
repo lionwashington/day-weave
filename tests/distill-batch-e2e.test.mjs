@@ -57,7 +57,7 @@ test('Codex batch worker: missing output, bounded retry, privacy, one writer, id
   const read=f=>readFileSync(at(f),'utf8')
   for(const d of ['state','config','memory/raw','memory/topics','bin','kb/core/dist','kb/ops']) mkdirSync(at(d),{recursive:true})
   cpSync(resolve('kb/ops/distill-runtimes'),at('kb/ops/distill-runtimes'),{recursive:true})
-  for(const name of ['distill-batch','capture-snapshot','distill-result-parser','capture-turn'])
+  for(const name of ['config','distill-batch','capture-snapshot','distill-result-parser','capture-turn'])
     cpSync(resolve('kb/core/dist/'+name+'-cli.js'),at('kb/core/dist/'+name+'-cli.js'))
   writeFileSync(at('kb/core/dist/package.json'),'{"type":"module"}')
   writeFileSync(at('bin/codex'),peer,{mode:0o700})

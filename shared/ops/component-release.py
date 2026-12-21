@@ -85,18 +85,22 @@ def entrypoints(stage):
                   [p.relative_to(stage) for p in stage.glob('dist/*.mjs')])
 
 
-def wrappers(dest, entries):
-    for entry in entries:
-        target = dest / entry
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if entry.suffix == '.sh':
-            content = '''#!/usr/bin/env bash
+def shell_wrapper(entry):
+    return '''#!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export KA_COMPONENT_ROOT="$ROOT"
 export KA_COMPONENT_CODE_ROOT="$(cd "$ROOT/current" && pwd -P)"
 exec bash "$KA_COMPONENT_CODE_ROOT/''' + str(entry) + '''" "$@"
 '''
+
+
+def wrappers(dest, entries):
+    for entry in entries:
+        target = dest / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if entry.suffix == '.sh':
+            content = shell_wrapper(entry)
         else:
             # Resolve once, then Node resolves imports/native deps in that release.
             parent = '../' if entry.parent != Path('.') else './'

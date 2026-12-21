@@ -10,6 +10,7 @@
 // app.listen() (+ EADDRINUSE singleton) — kept platform-side so the listen/port
 // lifecycle stays with the process owner.
 import express from 'express'
+import { installGate } from '../../../shared/ops/local-auth.mjs'
 import { scopeMateRequest } from './local-mate-peer.ts'
 import { randomUUID } from 'crypto'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -17,7 +18,7 @@ import { log } from './log.ts'
 import { counters } from './counters.ts'
 import { sanitizeChannelName } from './routing.ts'
 import {
-  PER_NAME_FIFO_CAP, byName, sessionsById, addSession, removeSession, channelNumberOf,
+  PER_NAME_FIFO_CAP, byName, sessionsById, addSession, removeSession, channelNumberOf, type Session,
 } from './sessions.ts'
 import {
   CHANNEL_FRESH_MS, PROBE_GRACE_MS,
@@ -32,6 +33,35 @@ import { inboxHealth } from './copyparty.ts'
 
 export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeManager) {
   const app = express()
+  app.locals.privateSocket = installGate(app, 'channel')
+  // A successful POST initialize does not mean the client can receive
+  // notifications yet. Keep private consumers addressable by ID only until
+  // the SDK has actually opened their standalone SSE response.
+  const pending = new Map<string, NodeJS.Timeout>()
+  function register(s: Session, waitForStream: boolean) {
+    if (!waitForStream) return addSession(s)
+    sessionsById.set(s.id, s)
+    pending.set(s.id, setTimeout(() => {
+      pending.delete(s.id)
+      if (sessionsById.get(s.id) !== s) return
+      removeSession(s.id)
+      void s.transport.close().catch(() => {})
+    }, 30000).unref())
+  }
+  function onStream(s: Session, res: express.Response) {
+    if (!pending.has(s.id)) return
+    const write = res.writeHead
+    res.writeHead = function (...args: Parameters<typeof write>) {
+      res.writeHead = write
+      const result = write.apply(res, args)
+      if (res.statusCode === 200 && sessionsById.get(s.id) === s && pending.has(s.id)) {
+        clearTimeout(pending.get(s.id))
+        pending.delete(s.id)
+        addSession(s)
+      }
+      return result
+    } as typeof write
+  }
   app.use(express.json({ limit: '5mb' }))
   app.use('/mcp', (req, _res, next) => scopeMateRequest(req,req.body?.method,req.body?.params?.name,next))
 
@@ -45,6 +75,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     }
     const existing = sessionId ? sessionsById.get(sessionId) : undefined
     if (existing) {
+      if (req.method === 'GET') onStream(existing, res)
       await existing.transport.handleRequest(req as any, res as any, req.body)
       return
     }
@@ -59,6 +90,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     // its channel — re-adopt it, don't force the client to re-handshake.
     const reqName = (req.query as any)?.name
     const toolsOnly = (req.query as any)?.mode === 'tools'
+    const privateConsumer = !!app.locals.privateSocket && req.query.mode === 'consumer'
     const channelName = sanitizeChannelName(reqName)
     const isSseReconnect = req.method === 'GET'
       && String(req.headers['accept'] ?? '').includes('text/event-stream')
@@ -92,16 +124,21 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       onsessioninitialized: id => {
         // Fresh session (POST initialize). Re-adopt registers itself below instead.
         log(`mcp session init ${id} (channel=${channelName} #${channelNumberOf(channelName)}${toolsOnly ? ', tools-only' : ''})`)
-        addSession({
+        register({
           id, server, transport, name: channelName,
           createdAt: Date.now(), monoTs: process.hrtime.bigint(),
           consecutiveFails: 0, lastProbeOk: 0, toolsOnly,
-        })
+        }, privateConsumer)
       },
     })
     transport.onclose = () => {
       const id = transport.sessionId ?? reuseId
-      if (id) { log(`mcp session close ${id}`); removeSession(id) }
+      if (id) {
+        clearTimeout(pending.get(id))
+        pending.delete(id)
+        log(`mcp session close ${id}`)
+        removeSession(id)
+      }
     }
     const server = createMcpServer(channelName, platform, {
       runtimeBridge: toolsOnly,
@@ -117,11 +154,13 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       // already initialized client-side — it just wants its stream back.)
       const wst = (transport as any)._webStandardTransport
       if (wst) { wst.sessionId = reuseId; wst._initialized = true }
-      addSession({
+      const adopted = {
         id: reuseId, server, transport, name: channelName,
         createdAt: Date.now(), monoTs: process.hrtime.bigint(),
         consecutiveFails: 0, lastProbeOk: 0, toolsOnly,
-      })
+      }
+      register(adopted, privateConsumer)
+      onStream(adopted, res)
       log(`mcp session RE-ADOPT ${reuseId} (channel=${channelName} #${channelNumberOf(channelName)}${toolsOnly ? ', tools-only' : ''}) — consumer SSE reconnect, no 404`)
     }
 
@@ -147,6 +186,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     res.json({
       ok: true,
       pid: process.pid,
+      local_transport: app.locals.privateProtocol ?? 'legacy',
       uptime_seconds: Math.floor(process.uptime()),
       mcp_sessions: sessionsById.size,
       fifo_cap_per_name: PER_NAME_FIFO_CAP,
@@ -211,8 +251,9 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     const threadPath = String(req.body?.thread_path ?? '')
     // Older Workshop registrars may send `model`. Ignore it: Codex owns session settings.
     const allowUnpersistedThread = req.body?.allow_unpersisted_thread === true
-    const validEndpoint = /^ws:\/\/127\.0\.0\.1:\d+$/.test(endpoint)
-    if (!rawName || !cwd || !threadId || (!socketPath.startsWith('/') && !validEndpoint)) {
+    const secure = app.locals.privateSocket
+    const validEndpoint = secure ? endpoint.startsWith('unix:///') : /^ws:\/\/127\.0\.0\.1:\d+$/.test(endpoint)
+    if (!rawName || !cwd || !threadId || (secure ? !!socketPath || !validEndpoint : !socketPath.startsWith('/') && !validEndpoint)) {
       res.status(400).json({ ok: false, error: 'name, cwd, thread_id, and a loopback endpoint or absolute socket_path are required' }); return
     }
     try {

@@ -1,3 +1,4 @@
+import { localFetch } from '../../../shared/ops/local-auth.mjs'
 import {mkdirSync,realpathSync,existsSync,readFileSync,renameSync,writeFileSync,unlinkSync,statSync,accessSync,constants} from 'node:fs'
 import {join} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
@@ -12,7 +13,7 @@ const load=f=>existsSync(f)?JSON.parse(readFileSync(f,'utf8')):null
 const write=(f,o)=>{const t=f+'.'+randomUUID();writeFileSync(t,JSON.stringify(o)+'\n',{mode:0o600,flag:'wx'});renameSync(t,f)}
 const digest=()=>createHash('sha256').update(readFileSync(yaml)).digest('hex')
 async function api(action,thread_id,next_runtime){
-  const r=await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+channel+'/session-switch',{method:'POST',headers:{'content-type':'application/json'},
+  const r=await localFetch('channel', 'http://127.0.0.1:'+port+'/api/runtimes/active/'+channel+'/session-switch',{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({action,cwd,thread_id,next_runtime}),signal:AbortSignal.timeout(10000)})
   const b=await r.json();if(!r.ok||!b.ok)throw Error(b.error||'channel unavailable');return b.result
 }

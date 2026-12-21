@@ -14,6 +14,19 @@ export function program(managed: boolean) {
       'KA_HOME selects the installation. OPS_CONFIG overrides workshop.yaml. NO_COLOR disables color.')
   workshop(root.command('workshop'))
   services(root.command('services'))
+  const auth = root.command('auth').description('Local Channel and KB authentication; not provider credentials')
+  auth.command('doctor').description('Read-only check of data boundaries, permissions, installed readers and credential health')
+    .option('--path <directory>', 'Also inspect an external private data or backup directory')
+  auth.command('status').description('Inspect local credentials without showing their values (not a live service check)')
+  for (const [verb, description] of [
+    ['enable', 'Enroll an existing or fresh installation in private socket mode'],
+    ['rotate', 'Replace the local key atomically; new requests use it immediately'],
+    ['recover', 'Replace a missing or damaged key in an enrolled installation'],
+  ]) {
+    const cmd = auth.command(verb).description('Preview: ' + description)
+      .option('--execute', 'Apply the change; default is read-only')
+    if (verb !== 'rotate') cmd.option('--drained', 'Confirm all old services, panes and jobs are stopped')
+  }
   root.command('config').description('Private configuration upgrades')
     .command('migrate').description('Preview KB consolidation, old Channel list retirement and removal of memory.frozen_snapshot')
     .option('--readers-reloaded', 'Attest that all runners, hooks and long-lived readers use the new policy')
@@ -58,7 +71,7 @@ export function select(root: Command, args: string[]) {
         (['services', 'channel'].includes(current.name()) && !tokens.length)) {
       current = current.commands.find(c => c.name() === fallback)!
     }
-    if (['cron', 'kb', 'config'].includes(current.name()) && !tokens.length) help = true
+    if (['cron', 'kb', 'config', 'auth'].includes(current.name()) && !tokens.length) help = true
   }
   // distill is both a leaf (options only) and the parent of status.
   if (tokens.length && current.commands.length &&

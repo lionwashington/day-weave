@@ -3,7 +3,7 @@
 # Callers must set ROOT and KA_HOME before sourcing this file.
 
 kb_pid_file() {
-  printf '%s/state/kb-retrieval.pid\n' "$KA_HOME"
+  printf '%s/kb-retrieval.pid\n' "${KA_STATE_DIR:-$KA_HOME/state}"
 }
 
 kb_validate_daemon_pid() {
@@ -20,7 +20,7 @@ kb_validate_daemon_pid() {
 
 kb_daemon_pid() {
   local pid=""
-  if command -v lsof >/dev/null 2>&1; then
+  if ! ka_private_auth && command -v lsof >/dev/null 2>&1; then
     pid="$(lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -n 1 || true)"
     [ -z "$pid" ] || { kb_validate_daemon_pid "$pid"; return; }
   fi

@@ -32,6 +32,22 @@ KA_STATE_DIR="${KA_STATE_DIR:-$KA_HOME/state}"     # distill state / cron-locks 
 export KA_SHARED_DIR KA_WORKSHOP_DIR KA_CHANNELS_DIR KA_CRON_OPS_DIR KA_KB_DIR
 export KA_RUNTIMES_DIR KA_PANES_DIR KA_CRON_CMD_DIR KA_CRON_INTERNALS_DIR KA_CONFIG_DIR KA_STATE_DIR
 
+ka_private_auth() {
+    local k="$KA_CONFIG_DIR/local-auth" r="$KA_STATE_DIR/local-auth"
+    [ -e "$k" ] || [ -L "$k" ] || [ -e "$r" ] || [ -L "$r" ]
+}
+ka_local_label() {
+    if ka_private_auth; then printf 'private socket'; else printf 'port %s' "$1"; fi
+}
+ka_local_curl() {
+    if ka_private_auth; then
+        python3 -IB "$KA_SHARED_DIR/local_http.py" "$@"
+    else
+        shift
+        curl "$@"
+    fi
+}
+
 ka_kb_enabled() {
     [ ! -f "$KA_CONFIG_DIR/kb-disabled" ]
 }

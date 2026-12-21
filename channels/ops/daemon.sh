@@ -19,7 +19,7 @@ DIR="$(ka_daemon_dir)"
 PORT="$(ka_channel_port)"
 HOST="127.0.0.1"
 
-_up() { curl -sf --max-time 2 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; }
+_up() { ka_local_curl channel -sf --max-time 2 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; }
 
 VERB="${1:-status}"; [ $# -gt 0 ] && shift || true
 if [[ "$VERB" == foreground ]]; then
@@ -48,17 +48,17 @@ fi
 case "$VERB" in
     start)
         [ -x "$DIR/start.sh" ] || { log_err "$KIND daemon not deployed at $DIR (run ./install.sh --only daemon)"; exit 1; }
-        log_info "starting $KIND daemon (port $PORT)…"
+        log_info "starting $KIND daemon ($(ka_local_label "$PORT"))…"
         exec "$DIR/start.sh"
         ;;
     stop)
         [ -x "$DIR/stop.sh" ] || { log_err "$KIND daemon not deployed at $DIR"; exit 1; }
-        log_info "stopping $KIND daemon (port $PORT)…"
+        log_info "stopping $KIND daemon ($(ka_local_label "$PORT"))…"
         exec "$DIR/stop.sh"
         ;;
     restart)
         [ -x "$DIR/start.sh" ] || { log_err "$KIND daemon not deployed at $DIR (run ./install.sh --only daemon)"; exit 1; }
-        log_info "restarting $KIND daemon (port $PORT) — channels blip ~2s, then re-adopt automatically…"
+        log_info "restarting $KIND daemon ($(ka_local_label "$PORT")) — channels blip ~2s, then re-adopt automatically…"
         [ -x "$DIR/stop.sh" ] && "$DIR/stop.sh" >/dev/null 2>&1 || true
         sleep 1
         if "$DIR/start.sh" >/dev/null 2>&1; then
@@ -70,9 +70,9 @@ case "$VERB" in
         fi
         ;;
     status)
-        resp="$(curl -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)"
+        resp="$(ka_local_curl channel -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)"
         if [ -z "$resp" ]; then
-            log_warn "$KIND daemon down (port $PORT) — $(ka_recovery_hint channel)"
+            log_warn "$KIND daemon down ($(ka_local_label "$PORT")) — $(ka_recovery_hint channel)"
             exit 1
         fi
         health_rc=0
@@ -81,10 +81,10 @@ case "$VERB" in
             health_rc=1
         fi
         if ! inbound="$(ka_inbound_health "$resp")"; then
-            log_warn "$KIND daemon reachable but inbound $inbound (port $PORT)"
+            log_warn "$KIND daemon reachable but inbound $inbound ($(ka_local_label "$PORT"))"
             health_rc=1
         else
-            log_ok "$KIND daemon up (port $PORT, dir $(basename "$DIR"))"
+            log_ok "$KIND daemon up ($(ka_local_label "$PORT"), dir $(basename "$DIR"))"
         fi
         if [ "${1:-}" = "--json" ]; then
             # raw (pretty-printed) JSON for scripting / full detail

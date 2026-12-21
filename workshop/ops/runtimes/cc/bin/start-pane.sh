@@ -76,7 +76,9 @@ if [ -n "${KA_CHANNEL:-}" ]; then
     _chan_url="http://127.0.0.1:${_chan_port}/mcp?name=${KA_CHANNEL}"
     _mcp_mode="${KA_PANE_MCP_MODE:-isolated}"   # isolated (default) | local (legacy)
     _mcp_cfg=""
-    if [ "$_mcp_mode" = "local" ]; then
+    if ka_private_auth; then
+        _mcp_cfg="$(node "$KA_SHARED_DIR/local-client.mjs" cc "$_chan_kind" "$KA_CHANNEL")" || exit 1
+    elif [ "$_mcp_mode" = "local" ]; then
         # legacy: cwd-scoped persistent registration (collides when panes share a cwd)
         claude mcp remove "$_chan_server" >/dev/null 2>&1 || true
         if claude mcp add --transport http --scope local "$_chan_server" "$_chan_url" >/dev/null 2>&1; then

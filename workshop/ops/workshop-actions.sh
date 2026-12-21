@@ -256,7 +256,7 @@ cmd_start() {
     # whenever the daemon is up — so workshop only WARNS if it's down, and never
     # starts / stops / restarts it. (--skip-daemon suppresses even the check.)
     if [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" != "1" ]; then
-        if ! curl -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
+        if ! ka_local_curl channel -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" >/dev/null 2>&1; then
             log_warn "${CHANNEL_KIND} daemon not running (port $PORT) — $(ka_recovery_hint channel)"
         fi
     elif [ "$SKIP_DAEMON" -eq 0 ] && [ "$DRY_RUN" = "1" ]; then

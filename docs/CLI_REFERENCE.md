@@ -54,6 +54,17 @@ Use the Cron section matching the installed host profile.
 | `ka services stop [role]` | Immediate stop; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
 | `ka services restart [role]` | Immediate restart; ALL jobs if role omitted. Drain first. | `--execute` Append last for host administrator operation; NOT a preview switch |
 
+## auth
+
+| Invocation | Behavior | Parameters |
+|---|---|---|
+| `ka auth` | Local Channel and KB authentication; not provider credentials | — |
+| `ka auth doctor` | Read-only check of data boundaries, permissions, installed readers and credential health | `--path <directory>` Also inspect an external private data or backup directory |
+| `ka auth status` | Inspect local credentials without showing their values (not a live service check) | — |
+| `ka auth enable` | Preview: Enroll an existing or fresh installation in private socket mode | `--execute` Apply the change; default is read-only<br>`--drained` Confirm all old services, panes and jobs are stopped |
+| `ka auth rotate` | Preview: Replace the local key atomically; new requests use it immediately | `--execute` Apply the change; default is read-only |
+| `ka auth recover` | Preview: Replace a missing or damaged key in an enrolled installation | `--execute` Apply the change; default is read-only<br>`--drained` Confirm all old services, panes and jobs are stopped |
+
 ## config
 
 | Invocation | Behavior | Parameters |

@@ -1,3 +1,4 @@
+import { localFetch } from '../../../../shared/ops/local-auth.mjs'
 import {createServer} from 'node:http'
 import {paneConsole,safe} from './pane-console.mjs'
 import {realpath,stat,mkdir,readFile,chmod,unlink} from 'node:fs/promises'
@@ -345,7 +346,7 @@ try {
         if(replace||!peer?.isAlive())return
       }
       registering=true
-      try{const r=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(2500)})
+      try{const r=await localFetch('channel', endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(2500)})
         if(r.ok&&!announced){ui.write('Antigravity ready: '+name+' '+model+' · /help');announced=true}
       }catch{}finally{registering=false}
     }
@@ -375,7 +376,7 @@ try {
       else if(s.trim())await enqueue(s)
     }catch{ui.write('[pane] request did not complete')}})
     try{await stopped}finally{closing=true;ui.close();clearInterval(timer);pending?.finish(false);server.close();server.closeAllConnections();await recovering?.catch(()=>{});await peer?.close();peer=null
-      await fetch(endpoint,{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(1500)}).catch(()=>{})}
+      await localFetch('channel', endpoint,{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({generation}),signal:AbortSignal.timeout(1500)}).catch(()=>{})}
   })
 }catch(err){console.error('Antigravity host stopped:',/^[a-z_]+$/.test(err.message)?err.message:'startup_failed');process.exitCode=1}
 finally{clearInterval(timer);server?.close();await peer?.close();await gateway?.close()}

@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from local_http import Local
 from service_plan import JOB, ROLES, digest
 from service_runtime import status
 
@@ -184,8 +185,11 @@ class Manager:
                 (Path.home() / "Library/LaunchAgents").glob("com.knowledge-assistant.ka.cron.*.plist")
             ):
                 raise ValueError("retire legacy LaunchAgents first")
+        transport = Local(self.p.root, self.p.config, self.p.state)
+        if transport.enabled():
+            transport.read()
         for role in ("channel", "kb"):
-            if role in self.p.jobs:
+            if role in self.p.jobs and not transport.enabled():
                 with socket.socket() as sock:
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     sock.bind(("127.0.0.1", self.p.port(role)))

@@ -134,7 +134,9 @@ def ready(role):
                                "check", role, str(process)], capture_output=True, timeout=3).returncode == 0
     port = subprocess.check_output(["/bin/bash", "-c",
         'source "$KA_HOME/shared/ops/common.sh" && ka_channel_port'], text=True, timeout=3)
-    conn = HTTPConnection("127.0.0.1", int(port), timeout=1)
+    sys.path.insert(0, str(OPS))
+    from local_http import Local
+    conn = Local(ROOT, CONFIG, STATE).connection(role, port, timeout=1)
     try:
         conn.request("GET", "/api/status")
         response = conn.getresponse()

@@ -1,5 +1,6 @@
 // An opt-in per mate. The protected Unix request fixes the actual task. The
 // existing Channel only carries an opaque, single-use reference for delivery.
+import {configured,localOptions} from '../../../../shared/ops/local-auth.mjs'
 import {request} from 'node:http'
 import {constants} from 'node:fs'
 import {lstat,open,realpath} from 'node:fs/promises'
@@ -51,7 +52,7 @@ const rpc=(options,body)=>new Promise((ok,no)=>{
  req.on('error',no);req.end(body?JSON.stringify(body):undefined)
 })
 export async function deliverRef(port,mate,ref){
- const r=await rpc({hostname:'127.0.0.1',port,path:'/api/runtimes/active/'+mate+'/deliver'},{content:ref})
+ const r=await rpc({...(configured()?localOptions('channel'):{hostname:'127.0.0.1',port}),path:'/api/runtimes/active/'+mate+'/deliver'},{content:ref})
  if(!r.ok||r.name!==mate)throw Error('channel_delivery_failed')
 }
 export async function submitLocalBrief(state,mate,wellness){

@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "build:cli": "pnpm --filter @ka/cli build",
+    "test:local-auth": "pnpm --filter @ka/core build && pnpm build:cli && python3 -IB labs/local-instance-auth/plans.py && node --experimental-strip-types --test --test-concurrency=1 labs/local-instance-auth/*.test.mjs",
     "test:cli": "pnpm --filter @ka/cli test",
     "test:config-upgrade": "pnpm --filter @ka/core build && pnpm test:cli && python3 -IB tests/service-deployment.py && node --test tests/config-routing-e2e.test.mjs",
     "test:kb:batch": "pnpm --filter @ka/core build && pnpm --filter @ka/core exec vitest run tests/batch-distill.test.ts && node --test tests/distill-batch-e2e.test.mjs",

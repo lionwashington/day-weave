@@ -129,9 +129,12 @@ def send_via_daemon(port, channel, target, text):
     Used by layer-1 re-send AND layer-2 notices. Returns True on ok."""
     try:
         body = json.dumps({"channel": channel, "target": target, "text": text}).encode()
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/send", data=body,
-            headers={"content-type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
+        # Import from this hook's release; KA_HOME may point to an isolated
+        # data tree without installed code. Local still reads that tree's key.
+        code_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        sys.path.insert(0, os.path.join(code_root, "shared", "ops"))
+        from local_http import channel_api
+        with channel_api(port, "/api/send", "POST", body, 5) as r:
             return bool(json.loads(r.read()).get("ok"))
     except Exception as e:
         log(f"send_via_daemon failed ch={channel}: {e}")

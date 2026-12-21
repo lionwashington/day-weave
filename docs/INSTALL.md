@@ -2,6 +2,11 @@
 
 [中文版](zh/INSTALL.md)
 
+**Sharing a host?** Install separately as each ordinary OS user. Before granting
+shell access to a second user, upgrade **both** installations and follow
+[local authentication](KA_CLI_USAGE.md#local-authentication). Updating files
+does not activate it. Separate port numbers alone do not isolate users.
+
 Set up automatic conversation capture, MCP tools, scheduled jobs, and the
 Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md).
 

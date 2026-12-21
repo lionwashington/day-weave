@@ -10,7 +10,8 @@ const requestedThreadId = session ? (session.fresh ? '' : session.threadId) : ex
 if (!endpoint || !cwd) throw new Error('usage: select-thread.mjs <endpoint> <cwd> [thread-id]')
 if (!['select', 'wait'].includes(mode)) throw new Error(`invalid selection mode: ${mode}`)
 
-const websocket = new WebSocket(endpoint)
+const websocket = endpoint.startsWith('unix:///')
+  ? (await import('../../../../shared/cli/dist/local-ws.mjs')).openPrivate(endpoint) : new WebSocket(endpoint)
 let nextId = 1
 const pending = new Map()
 let notifiedThread

@@ -37,7 +37,7 @@ QS="?"
 [ -n "$MODE" ] && QS="${QS}mode=${MODE}&"
 QS="${QS%[?&]}"
 
-r=$(curl -sf --max-time "$MAXT" -X POST "http://$HOST:$PORT/api/reindex$QS" 2>/dev/null || true)
+r=$(ka_local_curl kb -sf --max-time "$MAXT" -X POST "http://$HOST:$PORT/api/reindex$QS" 2>/dev/null || true)
 if [ -n "$r" ]; then
   echo "$r"
   echo "$r" | grep -q '"ok":true' && exit 0 || exit 1

@@ -36,6 +36,28 @@ export function hasRetiredSnapshot(text: string) {
   return parse(text).hasIn(['memory', 'frozen_snapshot'])
 }
 
+// Called via a private pipe by auth.py. Return only configured locations;
+// no config dump, tokens or arbitrary job text in diagnostics.
+export function privateRoots(config: string, workshop: string) {
+  const raw = parse(config).toJS()
+  const kb = kbLayout(raw)
+  const paths: Array<[string,string]> = []
+  function add(field: string, value: unknown) {
+    if (value === undefined) return
+    if (typeof value !== 'string' || !value.trim()) throw Error()
+    paths.push([field, value])
+  }
+  add('kb', kb.path)
+  add('state', raw.state_dir)
+  const mates = workshop ? parse(workshop).toJS().mates : []
+  if (!Array.isArray(mates)) throw Error()
+  for (const [i, mate] of mates.entries()) {
+    if (!mate?.cwd) throw Error()
+    add('workspace:' + (i + 1), mate.cwd)
+  }
+  return paths
+}
+
 // Strip only the retired boolean, without serializing unrelated user settings.
 function retireSnapshot(text: string) {
   const doc = parse(text)

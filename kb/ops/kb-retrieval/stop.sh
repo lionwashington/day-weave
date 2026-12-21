@@ -17,7 +17,7 @@ PORT="$(ka_kb_retrieval_port)" || exit 2
 # shellcheck source=daemon-process.sh
 source "$CODE_ROOT/daemon-process.sh"
 pid="$(kb_daemon_pid "$PORT" 2>/dev/null || true)"
-r=$(curl -sf --max-time 2 -X POST "http://$HOST:$PORT/api/shutdown" 2>/dev/null || true)
+r=$(ka_local_curl kb -sf --max-time 2 -X POST "http://$HOST:$PORT/api/shutdown" 2>/dev/null || true)
 if [ -n "$r" ]; then
   echo "$r"
   if [ -n "$pid" ] && ! kb_wait_pid_exit "$pid" 50; then

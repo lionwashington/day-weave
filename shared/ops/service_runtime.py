@@ -8,7 +8,8 @@ import signal
 import subprocess as sp
 import sys
 import time
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPException
+from local_http import Local
 from pathlib import Path
 
 INBOX_READY = "ready (host probe + channel)"
@@ -36,12 +37,15 @@ def status(plan, role, pid, *, retry=0, inbox_only=False):
     elif role == "workshop":
         args = ["tmux", "-S", str(plan.socket), "display-message", "-p", "#{pid}"]
     else:
-        conn = HTTPConnection("127.0.0.1", plan.port(role), timeout=2)
+        local = Local(plan.root, plan.config, plan.state)
+        conn = local.connection(role, plan.port(role), timeout=2)
         try:
             conn.request("GET", "/api/status")
             response = conn.getresponse()
             body = json.loads(response.read(1024 * 1024))
             if response.status != 200 or body.get("pid") != pid:
+                return "foreign"
+            if local.enabled() and body.get("local_transport") != "ka-local-v1":
                 return "foreign"
             if role == "kb":
                 return "ready" if body.get("ok") and body.get("ready") else "warming"

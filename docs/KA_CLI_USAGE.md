@@ -4,6 +4,51 @@
 > for exact syntax. The reference and `ka help` use the same Commander definitions in
 > `shared/cli/commands.ts`. Installed help reflects the installed version and host profile.
 
+## Local authentication
+
+For one Workshop per OS user, upgrade the CLI, active channel, KB (if present),
+Workshop, cron and hooks together. Existing installations retain legacy TCP
+until explicitly enrolled. Use the installation owner, not root:
+
+1. Run `ka auth doctor` for a read-only data boundary, reader compatibility and
+   credential check. Use `ka auth doctor --path /absolute/backup-directory`
+   to include an external directory. Check each additional location separately.
+   Issues use categories and 1-based workspace ordinals, not private paths.
+   For `reader_versions`, redeploy the matching CLI and active component
+   releases (including their shell entrypoints). For `socket_path`, shorten
+   the state path; the byte limit includes the longest Codex socket name.
+   `ka auth status` checks just the local key, not isolation or connectivity.
+   Preview `ka auth enable`; an incompatible or unsafe installation is refused.
+2. Pause scheduled work and recovery, drain all clients and stop daemons via
+   the existing service owner. From a separate terminal run
+   `ka auth enable --drained --execute`. The flag attests you stopped readers;
+   it does not stop them. Enrollment checks both historical KB `state_dir`
+   and the runtime state directory for live PIDs, plus existing daemon locks.
+   Repeat enrollment does not rotate a valid key.
+3. Restore services and clients. Check `ka auth status` (configuration),
+   `ka channel status --json` (look for `local_transport: ka-local-v1`),
+   `ka kb status` if enabled, and actual tools. Update independent clients;
+   old HTTP URLs are not valid in private mode.
+4. Preview with `ka auth rotate`, then `ka auth rotate --execute` for atomic
+   replacement. New requests require the new key; existing streams may finish.
+   If compromised, drain and restart clients and daemons as well. For a missing
+   or damaged key, inspect ownership first, drain again, preview `ka auth recover`
+   and use `ka auth recover --drained --execute`. Never delete both marker directories.
+
+See [upgrade and isolation checks (Chinese)](zh/local-instance-auth.md).
+Private Channel and KB services bind per-installation Unix sockets. Their old
+port numbers may coincide because they no longer bind TCP. Copyparty and any
+other TCP listeners still require distinct addresses/ports. Only a read explicitly
+rejected as an expired MCP session may be retried once after reinitialization;
+never count on an automatic retry for sends. Private Claude notification
+streams reconnect on their own after a daemon outage; this retries the
+subscription, not previously sent messages. The installation key does not
+authenticate a particular mate. Delegated shell approval also requires a verified
+peer process descended from the uniquely named pane and the existing policy.
+This covers local Channel and KB requests, not provider or Bot credentials.
+
+## Usage
+
 `ka` is the command-line entry point of Knowledge Assistant, used to:
 
 - manage independent Claude Code (`cc`), `codex` and `antigravity` mates via Telegram or Lark;

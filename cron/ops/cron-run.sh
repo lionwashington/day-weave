@@ -129,7 +129,7 @@ run_cmd() {
                 # A Codex cron turn enters through Channel rather than tmux so
                 # its final response is delivered to the Telegram/Lark owner.
                 local port="${KA_CHANNEL_PORT:-$(ka_channel_port)}" status body pane_runtime
-                status="$(curl -sf --max-time 2 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
+                status="$(ka_local_curl channel -sf --max-time 2 "http://127.0.0.1:$port/api/status" 2>/dev/null || true)"
                 local route prompt
                 route="$(printf '%s' "$status" | CHANNEL_NAME="$ch" "$node_bin" -e '
 let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s).runtime_targets?.find(x=>x.name===process.env.CHANNEL_NAME&&["codex","antigravity"].includes(x.runtime)&&x.alive);if(t)process.stdout.write(t.runtime)}catch{}})
@@ -152,7 +152,7 @@ let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const t=JSON.parse(s
                     body="$(PROMPT_TEXT="$prompt" "$node_bin" -e 'process.stdout.write(JSON.stringify({content:process.env.PROMPT_TEXT}))')"
                     # A held route may accept a message (202) without having sent
                     # the result. Never re-inject on partial or ambiguous outcomes.
-                    if receipt="$(curl -sf -H 'content-type: application/json' -d "$body" \
+                    if receipt="$(ka_local_curl channel -sf -H 'content-type: application/json' -d "$body" \
                         "http://127.0.0.1:$port/api/runtimes/active/$ch/deliver")" &&
                         printf '%s' "$receipt" | "$node_bin" -e '
 try {

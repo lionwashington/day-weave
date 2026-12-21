@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { localFetch } from '../../../../shared/ops/local-auth.mjs'
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync, rmdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -14,7 +15,7 @@ const write = (path, value) => {
   writeFileSync(path + '.tmp', JSON.stringify(value), { mode: 0o600 }); renameSync(path + '.tmp', path)
 }
 async function api(action, threadId) {
-  const response = await fetch(`http://127.0.0.1:${port}/api/runtimes/codex/${channel}/session-switch`, {
+  const response = await localFetch('channel', `http://127.0.0.1:${port}/api/runtimes/codex/${channel}/session-switch`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action, thread_id: threadId, cwd }), signal: AbortSignal.timeout(15000),
   })

@@ -29,6 +29,7 @@ LOCK="$ROOT/.daemon.lock"
 # kb/mcp/kb → ../../.. = KA_HOME. Export so the daemon resolves $KA_HOME/config.
 : "${KA_HOME:=$(cd "$ROOT/../../.." && pwd)}"
 export KA_HOME
+export KA_STATE_DIR="${KA_STATE_DIR:-$KA_HOME/state}"
 cd "$ROOT"   # node_modules (native @lancedb/fastembed) resolve from here
 # Point the embedder at the cache shipped alongside this deploy (install put the
 # fastembed model under $ROOT/local_cache). Explicit so it doesn't fall back to the

@@ -6,7 +6,8 @@ import re
 import subprocess
 import sys
 import time
-from urllib.request import ProxyHandler, build_opener
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared/ops"))
+from local_http import channel_api
 
 
 def panes(tmux, session):
@@ -35,7 +36,7 @@ def probe(mate, session, port, tmux, state):
     name, channel, runtime = mate
     rows = [p for p in panes(tmux, session) if p[0] == channel]
     # Never route private daemon status through a configured HTTP proxy.
-    with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/api/status", timeout=3) as r:
+    with channel_api(port) as r:
         status = json.load(r)
     if status.get("ok") is not True or not all(isinstance(status.get(k), dict) for k in ("channels_online", "channel_alive")):
         raise ValueError("invalid channel status; no launch attempted")

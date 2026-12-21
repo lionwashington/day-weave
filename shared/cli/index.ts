@@ -43,6 +43,8 @@ function run(command: ReturnType<typeof parseLeaf>, flags: string[]) {
   if (group === 'status' || group === 'doctor') return bash('shared/ops/' + group + '.sh')
   const args = [verb, ...sub, ...operands, ...flags]
   switch (group) {
+    case 'auth':
+      return execute('/usr/bin/env', ['python3', '-IB', join(root, 'shared/ops/auth.py'), ...args])
     case 'config':
       return execute('/usr/bin/env', ['python3', '-IB', join(root, 'shared/ops/config_routes.py'), process.execPath, ...flags])
     case 'services':

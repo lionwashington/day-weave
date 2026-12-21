@@ -1,0 +1,5 @@
+[mcp_servers.knowledge-assistant]
+disabled_tools = ["synthetic_restricted_tool"]
+url = "http://127.0.0.1:7705/mcp"
+[mcp_servers.telegram-channel]
+url = "http://127.0.0.1:9877/mcp"

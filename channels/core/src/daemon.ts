@@ -4,6 +4,7 @@
 // inbound loop (onListening). The platform owns config/state/inbound/outbound;
 // everything universal lives here. server.ts collapses to a Platform impl + one
 // runChannelDaemon() call.
+import { listen } from '../../../shared/ops/local-auth.mjs'
 import { writeFileSync } from 'fs'
 import { setLogger, log } from './log.ts'
 import { initNumbering } from './sessions.ts'
@@ -71,24 +72,25 @@ export function runChannelDaemon(opts: DaemonOptions): void {
     }
   })
 
-  try {
-    writeFileSync(opts.pidPath, String(process.pid))
-  } catch (e: any) {
-    log(`cannot write pid file: ${e.message}`)
-  }
 
   const app = createHttpApp(opts.platform, runtimeManager)
-  httpServer = app.listen(opts.port, opts.host, async () => {
-    log(`${opts.platform.name}-channel daemon listening on ${opts.host}:${opts.port}/mcp (pid=${process.pid})`)
+  httpServer = listen(app, app.locals.privateSocket, opts.port, opts.host, async () => {
+    try {
+      writeFileSync(opts.pidPath, String(process.pid))
+    } catch (e: any) {
+      log(`cannot write pid file: ${e.message}`)
+    }
+    if (app.locals.privateSocket) log('listening on private socket')
+    else log(`${opts.platform.name}-channel daemon listening on ${opts.host}:${opts.port}/mcp (pid=${process.pid})`)
     // Hand the platform a dispatch bound to it; the platform starts its inbound loop.
     await opts.platform.startInbound(
       (rawTargets, content, metaBase, attachments) => dispatchTargets(opts.platform, rawTargets, content, metaBase, attachments),
     )
-  })
-  // Port-bind singleton: on macOS there is no flock binary, so the launcher can't
-  // hold a lock. Binding the fixed port is the portable singleton — a second
-  // daemon hits EADDRINUSE and exits cleanly (0) instead of crashing.
-  httpServer.on('error', (e: any) => {
+  }, (e: any) => {
+    if (app.locals.privateSocket) {
+      log('private listener unavailable; check ka auth status')
+      process.exit(1)
+    }
     if (e?.code === 'EADDRINUSE') {
       log(`port ${opts.port} already in use — another daemon is running; exiting`)
       process.exit(0)

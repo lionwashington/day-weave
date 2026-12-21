@@ -9,6 +9,8 @@
     "test": "node build.mjs && tsc --noEmit && node reference.mjs --check && node --test ../../tests/cli*.test.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "ws": "8.23.4",
     "commander": "14.0.2",
     "yaml": "2.8.3"
   },

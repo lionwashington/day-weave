@@ -1,5 +1,6 @@
 // Workshop-specific adapter. No pane content, installer output or Channel
 // response body is forwarded to cron. The worker never sends TUI keystrokes.
+import { localFetch } from '../../../shared/ops/local-auth.mjs'
 import {execFileSync, spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync, realpathSync} from 'node:fs'
@@ -84,7 +85,7 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     const signal=AbortSignal.timeout(timeout)
     let res, body
     try {
-      res = await fetch('http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
+      res = await localFetch('channel', 'http://127.0.0.1:'+port+'/api/runtimes/active/'+p.channel+'/session-switch', {
         method:'POST', redirect:'error', signal,
         headers:{'content-type':'application/json',connection:'close'}, body:JSON.stringify(payload),
       })

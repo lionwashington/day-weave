@@ -79,19 +79,19 @@ fi
 _dkind="$(ka_channel_kind)" || exit 2
 _dport="$(ka_channel_port)"
 _daemon_json=""
-if _daemon_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_dport/api/status" 2>/dev/null)"; then
+if _daemon_json="$(ka_local_curl channel -sf --max-time 1 "http://127.0.0.1:$_dport/api/status" 2>/dev/null)"; then
     if ! ka_inbox_ready "$_daemon_json"; then
         printf '  %s inbox:      degraded or unknown (ka channel status for details)\n' "$(glyph_warn)"
         degraded=1
     fi
     if ! inbound="$(ka_inbound_health "$_daemon_json")"; then
-        printf '  %s %s:  daemon reachable, inbound %s (port %s)\n' "$(glyph_warn)" "$_dkind" "$inbound" "$_dport"
+        printf '  %s %s:  daemon reachable, inbound %s (%s)\n' "$(glyph_warn)" "$_dkind" "$inbound" "$(ka_local_label "$_dport")"
         degraded=1
     else
-        printf '  %s %s:  daemon up (port %s, inbound %s)\n' "$(glyph_ok)" "$_dkind" "$_dport" "$inbound"
+        printf '  %s %s:  daemon up (%s, inbound %s)\n' "$(glyph_ok)" "$_dkind" "$(ka_local_label "$_dport")" "$inbound"
     fi
 else
-    printf '  %s %s:  daemon down (port %s — channels offline)\n' "$(glyph_warn)" "$_dkind" "$_dport"
+    printf '  %s %s:  daemon down (%s — channels offline)\n' "$(glyph_warn)" "$_dkind" "$(ka_local_label "$_dport")"
     _daemon_json=""
     degraded=1
 fi
@@ -107,20 +107,20 @@ elif ! _kbport="$(ka_kb_retrieval_port)"; then
     _kb_json=""
     printf '  kb: invalid kb.retrieval configuration or missing reader\n'
     degraded=1
-elif _kb_json="$(curl -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
+elif _kb_json="$(ka_local_curl kb -sf --max-time 1 "http://127.0.0.1:$_kbport/api/status" 2>/dev/null)"; then
     _kb_ready="$(printf '%s' "$_kb_json" | sed -n 's/.*"ready":[[:space:]]*\([a-z]*\).*/\1/p')"
     _kb_pid="$(printf '%s' "$_kb_json" | sed -n 's/.*"pid":[[:space:]]*\([0-9]*\).*/\1/p')"
     if [[ "$_kb_json" =~ \"warm_error\"[[:space:]]*:[[:space:]]*\"[^\"] ]]; then
         printf '  %s kb:        warm_error (check ka kb status)\n' "$(glyph_warn)"
         degraded=1
     elif [ "$_kb_ready" = "true" ]; then
-        printf '  %s kb:        daemon up (port %s, pid %s, ready)\n' "$(glyph_ok)" "$_kbport" "${_kb_pid:-?}"
+        printf '  %s kb:        daemon up (%s, pid %s, ready)\n' "$(glyph_ok)" "$(ka_local_label "$_kbport")" "${_kb_pid:-?}"
     else
-        printf '  %s kb:        daemon up (port %s, pid %s — WARMING, not ready)\n' "$(glyph_warn)" "$_kbport" "${_kb_pid:-?}"
+        printf '  %s kb:        daemon up (%s, pid %s — WARMING, not ready)\n' "$(glyph_warn)" "$(ka_local_label "$_kbport")" "${_kb_pid:-?}"
         degraded=1
     fi
 else
-    printf '  %s kb:        daemon down (port %s — kb_search offline)\n' "$(glyph_warn)" "$_kbport"
+    printf '  %s kb:        daemon down (%s — kb_search offline)\n' "$(glyph_warn)" "$(ka_local_label "$_kbport")"
     degraded=1
 fi
 

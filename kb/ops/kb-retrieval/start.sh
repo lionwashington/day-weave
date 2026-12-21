@@ -30,7 +30,7 @@ mkdir -p "$STATE_DIR"
 # shellcheck source=daemon-process.sh
 source "$CODE_ROOT/daemon-process.sh"
 
-status_resp=$(curl -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
+status_resp=$(ka_local_curl kb -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
 if [ -n "$status_resp" ]; then
   rm -f "$HEALTH_FILE"
   echo "✓ already running"
@@ -79,7 +79,7 @@ if [ -n "$daemon_pid" ]; then
     exit 1
   fi
   rm -f "$HEALTH_FILE"
-elif lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+elif ! ka_private_auth && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "✗ port $PORT is bound by a process that is not the deployed KB daemon; refusing to kill it" >&2
   exit 1
 fi
@@ -96,7 +96,7 @@ disown 2>/dev/null || true
 # Wait up to ~60s for the port to come up (model load on cold start is slow).
 for i in $(seq 1 120); do
   sleep 0.5
-  status_resp=$(curl -sf --max-time 1 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
+  status_resp=$(ka_local_curl kb -sf --max-time 1 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
   if [ -n "$status_resp" ]; then
     echo "✓ started (after $((i / 2))s; model may still be warming — check ready:true)"
     echo "$status_resp"

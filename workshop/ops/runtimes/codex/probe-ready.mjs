@@ -4,15 +4,17 @@ const [endpoint, expectedVersion = '', budget = '1000'] = process.argv.slice(2)
 let url
 try { url = new URL(endpoint) } catch {}
 const timeoutMs = Number(budget)
-if (!url || url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || !url.port ||
-    url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
+const unix = endpoint?.startsWith('unix:///')
+if (!url || (!unix && (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || !url.port ||
+    url.username || url.password || url.search || url.hash || url.pathname !== '/')) ||
     (expectedVersion && !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(expectedVersion)) ||
     !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
   console.log(JSON.stringify({ ok: false, reason: 'invalid_probe_input' }))
   process.exit(2)
 }
+const openPrivate = unix ? (await import('../../../../shared/cli/dist/local-ws.mjs')).openPrivate : null
 const result = await new Promise(resolve => {
-  const ws = new WebSocket(url)
+  const ws = unix ? openPrivate(endpoint) : new WebSocket(url)
   let done = false, opened = false
   const finish = result => {
     if (done) return

@@ -1,4 +1,5 @@
 // Per-mate, on-demand capability projection. No global registrar or new daemon.
+import {configured,localFetch} from '../../../../shared/ops/local-auth.mjs'
 import {createServer} from 'node:http'
 import {randomBytes} from 'node:crypto'
 import {open,lstat,realpath,mkdtemp,rm} from 'node:fs/promises'
@@ -95,7 +96,11 @@ export async function startGateway({policy,cwd,ka,home,confirm=async()=>false,is
    const stale=e=>s.type==='http'&&e?.code===404&&/Session not found; please reinitialize/i.test(e.message)
    const connect=()=>cached??=(async()=>{
    const c=new Client({name:'workshop-mate',version:'1'})
-   const t=s.type==='http'?new StreamableHTTPClientTransport(new URL(s.url),{requestInit:{redirect:'error'}}):new StdioClientTransport({command:s.command,args:s.args,cwd,env:{HOME:ctx.serviceHome,PATH:'/usr/local/bin:/usr/bin:/bin'},stderr:'ignore'})
+   const names=[...s.read,...s.confirm]
+   const role=names.some(n=>['reply','list_channels','send_to_channel'].includes(n))?'channel':
+     names.some(n=>['kb_status','kb_list_topics','kb_read_topic','kb_search'].includes(n))?'kb':null
+   const transport=role&&configured()?{fetch:(url,init)=>localFetch(role,url,init)}:{}
+   const t=s.type==='http'?new StreamableHTTPClientTransport(new URL(s.url),{...transport,requestInit:{redirect:'error'}}):new StdioClientTransport({command:s.command,args:s.args,cwd,env:{HOME:ctx.serviceHome,PATH:'/usr/local/bin:/usr/bin:/bin'},stderr:'ignore'})
    try{await c.connect(t,{timeout:4000});let cursor, pages=0;const m=new Map()
     do{const r=await c.listTools({cursor},{timeout:4000});for(const tool of r.tools)if(s.read.includes(tool.name)||s.confirm.includes(tool.name))m.set(tool.name,tool);cursor=r.nextCursor}while(cursor&&++pages<16)
     clients.add(c);c.onclose=()=>forget(c);return {c,m}

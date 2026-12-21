@@ -1,3 +1,4 @@
+import { openPrivate } from '../../../../shared/cli/local-ws.mjs'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -182,7 +183,7 @@ export class AppServerClient extends EventEmitter {
 
   private connectWebSocket(endpoint: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const websocket = new WebSocket(endpoint)
+      const websocket = endpoint.startsWith('unix://') ? openPrivate(endpoint) : new WebSocket(endpoint)
       let settled = false
       websocket.addEventListener('open', () => {
         settled = true

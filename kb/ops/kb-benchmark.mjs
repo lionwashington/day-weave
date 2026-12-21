@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Compare embedding vs FTS5 through the running daemon's loopback diagnostic API.
 // The private fixture stays outside the public repo; only aggregate metrics print.
+import { localFetch } from '../../shared/ops/local-auth.mjs'
 import { readFileSync } from 'node:fs'
 
 const fixturePath = process.argv[2] || process.env.KA_KB_EVAL_FIXTURE
@@ -23,7 +24,7 @@ function loadCases(path) {
 }
 
 async function status() {
-  const response = await fetch(`${base}/api/status`)
+  const response = await localFetch('kb', `${base}/api/status`)
   if (!response.ok) throw new Error(`status HTTP ${response.status}`)
   return response.json()
 }
@@ -40,7 +41,7 @@ async function runMode(mode, cases) {
   for (let index = 0; index < cases.length; index++) {
     const c = cases[index]
     try {
-      const response = await fetch(`${base}/api/search`, {
+      const response = await localFetch('kb', `${base}/api/search`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ query: c.query, mode, max_results: 5 }),

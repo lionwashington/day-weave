@@ -18,6 +18,7 @@
  * entry (index.ts) still works standalone, and nothing registers against this
  * daemon until the cutover (阶段B). Building/deploying it changes no live CC.
  */
+import { listen, installGate } from '../../../shared/ops/local-auth.mjs'
 import express from 'express'
 import type { Server, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -92,12 +93,11 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
 
   installSignalHandlers(log)
 
-  const pidPath = join(stateDir, 'kb-retrieval.pid')
-  try {
-    writeFileSync(pidPath, String(process.pid))
-  } catch (e: any) {
-    log(`cannot write pid file ${pidPath}: ${e?.message ?? e}`)
-  }
+  // In managed installs supervision owns the PID, not the configurable
+  // log destination. Standalone launches keep their historical default.
+  const pidDir = process.env.KA_STATE_DIR || stateDir
+  mkdirSync(pidDir, { recursive: true, mode: 0o700 })
+  const pidPath = join(pidDir, 'kb-retrieval.pid')
 
   const sessions = new Map<string, Session>()
 
@@ -126,6 +126,7 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
   sweep.unref()
 
   const app = express()
+  app.locals.privateSocket = installGate(app, 'kb')
   app.use(express.json({ limit: '5mb' }))
 
   app.all('/mcp', async (req, res) => {
@@ -181,6 +182,7 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
       ok: true,
       service: 'kb-retrieval',
       pid: process.pid,
+      local_transport: app.locals.privateProtocol ?? 'legacy',
       uptime_seconds: Math.floor(process.uptime()),
       engine: config.kb.retrieval.mode === 'fts5' ? 'fts5' : 'lancedb',
       search_mode: config.kb.retrieval.mode,
@@ -287,8 +289,14 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
 
   app.use((_req, res) => res.status(404).json({ ok: false, error: 'not_found' }))
 
-  const httpServer = app.listen(port, host, async () => {
-    log(`kb-retrieval daemon listening on ${host}:${port}/mcp (pid=${process.pid}, mode=${config.kb.retrieval.mode})`)
+  const httpServer = listen(app, app.locals.privateSocket, port, host, async () => {
+    try {
+      writeFileSync(pidPath, String(process.pid))
+    } catch (e: any) {
+      log(`cannot write pid file ${pidPath}: ${e?.message ?? e}`)
+    }
+    if (app.locals.privateSocket) log('listening on private socket')
+    else log(`kb-retrieval daemon listening on ${host}:${port}/mcp (pid=${process.pid}, mode=${config.kb.retrieval.mode})`)
     // Become searchable ASAP against the EXISTING configured-mode index. FTS5 opens
     // SQLite and becomes ready without indexing. Embedding mode loads its model via
     // the warmup search, then performs its startup incremental reindex in the
@@ -334,11 +342,11 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
         .catch((e: any) => log(`startup incremental reindex (background) failed: ${e?.message ?? e}`))
         .finally(() => { reindexing = false })
     }
-  })
-
-  // Port-bind singleton (same rationale as the channel daemon): no flock on
-  // macOS, so the fixed port IS the lock. A second daemon exits cleanly.
-  httpServer.on('error', (e: any) => {
+  }, (e: any) => {
+    if (app.locals.privateSocket) {
+      log('private listener unavailable; check ka auth status')
+      process.exit(1)
+    }
     if (e?.code === 'EADDRINUSE') {
       log(`port ${port} already in use — another kb-retrieval daemon is running; exiting`)
       process.exit(0)
