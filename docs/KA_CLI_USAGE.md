@@ -18,6 +18,9 @@ until explicitly enrolled. Use the installation owner, not root:
    releases (including their shell entrypoints). For `socket_path`, shorten
    the state path; the byte limit includes the longest Codex socket name.
    `ka auth status` checks just the local key, not isolation or connectivity.
+   Audit site-specific boot gates and scheduler dependencies separately. Replace
+   anonymous TCP checks with the owner's authenticated status checks before
+   enrollment. The installer does not rewrite host-maintained prerequisites.
    Preview `ka auth enable`; an incompatible or unsafe installation is refused.
 2. Pause scheduled work and recovery, drain all clients and stop daemons via
    the existing service owner. From a separate terminal run
@@ -327,6 +330,12 @@ legacy controls require a role.
 - `ready` or `ready (host probe + channel)`: verified now or from fresh
   matching host evidence plus live Channel. `scheduled` is registration,
   **not** proof of a successful run; inspect `ka cron history NAME`.
+- On systemd, `doctor` reports `triggered-no-start` when the latest trigger
+  since timer activation has no matching or newer service start after 60 s.
+  Inspect the service dependencies and their journals. A manual `ka cron run`
+  bypasses the timer and does not erase a missed trigger. Check delivery
+  before retrying. `trigger-unverified` means the timestamps could not be
+  checked. Neither result causes an automatic replay.
 - `mates-degraded`: inspect `ka workshop check-defaults`. `starting`,
   `warming` and `unverified` are not ready. For `stale` or `degraded`
   check `ka channel status`. For `attachments-degraded` inspect storage.

@@ -375,6 +375,8 @@ def dispatch(backend, args, stack):
                 verdict = status(p, key, m.pid(key), retry=10)
             else:
                 verdict = "scheduled" if m.active(key) else "stopped"
+                if action == "doctor" and verdict == "scheduled":
+                    verdict = m.schedule_health(key)
             if key == "workshop" and verdict == "ready":
                 result = sp.run(
                     [p.root / "shared/bin/ka", "workshop", "check-defaults"],

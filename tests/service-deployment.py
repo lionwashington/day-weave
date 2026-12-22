@@ -856,6 +856,51 @@ class Lab(unittest.TestCase):
                 self.assertEqual(catalog.read_bytes(), before)
                 self.assertEqual(p.jobs, plan.Plan(backend).jobs)
 
+    def test_timer_dispatch_health(self):
+        m = Manager(plan.Plan("systemd"))
+        cases = [
+            ("", "", "scheduled"),                  # new timer
+            ("@99", "", "scheduled"),               # before this activation
+            ("@960", "", "scheduled"),              # waiting on a dependency
+            ("@940", "", "triggered-no-start"),     # never reached ExecStart
+            ("@800", "@200", "triggered-no-start"), # previous run was successful
+            ("@500", "@500", "scheduled"),          # a long running job
+            ("@600", "@604", "scheduled"),
+            ("invalid", "", "trigger-unverified"),
+        ]
+        for fired, started, expected in cases:
+            raw = (
+                f"LoadState=loaded\nActiveEnterTimestamp=@100\nLastTriggerUSec={fired}\n\n"
+                f"LoadState=loaded\nActiveEnterTimestamp=\nExecMainStartTimestamp={started}"
+            )
+            with (self.subTest(fired=fired, started=started),
+                  patch.object(m, "command", return_value=raw) as cmd,
+                  patch("service_host.time.time", return_value=1000)):
+                self.assertEqual(m.schedule_health("job.sample"), expected)
+                self.assertEqual(cmd.call_args.args[-2:], (
+                    m.p.label("job.sample") + ".timer", m.p.label("job.sample") + ".service"))
+        for raw in (None, "", "LoadState=not-found", "garbage"):
+            with patch.object(m, "command", return_value=raw):
+                self.assertEqual(m.schedule_health("probe"), "trigger-unverified")
+        other = Manager(plan.Plan("launchd"))
+        with patch.object(other, "command", side_effect=AssertionError):
+            self.assertEqual(other.schedule_health("job.sample"), "scheduled")
+
+    def test_doctor_flags_missed_dispatch_but_status_only_checks_registration(self):
+        m, _ = self.cron_fixture("systemd")
+        m.running.add("job.sample")
+        with (patch.object(deploy, "Manager", return_value=m),
+              patch.object(m, "schedule_health", return_value="triggered-no-start") as check):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(deploy.cli("systemd", ["status", "job.sample"]), 0)
+                check.assert_not_called()
+                self.assertEqual(deploy.cli("systemd", ["doctor", "job.sample"]), 1)
+                check.assert_called_once_with("job.sample")
+            self.assertIn("systemd job.sample: scheduled", out.getvalue())
+            self.assertIn("systemd job.sample: triggered-no-start", out.getvalue())
+            self.assertEqual(m.events, [])
+
     def test_health_counter(self):
         last = {}
         for t in (1, 60, 120, 3601, 3661, 3721):

@@ -101,7 +101,9 @@ function auth(x,args,ok=true){
 }
 function raw(x,svc,path,init={}){
   return new Promise((ok,no)=>{
-    const r=request({socketPath:address(paths(x.env),svc),path,method:init.method,
+    // Match localFetch: a previous probe may have left a closed socket in
+    // the global agent during a synchronous CLI invocation.
+    const r=request({socketPath:address(paths(x.env),svc),path,method:init.method,agent:false,
       headers:{host:'localhost',...init.headers},signal:AbortSignal.timeout(2500)},res=>{
       let body=''
       res.on('data',chunk=>body+=chunk)

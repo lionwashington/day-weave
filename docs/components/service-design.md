@@ -178,6 +178,16 @@ retains direct file checks.
 
 ### Schedule constraints
 
+On Linux, a successful timer trigger need not reach the job: an ordering
+dependency can fail before the runner starts. `services doctor` compares
+the timer's last trigger in this activation with the service's last main
+process start, allowing 60 seconds for startup. It does not impose a
+completion deadline. A later direct service start can satisfy this timestamp
+check; use runner history and delivery receipts for the business outcome.
+The check uses `systemctl --timestamp=unix`; launchd keeps its existing
+registration check. For custom boot gates test the dependency under its
+actual service user after transport changes, not just a manual runner call.
+
 Only supported single-line cron catalog fields are compiled. Use `jobs: []`
 for intentional removal of all business schedules. Reject unsupported or
 unbounded calendars; use the same host timezone for both backends. Neither

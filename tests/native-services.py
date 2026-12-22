@@ -142,11 +142,16 @@ class Services(unittest.TestCase):
         j.pid = Mock(return_value=777)
         response = Mock(status=200)
         response.read.return_value = b'{"pid":888}'
-        with patch.dict(os.environ, self.env, clear=True), patch.object(j, "HTTPConnection") as http:
+        with (patch.dict(os.environ, self.env, clear=True),
+              patch.object(sys, "path", [str(j.OPS), *sys.path]),
+              patch("local_http.Local.connection") as http):
             http.return_value.getresponse.return_value = response
             self.assertFalse(j.ready("channel"))
             response.read.return_value = b'{"pid":777}'
             self.assertTrue(j.ready("channel"))
+            self.assertEqual(http.call_count, 2)
+            self.assertEqual(http.call_args.args[0], "channel")
+            self.assertEqual(http.return_value.close.call_count, 2)
 
     def test_mount_waits_for_owned_listener(self):
         cp = self.cp

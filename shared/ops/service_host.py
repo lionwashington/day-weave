@@ -116,6 +116,41 @@ class Manager:
     def active(self, role):
         return self.query(role, "ActiveState") == "active"
 
+    def schedule_health(self, role):
+        """A timer can stay active even if Depends/After prevented ExecStart."""
+        if not self.linux:
+            return "scheduled"
+        raw = self.command(
+            self.ctl, "--timestamp=unix", "show", "--all",
+            "--property=LoadState,LastTriggerUSec,ActiveEnterTimestamp,ExecMainStartTimestamp",
+            self.p.unit(role), self.p.label(role) + ".service", optional=True,
+        )
+        try:
+            timer, service = [
+                dict(line.split("=", 1) for line in block.splitlines())
+                for block in (raw or "").split("\n\n")
+            ]
+            if timer["LoadState"] != "loaded" or service["LoadState"] != "loaded":
+                return "trigger-unverified"
+
+            def epoch(value):
+                if not value:
+                    return 0
+                if not re.fullmatch(r"@[0-9]+", value):
+                    raise ValueError("invalid timestamp")
+                return int(value[1:])
+
+            fired = epoch(timer["LastTriggerUSec"])
+            enabled = epoch(timer["ActiveEnterTimestamp"])
+            started = epoch(service["ExecMainStartTimestamp"])
+        except (KeyError, ValueError):
+            return "trigger-unverified"
+        # Ignore persistent timestamps from before activation. Allow dependencies
+        # to settle; this is a start check, never a timeout on the running task.
+        if fired >= enabled and fired > started and time.time() - fired >= 60:
+            return "triggered-no-start"
+        return "scheduled"
+
     def signal(self, role, sig):
         self.command(self.ctl, "kill", sig, "system/" + self.p.label(role))
 

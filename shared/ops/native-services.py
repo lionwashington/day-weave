@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import time
-from http.client import HTTPConnection
 
 ROOT = Path(os.environ.get("KA_HOME", Path.home() / ".knowledge-assistant"))
 CONFIG = Path(os.environ.get("KA_CONFIG_DIR", ROOT / "config"))
