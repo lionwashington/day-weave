@@ -1,5 +1,5 @@
 #!/bin/bash
-# ka channel — operate on the channel daemon (telegram|lark). Which daemon
+# ka channel — operate on the channel daemon (telegram|lark|whatsapp). Which daemon
 # and its port come from the single source of truth: config.yaml channel_kind +
 # config.yaml channels.<kind>.port (resolved in common.sh). There is no
 # per-command kind override — to switch kinds, edit config.yaml (or re-run
@@ -22,6 +22,14 @@ HOST="127.0.0.1"
 _up() { ka_local_curl channel -sf --max-time 2 "http://$HOST:$PORT/api/status" >/dev/null 2>&1; }
 
 VERB="${1:-status}"; [ $# -gt 0 ] && shift || true
+if [[ "$VERB" == login ]]; then
+    [[ "$KIND" == whatsapp && -t 0 && -t 1 && -z "${KA_INBOX_SCOPED:-}" ]] || {
+        log_err "WhatsApp login requires a private host terminal"; exit 2;
+    }
+    if _up; then log_err "Stop the active channel before pairing."; exit 1; fi
+    export KA_HOME KA_CONFIG_DIR KA_STATE_DIR
+    exec node "$DIR/daemon.mjs" --login
+fi
 if [[ "$VERB" == foreground ]]; then
     [[ -f "$KA_CONFIG_DIR/native-services" && "$PPID" == 1 ]] || exit 78
     export KA_NATIVE_CHANNEL=1

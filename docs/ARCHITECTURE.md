@@ -13,7 +13,7 @@ grant provider access or migrate sessions.
 | KA component | Owns | Does not own |
 |---|---|---|
 | `workshop/` | Mate selection, panes, runtime launch, model preferences and session bindings | Channel polling or workspace contents |
-| `channels/` | Telegram or Lark transport, registrations, routing, delivery and attachment intake | Which model to launch |
+| `channels/` | Telegram, Lark or WhatsApp transport, registrations, routing, delivery and attachment intake | Which model to launch |
 | `kb/` | Optional knowledge pipeline plus independent skills and domain tools | Scheduling or credential provisioning |
 | `cron/` | Business job catalog and runner | An independent watchdog on managed hosts |
 | `shared/` | CLI dispatch, diagnostics, native service plans and lifecycle | User data or provider subscriptions |
@@ -43,8 +43,8 @@ schedules require review when converting an existing host.
 
 ### §3.1 Communication
 
-Only the selected adapter owns intake: [Telegram](channels/telegram/README.md)
-or [Lark](channels/lark/README.md). The shared kernel routes to a registered
+Only the selected adapter owns intake: [Telegram](channels/telegram/README.md),
+[Lark](channels/lark/README.md) or [WhatsApp](channels/whatsapp/SETUP.md). The shared kernel routes to a registered
 channel. A mate number is a routing shortcut, not a session ID. A peer
 message and an owner reply are different operations. For Channel-owned Codex
 turns the streaming/final bridge owns the reply; a tools-only MCP registration
@@ -100,7 +100,7 @@ session. Provider settings and discovery links belong to their host tools.
 |---|---|---|---|
 | **kb core** | shipped | `kb/core/` + `kb/mcp-server/` + `kb/skills/kb.md` | capture / distill / store / retrieve + MCP + /kb skill (§2) |
 | **workshop** | shipped | `workshop/ops/workshop.sh` + `workshop/ops/` + `config/workshop.example.yaml` | orchestrate independent runtime processes (§3.2) |
-| **Channel** | shipped | `channels/{telegram,lark}/` (on `channels/core/`) | MCP-over-HTTP daemon, multi-channel routing + M6 self-healing (§3.1) |
+| **Channel** | shipped | `channels/{telegram,lark,whatsapp}/` (on `channels/core/`) | MCP-over-HTTP daemon, multi-channel routing + M6 self-healing (§3.1) |
 | **distill scheduling** | shipped | `ka cron` + `kb/core/` | OS-level persistent scheduling (configured schedule) |
 | **daily brief** | shipped | `kb/skills/daily-brief.md` | daily briefing (when configured in cron, delivered to a channel) |
 | **shopping** | shipped | `kb/skills/taobao-native/` + `kb/skills/jd.md` | Taobao / JD.com shopping skills |
@@ -137,7 +137,7 @@ backup. An ignore rule does not remove credentials already tracked in Git.
 | `kb/core/` | distiller / config / tokenizer / core CLI |
 | `kb/mcp-server/` + `kb/tools/{market-mcp,mcp-opennutrition,hkprop-mcp,ibkr-mcp}` | MCP servers |
 | `kb/skills/` + `kb/skills/kb.md` | skill sources |
-| `channels/core/` + `channels/{telegram,lark}/` | channel daemon kernel + platform adapters |
+| `channels/core/` + `channels/{telegram,lark,whatsapp}/` | channel daemon kernel + platform adapters |
 | `kb/adapter-cc/` | CC capture/compact hook source |
 | `shared/bin/ka` → `shared/cli/dist/ka.mjs` → component `ops/` | Stable launcher → Commander grammar and dispatch → existing executors. See [shared ops](components/shared-ops.md) |
 | `install.sh` | unified deployment entry point |

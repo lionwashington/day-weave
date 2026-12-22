@@ -85,4 +85,6 @@ export interface Platform {
   ackDelivery?(target: string): void
   /** Platform-specific fields merged into /api/status (offset, poll errors, …). */
   statusFields?(): Record<string, unknown>
+  /** Disconnect a linked device without revoking its login. */
+  stopInbound?(): Promise<void>
 }

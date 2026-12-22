@@ -58,7 +58,8 @@ export function buildCodexTurnInput(source: RuntimeTargetMessage,platform?:Chann
     : source.meta.attachment_path?.trim()
       ? [{ path: source.meta.attachment_path.trim(), kind: source.meta.attachment_kind?.trim() ?? '' }]
       : []
-  const files = platform==='telegram'||projected(attachments)?attachments:attachments.filter(({ path, kind }) => {
+  const originals = platform === 'telegram' || platform === 'whatsapp'
+  const files = originals||projected(attachments)?attachments:attachments.filter(({ path, kind }) => {
     const normalizedKind = kind.toLowerCase()
     return !(normalizedKind === 'photo' || normalizedKind === 'image' || normalizedKind === 'sticker' || IMAGE_EXTENSIONS.test(path))
   })
@@ -76,7 +77,7 @@ export function buildCodexTurnInput(source: RuntimeTargetMessage,platform?:Chann
     const kind = attachment.kind.toLowerCase()
     // Telegram documents and stickers can contain arbitrary bytes (including
     // animated/video stickers). Never make delivery depend on an image decoder.
-    if (kind === 'photo' || kind === 'image' || (platform!=='telegram' && (kind === 'sticker' || IMAGE_EXTENSIONS.test(attachment.path)))) {
+    if (kind === 'photo' || kind === 'image' || (!originals && (kind === 'sticker' || IMAGE_EXTENSIONS.test(attachment.path)))) {
       input.push({ type: 'localImage', path: attachment.path })
     }
   }
@@ -292,7 +293,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       if (!this.connected || !this.options.client.running) await this.connect()
       binding = await this.ensureBinding()
       await this.waitUntilThreadIdle()
-      if(this.options.platform==='telegram'){
+      if(this.options.platform==='telegram' || this.options.platform==='whatsapp'){
         const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind||'file'}]:[]
         if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
       }

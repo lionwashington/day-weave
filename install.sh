@@ -36,9 +36,9 @@ CLAUDE_SKILLS_DIR="${KA_CLAUDE_SKILLS:-$HOME/.claude/skills}"         # skills s
 CODEX_SKILLS_DIR="${KA_CODEX_SKILLS:-${CODEX_HOME:-$HOME/.codex}/skills}" # Codex skill discovery root
 TELEGRAM_DIR="${KA_TELEGRAM_DIR:-$HOME/.telegram-channel}"            # old daemon location
 LARK_DIR="${KA_LARK_DIR:-$HOME/.lark-channel}"                        # old lark daemon location
-# The active channel daemon (telegram|lark) is chosen via `--channel-kind` and
+# The active channel daemon (telegram|lark|whatsapp) is chosen via `--channel-kind` and
 # persisted to config.yaml `channel_kind` (see resolve_active_kind below).
-# `--only daemon` deploys both; the platform-specific targets deploy one.
+# `--only daemon` deploys all; the platform-specific targets deploy one.
 
 DRY_RUN=0; ONLY=""; DO_SWITCH=0; DO_CLEANUP=0; CHANNEL_KIND_ARG=""; SKILL_FILTER=""
 KB_MARKER="${KA_CONFIG_DIR:-$RUNTIME/config}/kb-disabled"
@@ -51,12 +51,12 @@ Usage: ./install.sh [options]
   --only kb-mcp              Deploy only KB MCP + retrieval (requires a KB profile)
   --dry-run                  Print actions without changing runtime files
   --only <component>         ka, config, core-cli, node-mcp, kb-mcp, python-mcp,
-                             daemon, telegram-daemon, lark-daemon, hooks, skills
+                             daemon, telegram-daemon, lark-daemon, whatsapp-daemon, hooks, skills
                              or cron (standalone --switch only)
   --skill <name>             With --only skills, deploy/switch only this skill
   --switch                   Switch live registrations after deployment
   --cleanup-old              Remove obsolete deployed artifacts
-  --channel-kind <kind>      Select telegram or lark
+  --channel-kind <kind>      Select telegram, lark or whatsapp
   -h, --help                 Show this help and exit
 Managed services: inspect ka services plan after deployment. Definition
 changes need separate host approval; --switch does not apply managed units.
@@ -102,7 +102,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$ONLY" in
-  ''|ka|config|core-cli|node-mcp|kb-mcp|python-mcp|daemon|telegram-daemon|lark-daemon|hooks|skills|cron) ;;
+  ''|ka|config|core-cli|node-mcp|kb-mcp|python-mcp|daemon|telegram-daemon|lark-daemon|whatsapp-daemon|hooks|skills|cron) ;;
   *) echo 'Unknown component; see ./install.sh --help' >&2; exit 2 ;;
 esac
 
@@ -154,7 +154,7 @@ want_any() {
 }
 
 # ── Active channel daemon kind (single source of truth = config.yaml) ────────
-# The combined `daemon` target deploys both platforms; platform-specific targets
+# The combined `daemon` target deploys all platforms; platform-specific targets
 # deploy one. Only the ACTIVE kind is started, and that kind is persisted to
 # config.yaml `channel_kind` so every
 # runtime ka command reads it from there (no env knob). Resolution precedence:
@@ -175,20 +175,21 @@ resolve_active_kind() {
   elif [ -n "$(_cfg_channel_kind)" ]; then
     k="$(_cfg_channel_kind)"; log "channel-kind from existing config.yaml: ${k} (pass --channel-kind to change)"
   elif [ -t 0 ] && [ "$DRY_RUN" != 1 ] && { want config || want daemon; }; then
-    printf '[install] channel daemon kind — telegram or lark? [telegram]: ' >&2
+    printf '[install] channel daemon kind — telegram, lark or whatsapp? [telegram]: ' >&2
     read -r k </dev/tty 2>/dev/null || k=""
     [ -z "$k" ] && k="telegram"
   else
     k="telegram"
   fi
   case "$k" in
-    telegram|lark) ACTIVE_KIND="$k" ;;
-    *) log "✖ channel-kind='$k' is invalid (expected telegram|lark)"; exit 2 ;;
+    telegram|lark|whatsapp) ACTIVE_KIND="$k" ;;
+    *) log "✖ channel-kind='$k' is invalid (expected telegram|lark|whatsapp)"; exit 2 ;;
   esac
   local selection="no channel deployment"
-  if want daemon; then selection="both channel daemons"; fi
+  if want daemon; then selection="all channel daemons"; fi
   [ "$ONLY" = "telegram-daemon" ] && selection="telegram daemon only"
   [ "$ONLY" = "lark-daemon" ] && selection="lark daemon only"
+  [ "$ONLY" = "whatsapp-daemon" ] && selection="whatsapp daemon only"
   log "channel selection = ${ACTIVE_KIND} (${selection})"
 }
 resolve_active_kind
@@ -544,6 +545,31 @@ EOF
   log "  OK ${live}/current (complete component; mutable data untouched; not restarted)"
 }
 
+deploy_whatsapp_daemon() {
+  want_any daemon whatsapp-daemon || return 0
+  local src="$REPO_ROOT/channels/whatsapp" live="$RUNTIME/channels/whatsapp-daemon" dest esb
+  log "whatsapp daemon → ${live} (Baileys + Agent Platform; credentials and state untouched)"
+  [ "$DRY_RUN" = 0 ] || return 0
+  esb="$(find "$REPO_ROOT/node_modules/.pnpm" -path '*esbuild@*/node_modules/esbuild/bin/esbuild' -type f 2>/dev/null | head -1 || true)"
+  [ -x "$esb" ] || { log "  FAIL esbuild missing; run pnpm install"; return 1; }
+  dest="$(component_begin "$live")" || return 1
+  bundle_checked "$dest/daemon.mjs" "$esb" "$src/entry.ts" --bundle --platform=node --format=esm \
+    --banner:js="import{createRequire}from'module';const require=createRequire(import.meta.url);" || return 1
+  # baileys-core resolves its own WebAssembly via import.meta.url at runtime.
+  local wasm
+  wasm="$(node -e 'const p=require("node:path"), from=p.dirname(require.resolve("baileys",{paths:[process.argv[1]]}));
+    console.log(p.join(p.dirname(require.resolve("baileys-core",{paths:[from]})),"wasm"))' "$src")" || return 1
+  mkdir -p "$dest/wasm" || return 1
+  cp "$wasm"/{simd,nosimd}.wasm "$dest/wasm/" || return 1
+  if [ "$ACTIVE_KIND" = whatsapp ] || [ "$ONLY" = whatsapp-daemon ]; then
+    node "$dest/daemon.mjs" --check-driver || { log "  FAIL Baileys offline check (requires Node 22.13+)"; return 1; }
+  fi
+  cp "$src"/{daemon,start,stop,status}.sh "$dest/" || return 1
+  chmod +x "$dest"/*.sh || return 1
+  component_publish "$live" "$dest" || return 1
+  log "  OK ${live}/current"
+}
+
 deploy_hooks() {         # CC hooks (capture-hook) → runtime (esbuild bundle + prune stale; @ka/core bundled in, self-contained)
   want hooks || return 0
   # Reply safety belongs to Channel and must also ship without KB capture.
@@ -817,7 +843,7 @@ PY
 # no selector was supplied.
 persist_targeted_channel_kind() {
   [ -n "$ONLY" ] || return 0
-  want_any daemon telegram-daemon lark-daemon || return 0
+  want_any daemon telegram-daemon lark-daemon whatsapp-daemon || return 0
   [ -n "$CHANNEL_KIND_ARG" ] || return 0
   if [ "$DRY_RUN" = 1 ]; then
     echo "  [dry-run] upsert ${CONFIG_YAML} channel_kind=${ACTIVE_KIND}"
@@ -1194,6 +1220,7 @@ main() {
   deploy_python_mcp
   deploy_daemon
   deploy_lark_daemon
+  deploy_whatsapp_daemon
   deploy_hooks
   deploy_core_cli
   deploy_skills
@@ -1214,6 +1241,9 @@ main() {
   if ! grep -Eq '^(systemd|launchd):v2$' "${KA_CONFIG_DIR:-$RUNTIME/config}/native-services" 2>/dev/null; then
     switch_daemon
     switch_lark_daemon
+    if want_any daemon whatsapp-daemon && [ "$ACTIVE_KIND" = whatsapp ] && [ "$DO_SWITCH" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+      "$RUNTIME/shared/bin/ka" channel restart || return 1
+    fi
   fi
   switch_skills
   if [ "$INSTALL_FAILURES" -gt 0 ]; then

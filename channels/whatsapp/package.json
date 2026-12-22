@@ -1,0 +1,12 @@
+{
+  "name": "whatsapp-channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --experimental-strip-types --test tests/*.test.ts" },
+  "dependencies": {
+    "baileys": "7.3.0",
+    "qrcode-terminal": "0.12.0",
+    "yaml": "^2.4.0"
+  }
+}

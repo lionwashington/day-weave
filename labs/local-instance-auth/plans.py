@@ -61,7 +61,7 @@ class Services(unittest.TestCase):
     def matrix(self, backend):
         with tempfile.TemporaryDirectory(prefix="ka-", dir="/tmp") as tmp:
             names, sockets = set(), set()
-            for i, kind in enumerate(("telegram", "telegram", "lark")):
+            for i, kind in enumerate(("telegram", "telegram", "lark", "whatsapp")):
                 root = Path(tmp).resolve() / str(i) / "ka"
                 fixture(root, i, kind)
                 plan, files = render(root, i, backend)

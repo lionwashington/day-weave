@@ -187,11 +187,12 @@ function lifecycle(c: Command) {
 }
 
 function channel(c: Command) {
-  c.description('Configured Telegram or Lark daemon; bare channel checks status')
+  c.description('Configured Telegram, Lark or WhatsApp daemon; bare channel checks status')
   lifecycle(c)
   c.command('status').description('Check reachability, inbound and attachment health')
     .option('--json', 'Print raw status JSON on stdout; keep private')
   c.command('config').description('Open config and secrets in the local editor')
+  c.command('login').description('Pair the dedicated WhatsApp number via QR in a private host terminal (channel stopped)')
   c.command('hook-report').description('Summarize reply-safety activity')
     .addOption(new Option('--hours <hours>', 'Lookback, default 24').conflicts('since')
       .argParser((s, old) => Number.isFinite(Number(s)) && Number(s) > 0 ? once(s, old) : invalid()))

@@ -390,7 +390,7 @@ test('doctor keeps capture independent of inject and reports unreadable schedule
   assert.match(doctor(1), /channels\.capture conflicts with kb\.capture\.mates/)
 })
 
-for (const kind of ['telegram', 'lark']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
+for (const kind of ['telegram', 'lark', 'whatsapp']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
   const { put, call } = fixture(t, kind)
   put('config/kb-disabled', '')
   put('settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'echo private-canary' }] }] } }))

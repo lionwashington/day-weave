@@ -27,7 +27,7 @@ def step(message):
 
 
 def drained(p, stack):
-    channels = [p.root / "channels" / (kind + "-daemon") for kind in ("telegram", "lark")]
+    channels = [p.root / "channels" / (kind + "-daemon") for kind in ("telegram", "lark", "whatsapp")]
     # A managed launcher may already be starting, before it can publish
     # its PID. Hold existing launcher locks through the key replacement.
     for component in [*channels, p.root / "kb/mcp/kb"]:
@@ -66,7 +66,7 @@ def capable(p):
     kind = subprocess.check_output(["/bin/bash", "-c",
         'source "$KA_HOME/shared/ops/common.sh" && ka_channel_kind'],
         text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
-    require(kind in ("telegram", "lark"))
+    require(kind in ("telegram", "lark", "whatsapp"))
     verify_component(p.root / "channels" / (kind + "-daemon"), kind, scripts[kind])
     kb = p.root / "kb/mcp/kb"
     if not exists(p.config / "kb-disabled") and exists(kb):

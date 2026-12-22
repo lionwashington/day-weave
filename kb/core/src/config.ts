@@ -7,10 +7,10 @@ import { kbLayout } from './kb-layout.js'
 
 const mateNames = z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/))
 const ConfigSchema = z.object({
-  // Active channel daemon (telegram | lark). Single source of truth — every ka
+  // Active channel daemon (telegram | lark | whatsapp). Single source of truth — every ka
   // command derives the daemon type from here (default telegram). The port
   // lives in config.yaml channels.<kind>.port (read by the daemon directly).
-  channel_kind: z.enum(['telegram', 'lark']).default('telegram'),
+  channel_kind: z.enum(['telegram', 'lark', 'whatsapp']).default('telegram'),
   workspace_path: z.string().optional(),
   state_dir: z.string().default('~/.knowledge-assistant/state'),
   kb: z.object({

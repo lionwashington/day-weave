@@ -35,7 +35,7 @@ test('reported component failure makes install fail and skips activation', () =>
   const root = mkdtempSync(join(tmpdir(), 'ka-install-failure-'))
   try {
     const steps = ['precheck_deps','deploy_ka','deploy_node_mcp','deploy_kb_mcp','deploy_opennutrition',
-      'deploy_python_mcp','deploy_daemon','deploy_lark_daemon','deploy_hooks','deploy_core_cli','deploy_skills',
+      'deploy_python_mcp','deploy_daemon','deploy_lark_daemon','deploy_whatsapp_daemon','deploy_hooks','deploy_core_cli','deploy_skills',
       'seed_config','persist_targeted_channel_kind','register_mcp','switch_ka_link','switch_cron','switch_hooks',
       'switch_daemon','switch_lark_daemon','switch_skills']
     const script = join(root, 'install.sh')

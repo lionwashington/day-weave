@@ -1,0 +1,80 @@
+#!/bin/bash
+# whatsapp-channel idempotent start (NEW: bundled channel-core + whatsapp-platform). Safe
+# to call from a skill, from cron, or manually.
+#   - If daemon already running (HTTP /api/status responds): print status, exit 0
+#   - Else: double-fork daemon.sh into background + detach
+#   - flock inside daemon.sh enforces singleton (else port-bind EADDRINUSE does)
+set -u
+
+HOST="127.0.0.1"
+ROOT="${KA_COMPONENT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+CODE_ROOT="${KA_COMPONENT_CODE_ROOT:-$ROOT}"
+export KA_COMPONENT_ROOT="$ROOT" KA_COMPONENT_CODE_ROOT="$CODE_ROOT"
+export KA_DAEMON_DATA_DIR="${KA_DAEMON_DATA_DIR:-$ROOT}"
+# Port = config.yaml channels.whatsapp.port (single source of truth). Resolve KA_HOME
+# from this dir (KA_HOME/channels/<kind>-daemon), then read the shared config;
+# fall back to 9875 only if the entry is absent.
+: "${KA_HOME:=$(cd "$ROOT/../.." && pwd)}"
+source "$KA_HOME/shared/ops/common.sh" || exit 1
+[ "$(ka_channel_kind)" = whatsapp ] || { echo "Inactive channel" >&2; exit 1; }
+if [ -e "${KA_CONFIG_DIR:-$KA_HOME/config}/native-services" ] || [ -L "${KA_CONFIG_DIR:-$KA_HOME/config}/native-services" ]; then
+  export KA_HOME
+  exec python3 -I "$KA_HOME/shared/ops/native-services.py" start channel
+fi
+if [ -n "${KA_INBOX_SCOPED:-}" ] || { [ -f "${KA_CONFIG_DIR:-$KA_HOME/config}/copyparty-inbox.json" ] &&
+   ! KA_HOME="$KA_HOME" python3 -I "$KA_HOME/shared/ops/copyparty-inbox.py" host; }; then
+  echo "Use a host terminal outside Workshop or configure native services." >&2
+  exit 78
+fi
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+PORT="$(ka_channel_port)" || exit 1
+LOG="$ROOT/daemon.stdout.log"
+
+# 1. Probe — is it already up?
+status_resp=$(ka_local_curl channel -sf --max-time 2 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
+if [ -n "$status_resp" ]; then
+  echo "✓ already running"
+  echo "$status_resp"
+  exit 0
+fi
+
+# Race guard: a process LISTENING on the port IS the daemon (warming or ready) even if
+# /api/status didn't answer in the brief startup window — treat it as up. The port bind
+# is the singleton (macOS has no flock), and the daemon's own EADDRINUSE exit prevents
+# duplicates. No orphan-killing cleanup here: it was redundant with the port singleton and
+# caused a race where two concurrent `start` invocations killed each other's daemon.
+if ! ka_private_auth && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "✓ already running (port $PORT bound)"
+  exit 0
+fi
+
+# 2. Not up — launch detached. A macOS LaunchAgent cleans up child processes
+# in its own coalition when the job exits, so use a separate transient launchd
+# job instead of plain nohup when launchctl is available.
+if command -v setsid >/dev/null 2>&1; then
+  nohup setsid bash "$CODE_ROOT/daemon.sh" </dev/null >>"$LOG" 2>&1 &
+elif command -v launchctl >/dev/null 2>&1; then
+  LABEL="com.knowledge-assistant.ka.channel.whatsapp"
+  launchctl remove "$LABEL" >/dev/null 2>&1 || true
+  launchctl submit -l "$LABEL" -o "$LOG" -e "$LOG" -- /usr/bin/env KA_COMPONENT_ROOT="$ROOT" KA_COMPONENT_CODE_ROOT="$CODE_ROOT" KA_HOME="$KA_HOME" /bin/bash "$CODE_ROOT/daemon.sh"
+else
+  nohup bash "$CODE_ROOT/daemon.sh" </dev/null >>"$LOG" 2>&1 &
+fi
+disown 2>/dev/null || true
+
+# 3. Wait up to ~5s for it to come up
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 0.5
+  status_resp=$(ka_local_curl channel -sf --max-time 1 "http://$HOST:$PORT/api/status" 2>/dev/null || true)
+  if [ -n "$status_resp" ]; then
+    echo "✓ started (after ${i} attempts)"
+    echo "$status_resp"
+    exit 0
+  fi
+done
+
+echo "✗ failed to start within 5s; see $LOG for details"
+tail -20 "$LOG" 2>/dev/null || true
+exit 1
