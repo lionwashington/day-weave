@@ -8,7 +8,7 @@ shell access to a second user, upgrade **both** installations and follow
 does not activate it. Separate port numbers alone do not isolate users.
 
 Set up automatic conversation capture, MCP tools, scheduled jobs, and the
-Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md).
+Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md) and [WhatsApp Agent setup](channels/whatsapp/SETUP.md).
 
 **Choose one service owner before starting anything.** For unattended Linux
 (systemd) or macOS (system LaunchDaemons), use [managed v2](components/service-design.md).
@@ -85,13 +85,13 @@ All paths below are relative to `KA_HOME` (`~/.knowledge-assistant`).
 | Node MCP: kb, market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` single file |
 | Node MCP: opennutrition | `kb/mcp/opennutrition/` | build + copy (native sqlite + dataset) |
 | Python MCP: ibkr, hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` wheel → install into venv |
-| Channel daemons (telegram + lark) | `channels/{telegram,lark}-daemon/` | esbuild `--bundle` + scripts (no secrets) |
+| Channel daemons (telegram + lark + whatsapp) | `channels/{telegram,lark,whatsapp}-daemon/` | esbuild `--bundle` + scripts (no secrets) |
 | CC hooks (capture/compact) | `kb/hooks/` | esbuild `--bundle` (folds in `@ka/core`) |
 | core CLIs (used by `/kb`) | `kb/core/dist/` | plain copy (tsup self-contained ESM + runtime `package.json`) |
 | skills (kb, daily-brief, …) | `kb/skills/<name>/SKILL.md` | plain copy; `--switch` links both Claude and Codex discovery roots |
 | config templates + data dirs | `config/` (`*.example.*` templates) + `state/` + `raw/` + `pending-topics/` | seeded, never overwritten |
 
-`--only daemon` bundles both platform runtimes. Use `--only telegram-daemon` or
+`--only daemon` bundles all platforms. Use `--only telegram-daemon`, `--only whatsapp-daemon` or
 `--only lark-daemon` to deploy just one platform. `--switch` starts or restarts
 only the selected target when it is also the active `channel_kind`. Passing an
 explicit `--channel-kind` with any daemon target persists that selector in the
@@ -107,7 +107,7 @@ shared `config/config.yaml` without changing platform settings or secrets.
 | Flag | Effect |
 |------|--------|
 | `--dry-run` | Print every action; change nothing. |
-| `--only <component>` | Deploy a single component. Valid: `ka`, `node-mcp`, `kb-mcp`, `python-mcp`, `daemon`, `telegram-daemon`, `lark-daemon`, `hooks`, `core-cli`, `skills`, `config`. |
+| `--only <component>` | Deploy a single component. Valid: `ka`, `node-mcp`, `kb-mcp`, `python-mcp`, `daemon`, `telegram-daemon`, `lark-daemon`, `whatsapp-daemon`, `hooks`, `core-cli`, `skills`, `config`. |
 | `--without-kb` | Persist the [no-KB host profile](components/service-design.md#optional-knowledge-services). Unmarked hosts retain existing behaviour. |
 | `--skill <name>` | With `--only skills`, deploy and switch only the named skill; unrelated skills remain untouched. |
 | `--switch` | After deploying, flip live registrations to the runtime (MCP, ka link, cron, hooks, daemon, skills). See Step 6. |
@@ -331,7 +331,7 @@ the [cron CLI manual](KA_CLI_USAGE.md#ka-cron--declarative-scheduled-jobs).
 ka help services # append --help to any command to inspect it without running
 ka status        # profile, mates, inbound / attachments, optional KB, schedules
 ka doctor        # deeper diagnostics + fix hints; exit 1 if issues found
-ka channel status --json  # Telegram or Lark; keep the full output private
+ka channel status --json  # Telegram, Lark or WhatsApp; keep the full output private
 ```
 
 `ka doctor` checks daemon health, channel uniqueness, pane cwds, mate liveness,

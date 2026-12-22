@@ -76,12 +76,13 @@ Use the Cron section matching the installed host profile.
 
 | Invocation | Behavior | Parameters |
 |---|---|---|
-| `ka channel` | Configured Telegram or Lark daemon; bare channel checks status | — |
+| `ka channel` | Configured Telegram, Lark or WhatsApp daemon; bare channel checks status | — |
 | `ka channel start` | Immediate start; delegates to the manager when enabled | — |
 | `ka channel stop` | Immediate stop; delegates to the manager when enabled | — |
 | `ka channel restart` | Immediate restart; delegates to the manager when enabled | — |
 | `ka channel status` | Check reachability, inbound and attachment health | `--json` Print raw status JSON on stdout; keep private |
 | `ka channel config` | Open config and secrets in the local editor | — |
+| `ka channel login` | Pair the dedicated WhatsApp number via QR in a private host terminal (channel stopped) | — |
 | `ka channel hook-report` | Summarize reply-safety activity | `--hours <hours>` Lookback, default 24<br>`--since <time>` Local YYYY-MM-DD HH:MM<br>`--log <path>` Private hook log |
 
 ## kb

@@ -27,14 +27,24 @@ const {build}=createRequire(join(repo,'shared/cli/package.json'))('esbuild')
 const host='127.0.0.1'
 const temporary=()=>mkdtempSync(join(realpathSync(tmpdir()),'ka-local-'))
 
-async function bundle(root,kind){
+async function bundle(root,kind,linked=false){
   const kb=kind==='kb'
   const outfile=join(root,kind+'.mjs')
   const dir=join(repo,'channels',kind)
   await build({bundle:true,platform:'node',format:'esm',logLevel:'error',outfile,
     banner:{js:'import {createRequire} from "node:module";const require=createRequire(import.meta.url);'},
     external:['@lancedb/lancedb','fastembed','onnxruntime-node'],
-    ...(kb ? {entryPoints:[join(repo,'kb/mcp-server/src/daemon.ts')]} :
+    ...(linked ? {alias:{baileys:join(repo,'labs/local-instance-auth/fake-baileys.mjs')},
+        stdin:{resolveDir:dir,contents:`
+          import {options} from './whatsapp-platform.ts'
+          import {driver} from './linked-driver.ts'
+          if (process.argv[2]==='pair') {
+            let scans=0
+            await options(driver).platform.login(async () => {scans++})
+            if(scans!==1) throw Error()
+          } else await import('./entry.ts')`}} :
+      kind==='whatsapp' ? {entryPoints:[join(dir,'entry.ts')]} :
+      kb ? {entryPoints:[join(repo,'kb/mcp-server/src/daemon.ts')]} :
       {stdin:{resolveDir:dir,contents:"import {platform,init} from './"+kind+"-platform.ts';"+
         "import {runChannelDaemon} from '../core/src/daemon.ts';runChannelDaemon({platform,...init()})"}}),
   })
@@ -59,13 +69,13 @@ function put(path,value){
 }
 function config(home,kind,ports,bot,owner){
   const cfg=join(home,'config'), data=join(home,'data'), state=join(home,'state')
-  const adapter=kind==='telegram'?{poll_timeout:1}:
+  const adapter=kind==='whatsapp'?{transport:'agent'}:kind==='telegram'?{poll_timeout:1}:
     {lark_cli_bin:join(repo,'channels/lark/tests/fake-lark-cli.sh'),poll_interval_seconds:1}
   const settings={channel_kind:kind,state_dir:state,
     channels:{[kind]:{...adapter,port:ports.channel}},
     kb:{path:join(home,'memory'),capture:{mates:['main']},distill:{runtime:'codex',source:'turns'},
       retrieval:{mode:'fts5',daemon:{port:ports.kb}}}}
-  const secret=kind==='telegram'?{token:'test-token',owner_chat_id:owner}:
+  const secret=kind==='whatsapp'?{token:'synthetic'}:kind==='telegram'?{token:'test-token',owner_chat_id:owner}:
     {self_open_id:'ou_test_self',groups:{room:{name:'fixture',webhook_url:bot.url}}}
   put(join(cfg,'config.yaml'),stringify(settings))
   put(join(cfg,'secrets.yaml'),{channels:{[kind]:secret}})
@@ -114,7 +124,9 @@ function raw(x,svc,path,init={}){
 }
 async function run(root,a,svc,t){
   const kb=svc==='kb'
-  const child=spawn(process.execPath,[join(root,(kb?'kb':a.kind)+'.mjs'),
+  const child=spawn(process.execPath,[
+    ...(!kb && a.kind==='whatsapp'?['--import',join(repo,'labs/local-instance-auth/fake-agent.mjs')]:[]),
+    join(root,(kb?'kb':a.kind)+'.mjs'),
     ...(kb?[join(a.cfg,'config.yaml')]:[])],{cwd:a.home,env:a.env,stdio:['ignore','pipe','pipe','ipc']})
   const done=once(child,'exit')
   let out=''
@@ -124,6 +136,7 @@ async function run(root,a,svc,t){
     const timeout=setTimeout(()=>child.kill('SIGKILL'),3000)
     try {await done} finally {clearTimeout(timeout)}
     assert.ok(!out.includes(headers(a).authorization.slice(7)),'key exposed in logs')
+    if(a.kind==='whatsapp')assert.doesNotMatch(out,/secret-canary|user:101|Bearer synthetic/)
   }
   t.after(stop)
   await wait(async()=>{
@@ -168,6 +181,81 @@ async function client(a,svc,lab){
     return r.content[0].text
   }}
 }
+
+for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated Channel → Codex mates → contact', {timeout:60000},async t=>{
+  const {WebSocketServer}=createRequire(join(repo,'shared/cli/package.json'))('ws')
+  const {createServer}=await import('node:http')
+  const {createInterface}=await import('node:readline')
+  const root=temporary()
+  const cleanup=[()=>rmSync(root,{recursive:true,force:true})],lab={after:f=>cleanup.unshift(f)}
+  t.after(async()=>{for(const f of cleanup)await f()})
+  await bundle(root,'kb')
+  await bundle(root,'whatsapp',mode==='baileys')
+  const a=config(join(root,'wa'),'whatsapp',{channel:9875,kb:7705},{},'101')
+  if(mode==='baileys'){
+    put(join(a.cfg,'config.yaml'),'channel_kind: whatsapp\n')
+    put(join(a.cfg,'secrets.yaml'),{channels:{whatsapp:{owner_number:'+12025550101',service_number:'+12025550102'}}})
+    const result=spawnSync(process.execPath,[join(root,'whatsapp.mjs'),'pair'],{env:a.env,encoding:'utf8'})
+    assert.equal(result.status,0,result.stderr)
+    assert.doesNotMatch(result.stdout+result.stderr,/fixture-only|1202555/)
+  }
+  auth(a,'enable --drained --execute')
+  const servers=[]
+  cleanup.unshift(async()=>{for(const s of servers)await s.close()})
+  const {child}=await run(root,a,'channel',lab)
+  const replies=[]
+  child.on('message',msg=>replies.push(msg))
+  assert.equal((await raw(a,'channel','/api/status')).status,403)
+  const call=(path,body)=>localFetch('channel',base(a,'channel')+path,body?{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+  }:{},paths(a.env))
+  await wait(async()=>{
+    const s=await (await call('/api/status')).json()
+    assert.doesNotMatch(JSON.stringify(s),/secret-canary/)
+    if(mode==='baileys')return s.connection==='connected' && s.paired
+    return s.inbound_health==='degraded' && !s.ok && s.last_poll_error==='HTTP 401'
+  },'authentication rejection was not visible')
+  for(const name of ['main','study']){
+    const cwd=join(root,'work'), socketPath=join(paths(a.env).run,'c-'+servers.length+'.sock'),statePath=join(root,name+'.json')
+    mkdirSync(cwd,{recursive:true})
+    put(statePath,{threads:{[name]:{id:name,ephemeral:false,path:join(root,name+'.jsonl'),cwd}}})
+    const server=createServer()
+    const ws=new WebSocketServer({server})
+    ws.on('connection',socket=>{
+      const fake=spawn(process.execPath,[join(repo,'tests/codex-app-server/fake-app-server.mjs')],
+        {env:{FAKE_CODEX_STATE:statePath},stdio:['pipe','pipe','ignore']})
+      socket.on('message',m=>fake.stdin.write(m+'\n'))
+      createInterface({input:fake.stdout}).on('line',l=>socket.send(l))
+      socket.on('close',()=>fake.kill())
+      fake.on('exit',()=>socket.close())
+    })
+    server.listen(socketPath)
+    await once(server,'listening')
+    servers.push({close:async()=>{ws.close();server.close();await once(server,'close')}})
+    const res=await call('/api/runtimes/codex',{name,cwd,endpoint:'unix://'+socketPath,thread_id:name})
+    assert.ok(res.ok,await res.text())
+  }
+  for(const [i,body] of ['to study: lesson','followup','to main: chat'].entries()){
+    child.send({from:'user:101',id:'wamid.'+i,timestamp:String(Math.floor(Date.now()/1000)),type:'text',text:{body}})
+    await wait(()=>replies.length>i,'missing WhatsApp reply '+i)
+    assert.equal(replies[i].to,'user:101')
+    assert.ok(replies[i].text.body.includes(i===2?'main':'study'),replies[i].text.body)
+    assert.ok(replies[i].text.body.includes('echo:'+body.split(': ').at(-1)))
+  }
+  const {createHash}=await import('node:crypto')
+  const bytes=Buffer.from([0,17,42,255])
+  child.send({from:'user:101',id:'wamid.document',timestamp:String(Math.floor(Date.now()/1000)),
+    type:'document',document:{id:'doc-1',caption:'to study: inspect',filename:'report.bin',
+      sha256:createHash('sha256').update(bytes).digest('base64')}})
+  await wait(()=>replies.length===4,'missing attachment reply')
+  const path=replies[3].text.body.match(/Local attachment path: ([^\n]+)/)?.[1]
+  assert.ok(path?.startsWith(join(root,'work','.telegram-attachments','study')+'/'))
+  assert.deepEqual(readFileSync(path),bytes)
+  const status=await (await call('/api/status')).json()
+  assert.equal(status.paired,true)
+  assert.equal(status.inbound_health,'healthy')
+  assert.doesNotMatch(JSON.stringify(status),/user:101|synthetic|wamid\./)
+})
 
 test('SIGPIPE is not a shutdown request', {skip:process.platform==='win32',timeout:60000},async t=>{
   const root=temporary()

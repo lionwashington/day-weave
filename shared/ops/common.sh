@@ -178,11 +178,11 @@ workshop_session_name() {
 
 # ── channel daemon resolution (single source of truth) ──────────────────────
 # Which channel daemon is active comes ONLY from config.yaml `channel_kind`
-# (telegram | lark; default telegram). The port comes ONLY from config.yaml
+# (telegram | lark | whatsapp; default telegram). The port comes ONLY from config.yaml
 # `channels.<kind>.port`. No runtime env knobs, no per-daemon config file —
 # config.yaml is the single source for both the kind and every channel's port.
 
-# ka_channel_kind → telegram | lark (default telegram). Invalid value =
+# ka_channel_kind → telegram | lark | whatsapp (default telegram). Invalid value =
 # fail-closed: error to stderr + return 2 (empty stdout), no silent default.
 ka_channel_kind() {
     local cfg kind v
@@ -194,8 +194,8 @@ ka_channel_kind() {
         [ -n "$v" ] && kind="$v"
     fi
     case "$kind" in
-        telegram|lark) printf '%s' "$kind" ;;
-        *) log_err "config channel_kind='$kind' is invalid (expected telegram|lark)"; return 2 ;;
+        telegram|lark|whatsapp) printf '%s' "$kind" ;;
+        *) log_err "config channel_kind='$kind' is invalid (expected telegram|lark|whatsapp)"; return 2 ;;
     esac
 }
 
@@ -256,7 +256,7 @@ _ka_yaml_channel_port() {
 
 # ka_channel_port → the port the active daemon binds, read from config.yaml
 # `channels.<kind>.port`. Falls back to the kind default (telegram 9877 /
-# lark 9876) only when config.yaml lacks the entry (e.g. before first deploy).
+# lark 9876 / whatsapp 9875) only when config.yaml lacks the entry (e.g. before first deploy).
 ka_channel_port() {
     local kind cfg port
     kind="$(ka_channel_kind)" || return 2
@@ -264,7 +264,7 @@ ka_channel_port() {
     port=""
     [ -f "$cfg" ] && port="$(_ka_yaml_channel_port "$cfg" "$kind")"
     if [ -z "$port" ]; then
-        if [ "$kind" = "lark" ]; then port=9876; else port=9877; fi
+        if [ "$kind" = "lark" ]; then port=9876; elif [ "$kind" = whatsapp ]; then port=9875; else port=9877; fi
     fi
     printf '%s' "$port"
 }

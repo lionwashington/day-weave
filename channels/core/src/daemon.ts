@@ -69,6 +69,7 @@ export function runChannelDaemon(opts: DaemonOptions): void {
   installSignalHandlers(async () => {
     clearInterval(probeTimer)
     await runtimeManager?.stop()
+    await opts.platform.stopInbound?.()
     if (httpServer?.listening) {
       await new Promise<void>(resolve => httpServer!.close(() => resolve()))
     }

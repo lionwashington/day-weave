@@ -118,7 +118,7 @@ def inspect(p, extra=None):
     check("attachments", p.state / "copyparty-inbox")
     if os.environ.get("KA_DAEMON_DATA_DIR"):
         check("attachments", os.environ["KA_DAEMON_DATA_DIR"])
-    for kind in ("telegram", "lark"):
+    for kind in ("telegram", "lark", "whatsapp"):
         check("attachments", p.root / "channels" / (kind + "-daemon") / "attachments")
     for name in ("backup", "backups", "config-backup", "raw"):
         check(name, p.root / name)

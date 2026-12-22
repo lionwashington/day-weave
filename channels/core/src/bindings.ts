@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-export type ChannelPlatform = 'telegram' | 'lark'
+export type ChannelPlatform = 'telegram' | 'lark' | 'whatsapp'
 export type ChannelRuntime = 'cc' | 'codex'
 
 export interface ChannelBinding {

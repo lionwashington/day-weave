@@ -1,0 +1,320 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { InboundDispatch, Platform } from '../core/src/platform.ts'
+import { parseRoutingPrefix, applyStickyRouting } from '../core/src/routing.ts'
+import { totalTargetCount } from '../core/src/targets.ts'
+
+type Event = {account?:string, qr?:string, closed?:number, fatal?:string}
+interface Device {
+  connect(): Promise<void>
+  close(): Promise<void>
+  save(): Promise<void>
+  online(): boolean
+  lookup(lid:string): Promise<string|null>
+  send(jid:string,text:string): Promise<boolean>
+  typing(key:any): Promise<void>
+  media(message:any): Promise<AsyncIterable<Uint8Array>>
+}
+export type Driver = (options:{
+  file:string, login:boolean, update:(event:Event)=>void, incoming:(message:any)=>void
+}) => Promise<Device>
+type Store = (cache:string, item:any, data:Buffer)=>Promise<string>
+type Route = {last?:string, seen:string[], next:number, numbers:Record<string,number>}
+type Link = {file:string, since:number, identity:string}
+const hash = (s:string)=>createHash('sha256').update(s).digest('hex')
+const key = (s:unknown)=>typeof s==='string' && /^\+[1-9]\d{6,14}$/.test(s) ? s.slice(1)+'@s.whatsapp.net' : ''
+const normalize = (jid:unknown)=>typeof jid==='string' ? jid.replace(/:\d+@/,'@') : ''
+const types = ['image','document','audio','video','sticker']
+const maxFile = 32 * 1024 * 1024
+
+function privateFile(path:string) {
+  try {
+    const st=lstatSync(path)
+    if (!st.isFile() || st.uid!==process.getuid?.() || st.nlink!==1 || st.mode&0o077) throw Error()
+    return true
+  } catch(e:any) {
+    if (e.code==='ENOENT') return false
+    throw Error('Unsafe WhatsApp state')
+  }
+}
+
+function write(file:string, value:unknown) {
+  const temp=file+'.'+randomUUID()
+  writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o600,flush:true})
+  renameSync(temp,file)
+}
+
+function bounded<T>(task:Promise<T>, ms=30_000) {
+  let timer:NodeJS.Timeout
+  return Promise.race([task,new Promise<never>((_,reject)=>{
+    timer=setTimeout(()=>reject(Error('timeout')),ms)
+  })]).finally(()=>clearTimeout(timer))
+}
+
+export class LinkedChannel implements Platform {
+  readonly name='whatsapp'
+  readonly replyToolDescription='Reply to the configured WhatsApp contact only (chat_id=owner).'
+  private owner:string
+  private service:string
+  private identity:string
+  private root:string
+  private cache:string
+  private routeFile:string
+  private linkFile:string
+  private ready:()=>boolean
+  private route:Route
+  private since=0
+  private driver:Driver
+  private store:Store
+  private device?:Device
+  private release?:()=>void
+  private status='starting'
+  private recent=''
+  private disconnects=0
+  private failures=0
+  private pending=0
+  private queue=Promise.resolve()
+  private outgoing=Promise.resolve()
+
+  constructor(dir:string, state:string, secret:any, driver:Driver, store:Store, ready = ()=>totalTargetCount()>0) {
+    this.ready=ready
+    this.owner=key(secret?.owner_number)
+    this.service=key(secret?.service_number)
+    if (!this.service || !this.owner || this.service===this.owner) throw Error('Two distinct numbers required')
+    this.identity=hash(this.owner+'/'+this.service)
+    this.driver=driver
+    this.store=store
+    this.cache=join(dir,'attachments')
+    this.root=resolve(state)
+    mkdirSync(this.root,{recursive:true,mode:0o700})
+    const st=lstatSync(this.root)
+    if (!st.isDirectory() || realpathSync(this.root)!==this.root ||
+        st.uid!==process.getuid?.() || st.mode&0o077) throw Error('Unsafe state directory')
+    this.linkFile=join(this.root,'link.json')
+    this.routeFile=join(this.root,'routes.json')
+    this.route=privateFile(this.routeFile)?JSON.parse(readFileSync(this.routeFile,'utf8')):
+      {seen:[],next:1,numbers:{}}
+    if (!Array.isArray(this.route.seen) || !Number.isSafeInteger(this.route.next) ||
+        !this.route.numbers) throw Error('Invalid route state')
+  }
+
+  // Hold a separate database lock across the socket lifetime. It also
+  // releases on SIGKILL and excludes a concurrent interactive login on macOS.
+  private async lock() {
+    const { DatabaseSync }=await import('node:sqlite')
+    const file=join(this.root,'lease.db')
+    privateFile(file)
+    const db=new DatabaseSync(file)
+    try { db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE') }
+    catch { db.close(); throw Error('Linked session busy') }
+    this.release=()=>{db.close(); this.release=undefined}
+  }
+
+  private current():Link|undefined {
+    if (!privateFile(this.linkFile)) return
+    const s=JSON.parse(readFileSync(this.linkFile,'utf8'))
+    if (s.identity!==this.identity || !/^device-[a-f0-9-]{36}\.db$/.test(s.file) ||
+        !Number.isSafeInteger(s.since) || !privateFile(join(this.root,s.file))) throw Error('Check session binding')
+    return s
+  }
+
+  async login(display:(qr:string)=>Promise<void>) {
+    await this.lock()
+    const name='device-'+randomUUID()+'.db'
+    const file=join(this.root,name)
+    let candidate:Device|undefined, accepted=false
+    try {
+      this.current() // do not repurpose a different user's directory
+      let reject!:(e:Error)=>void
+      const stop=new Promise<never>((_,fail)=>{reject=fail})
+      let verified=false
+      const update=(e:Event)=>{
+        if (e.qr) void display(e.qr).catch(()=>reject(Error()))
+        if (e.fatal) reject(Error())
+        if (e.account!==undefined) {
+          verified=normalize(e.account)===this.service
+          if (!verified) reject(Error())
+        }
+      }
+      candidate=await this.driver({file,login:true,update,incoming:()=>{}})
+      await bounded(Promise.race([candidate.connect(),stop]),120_000)
+      if (!verified || !candidate.online()) throw Error()
+      await candidate.save()
+      await candidate.close()
+      candidate=undefined
+      if (!privateFile(file)) throw Error()
+      write(this.linkFile,{file:name,since:Math.floor(Date.now()/1000),identity:this.identity})
+      accepted=true
+    } finally {
+      try { await candidate?.close() } finally {
+        if (!accepted) for (const ext of ['','-wal','-shm','-journal']) {
+          try { unlinkSync(file+ext) } catch {}
+        }
+        this.release?.()
+      }
+    }
+  }
+
+  private persist(update:Partial<Route>) {
+    const next={...this.route,...update}
+    write(this.routeFile,next)
+    this.route=next
+  }
+
+  numbering() {
+    return {numbers:this.route.numbers,next:this.route.next,
+      persist:(numbers:Record<string,number>,next:number)=>this.persist({numbers,next})}
+  }
+
+  instructions(name:string,number:number) {
+    return 'WhatsApp '+name+' (#'+number+'). For source=cc use send_to_channel to from_channel. '+
+      'For owner DMs reply only to chat_id="owner". Read original attachments at attachment_path.'
+  }
+
+  resolveReplyTarget(id:string) {return !id || id==='owner' ? 'owner':null}
+  isSelf(message:any) {return normalize(message?.key?.remoteJid)===this.owner && message.key.fromMe===false}
+
+  async startInbound(dispatch:InboundDispatch) {
+    try {
+      await this.lock()
+      const link=this.current()
+      if (!link) {this.status='pairing_required'; this.release?.(); return}
+      this.since=link.since
+      const update=(e:Event)=>{
+        if (this.status==='stopped') return
+        if (e.fatal || (e.account!==undefined && normalize(e.account)!==this.service)) {
+          this.status=e.fatal ?? 'wrong_service_number'
+          void this.device?.close().catch(()=>{})
+          this.device=undefined
+          return
+        }
+        if (e.account!==undefined) this.status='connected'
+        if (e.closed!==undefined && this.device) {
+          this.disconnects++
+          this.status=e.closed===440?'session_replaced':
+            [401,516].includes(e.closed)?'pairing_required':
+              [403,411].includes(e.closed)?'access_denied':'reconnecting'
+        }
+      }
+      this.device=await this.driver({file:join(this.root,link.file),login:false,update,
+        incoming:m=>{ void this.enqueue(m,dispatch) }})
+      // Baileys reconnects with our backoff policy; never create a second socket.
+      await this.device.connect()
+    } catch {
+      if (this.status==='starting') this.status='session_unavailable'
+    }
+  }
+
+  async stopInbound() {
+    this.status='stopped'
+    const device=this.device
+    this.device=undefined
+    try {await device?.close()} finally {this.release?.()}
+  }
+
+  private online() {
+    return this.status==='connected' && this.device?.online()===true
+  }
+
+  statusFields() {
+    const connected=this.online()
+    return {ok:connected,transport:'baileys',paired:connected,
+      connection:this.status==='connected' && !connected?'disconnected':this.status,
+      inbound_health:connected?'healthy':this.status==='starting'?'starting':'degraded',
+      disconnects_total:this.disconnects, delivery_failures_total:this.failures,
+      last_message_at:this.recent, pending_messages:this.pending}
+  }
+
+  async send(target:string, text:string) {
+    if (target!=='owner' || !text.trim()) return 'WhatsApp: invalid destination or text'
+    const work=this.outgoing.then(async()=>{
+      const chars=Array.from(text)
+      for(let i=0;i<chars.length;i+=4096) {
+        if (!this.online() || !await bounded(this.device!.send(this.owner,chars.slice(i,i+4096).join('')))) {
+          throw Error()
+        }
+      }
+    })
+    this.outgoing=work.catch(()=>{})
+    try { await work; return null }
+    catch { this.failures++; return 'WhatsApp: send not confirmed' }
+  }
+
+  private async allowed(m:any) {
+    const k=m?.key
+    if (!k || k.fromMe!==false || k.participant || !k.id || typeof k.id!=='string' ||
+        k.id.length>256 || m.broadcast || normalize(k.remoteJid)===this.service) return false
+    const jid=normalize(k.remoteJid), alt=normalize(k.remoteJidAlt)
+    if (jid===this.owner) return !alt || /^\d+@lid$/.test(alt) || alt===this.owner
+    if (!/^\d+@lid$/.test(jid) || (alt && alt!==this.owner)) return false
+    // Never equate a LID's digits with a telephone number. Only use the
+    // alternate address on the envelope or Baileys' authenticated LID store.
+    const mapped=normalize(await bounded(this.device!.lookup(jid),5000))
+    return mapped ? mapped===this.owner : alt===this.owner
+  }
+
+  async fetchAttachment({message,item}:any) {
+    try {
+      const size=Number(item.fileLength)
+      if (!Number.isSafeInteger(size) || size<=0 || size>maxFile || item.fileSha256?.length!==32) return ''
+      const chunks:Uint8Array[]=[]
+      let count=0
+      const stream=await this.device!.media(message)
+      for await (const chunk of stream) {
+        count+=chunk.byteLength
+        if (count>size) return ''
+        chunks.push(chunk)
+      }
+      const bytes=Buffer.concat(chunks,count)
+      if (count!==size || !createHash('sha256').update(bytes).digest().equals(item.fileSha256)) return ''
+      return await this.store(this.cache,{filename:item.fileName,mime_type:item.mimetype},bytes)
+    } catch { return '' }
+  }
+
+  private enqueue(m:any,dispatch:InboundDispatch) {
+    if (!this.online() || m?.key?.fromMe !== false) return
+    const jid=normalize(m.key.remoteJid)
+    if (jid!==this.owner && !/^\d+@lid$/.test(jid)) return
+    if (this.pending>=128) {this.failures++; return}
+    this.pending++
+    this.queue=this.queue.then(()=>this.receive(m,dispatch))
+      .catch(()=>{this.failures++}).finally(()=>{this.pending--})
+    return this.queue
+  }
+
+  private async receive(m:any,dispatch:InboundDispatch) {
+    const timestamp=Number(m?.messageTimestamp)
+    if (!m?.message || m.key?.isViewOnce || !Number.isSafeInteger(timestamp) || timestamp<this.since ||
+        !await this.allowed(m)) return
+    const id=hash(m.key.id)
+    if (this.route.seen.includes(id)) return
+    // Never unpack view-once, edited, protocol, reaction or quoted content.
+    const outer=m.message.ephemeralMessage?.message ?? m.message
+    const content=outer.documentWithCaptionMessage?.message ?? outer
+    const type=types.find(kind=>content[kind+'Message'])
+    const item=type ? content[type+'Message'] : undefined
+    const text=item ? item.caption ?? '' : content.conversation ?? content.extendedTextMessage?.text
+    if (typeof text!=='string' || (!item && !text.trim())) return
+    this.recent=new Date().toISOString()
+    for (let i=0;i<120 && !this.ready() && this.device;i++) await delay(500)
+    if (!this.ready() || !this.device) {
+      this.failures++
+      await this.send('owner','No mates online yet. Please retry.')
+      return
+    }
+    const parsed=parseRoutingPrefix(text)
+    const route=applyStickyRouting(parsed,this.route.last)
+    this.persist({seen:[...this.route.seen.slice(-1023),id],last:route.lastTarget})
+    void this.device.typing(m.key).catch(()=>{})
+    const path=item ? await this.fetchAttachment({message:m,item}) : ''
+    if (item && !path) {
+      this.failures++
+      await this.send('owner','附件下载或校验失败（上限 32 MiB），未投递，请重发。')
+      return
+    }
+    await dispatch(route.rawTargets,parsed.body || (type?'['+type+']':''),
+      {chat_id:'owner',message_id:id},type?[{path,kind:type,messageId:id}]:[])
+  }
+}

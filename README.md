@@ -1,7 +1,7 @@
 # Day Weave
 
 Day Weave (`ka`) runs independent Claude Code, Codex and Antigravity
-mates in tmux. Route messages through Telegram or Lark. Mates can work on
+mates in tmux. Route messages through Telegram, Lark or [WhatsApp](docs/channels/whatsapp/SETUP.md). Mates can work on
 the same files without sharing a runtime session. The optional knowledge
 base captures conversations and distills them into local Markdown.
 
@@ -38,7 +38,7 @@ orchestration / communication / scheduling) plus shared / config / tests:
 | `kb/adapter-cc` | Claude Code runtime adapter (capture hook, scheduler, install) |
 | `kb/ops` | Background distill worker scripts |
 | `channels/core` | **Communication.** Platform-independent MCP-over-HTTP daemon kernel (sessions, routing, dispatch, re-adopt self-heal) |
-| `channels/telegram`, `channels/lark` | Telegram / Lark platform adapters; `channels/ops/daemon.sh` is the `ka channel` CLI |
+| `channels/telegram`, `channels/lark`, `channels/whatsapp` | Telegram / Lark / WhatsApp platform adapters; `channels/ops/daemon.sh` is the `ka channel` CLI |
 | `workshop/ops` | **Orchestration.** `ka workshop` (tmux panes / runtime adapters) + start-pane / wait-ready / tmux & yaml helpers |
 | `cron/ops` | **Scheduling.** `ka cron` business schedules; managed systemd/LaunchDaemon jobs or standalone crontab/LaunchAgents |
 | `shared/cli`, `shared/bin/ka`, `shared/ops` | Commander command tree, stable launcher, diagnostics and native services |
@@ -54,7 +54,7 @@ orchestration / communication / scheduling) plus shared / config / tests:
 - **MCP servers** expose the KB and the domain tools to any MCP-capable agent.
 - **Channel daemon** (`channel-core` + a platform adapter) runs as a standalone
   MCP-over-HTTP service. Each agent session connects to it, so you can send a message
-  in Telegram / a Lark group and the corresponding session receives it and can reply.
+  in Telegram, a Lark group or a WhatsApp agent chat and the corresponding session receives it and can reply.
 - **`ka workshop`** brings up multiple agent sessions, each in its own tmux pane / cwd /
   channel, all bound to the daemon.
 - **Design / runtime separation.** This repo is pure design-time source. `install.sh`

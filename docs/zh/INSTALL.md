@@ -5,7 +5,7 @@
 **同机多人**：每人用独立普通系统账号安装。先升级、启用并验证[本机认证](local-instance-auth.md)，
 再允许第二位用户执行命令。仅改端口不能隔离用户，安装新版也不会自动切换连接方式。
 
-配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。Lark 见 [Ubuntu 安装说明](../INSTALL_UBUNTU.md)。
+配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。WhatsApp 见 [Agent 配置](../channels/whatsapp/SETUP.md)。Lark 见 [Ubuntu 安装说明](../INSTALL_UBUNTU.md)。
 
 **先选一种服务管理方式。** 无人值守的 Linux（systemd）与 macOS（系统 LaunchDaemons）建议使用[托管 v2](../components/service-design.md)。先部署代码并设置私有配置，再按托管手册预览、授权和验收。跳过下文独立启动、整套 `--switch` 和 `ka cron install`，不要重复注册服务或调度。生产发布遵循[仓库流程](../../CONTRIBUTING.md)。
 
@@ -64,13 +64,13 @@ pnpm build
 | Node MCP：kb、market | `kb/mcp/kb/dist/{index,daemon}.mjs`, `kb/mcp/market/index.mjs` | esbuild `--bundle` 单文件 |
 | Node MCP：opennutrition | `kb/mcp/opennutrition/` | 构建 + 拷贝（原生 sqlite + 数据集） |
 | Python MCP：ibkr、hkprop | `kb/venvs/{ibkr,hkprop}/` | `uv build` 出 wheel → 安装进 venv |
-| Channel 守护进程（telegram + lark） | `channels/{telegram,lark}-daemon/` | esbuild `--bundle` + 脚本（不含密钥） |
+| Channel 守护进程（telegram + lark + whatsapp） | `channels/{telegram,lark,whatsapp}-daemon/` | esbuild `--bundle` + 脚本（不含密钥） |
 | CC hooks（capture/compact） | `kb/hooks/` | esbuild `--bundle`（折叠进 `@ka/core`） |
 | core CLI（供 `/kb` 使用） | `kb/core/dist/` | 直接拷贝（tsup 自包含 ESM，并生成 runtime `package.json`） |
 | skills（kb、daily-brief 等） | `kb/skills/<name>/SKILL.md` | 直接拷贝；`--switch` 同时链接到 Claude 与 Codex 的技能目录 |
 | 配置模板 + 数据目录 | `config/`（`*.example.*` 模板）+ `state/` + `raw/` + `pending-topics/` | 初始化播种，永不覆盖 |
 
-`--only daemon` 会同时构建 Telegram 和 Lark 两个 runtime；使用 `--only telegram-daemon` 或 `--only lark-daemon` 可只部署一个平台。`--switch` 只会启动或重启与 `channel_kind` 一致的目标。对任一 daemon 目标显式传入 `--channel-kind` 时，安装器会把该选择写入共享的 `config/config.yaml`，但不会改动平台配置值或密钥。
+`--only daemon` 会同时构建 Telegram、Lark 和 WhatsApp 三个 runtime；使用 `--only telegram-daemon`、`--only whatsapp-daemon` 或 `--only lark-daemon` 可只部署一个平台。`--switch` 只会启动或重启与 `channel_kind` 一致的目标。对任一 daemon 目标显式传入 `--channel-kind` 时，安装器会把该选择写入共享的 `config/config.yaml`，但不会改动平台配置值或密钥。
 
 ### 单组件部署及其他参数
 
@@ -82,7 +82,7 @@ pnpm build
 | 参数 | 作用 |
 |------|--------|
 | `--dry-run` | 打印每个动作；不做任何改动。 |
-| `--only <component>` | 只部署单个组件。有效值：`ka`、`node-mcp`、`kb-mcp`、`python-mcp`、`daemon`、`telegram-daemon`、`lark-daemon`、`hooks`、`core-cli`、`skills`、`config`。 |
+| `--only <component>` | 只部署单个组件。有效值：`ka`、`node-mcp`、`kb-mcp`、`python-mcp`、`daemon`、`telegram-daemon`、`lark-daemon`、`whatsapp-daemon`、`hooks`、`core-cli`、`skills`、`config`。 |
 | `--without-kb` | 跳过 KB 检索服务、捕获和标准提炼任务，保留其他工具。 |
 | `--skill <name>` | 与 `--only skills` 配合，仅部署并切换指定 Skill，不触碰其他 Skill。 |
 | `--switch` | 部署后，把线上注册项切换到 runtime（MCP、ka 链接、cron、hooks、daemon、skills）。见第六步。 |
@@ -234,7 +234,7 @@ ka cron list                  # 列出任务及其调度 / 上次运行 / 状态
 ka help services           # 也可在命令、子命令后加 -h 或 --help，不会触发操作
 ka status                  # 部署模式、默认 mate、收消息、附件、可选 KB 和任务
 ka doctor                  # 深入诊断和按部署模式区分的建议
-ka channel status --json   # 当前 Telegram 或 Lark 的状态；不要公开原始输出
+ka channel status --json   # 当前 Telegram、Lark 或 WhatsApp 的状态；不要公开原始输出
 ```
 
 `status` 退出码 0 表示正常，1 表示降级，2 可能表示会话不存在。`doctor` 有警告或错误返回 1。

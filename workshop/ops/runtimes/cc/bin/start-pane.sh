@@ -71,7 +71,7 @@ if [ -n "${KA_CHANNEL:-}" ]; then
     # lark-channel@9876. KA_CHANNEL_KIND defaults to telegram (back-compat).
     _chan_kind="${KA_CHANNEL_KIND:-telegram}"
     _chan_server="${_chan_kind}-channel"      # telegram-channel | lark-channel
-    if [ "$_chan_kind" = "lark" ]; then _def_port=9876; else _def_port=9877; fi
+    if [ "$_chan_kind" = "lark" ]; then _def_port=9876; elif [ "$_chan_kind" = whatsapp ]; then _def_port=9875; else _def_port=9877; fi
     _chan_port="${KA_CHANNEL_PORT:-$_def_port}"
     _chan_url="http://127.0.0.1:${_chan_port}/mcp?name=${KA_CHANNEL}"
     _mcp_mode="${KA_PANE_MCP_MODE:-isolated}"   # isolated (default) | local (legacy)

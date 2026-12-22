@@ -54,7 +54,7 @@ This covers local Channel and KB requests, not provider or Bot credentials.
 
 `ka` is the command-line entry point of Knowledge Assistant, used to:
 
-- manage independent Claude Code (`cc`), `codex` and `antigravity` mates via Telegram or Lark;
+- manage independent Claude Code (`cc`), `codex` and `antigravity` mates via Telegram, Lark or WhatsApp;
 - run health diagnostics (`ka status` / `ka doctor`);
 - manage declarative **cron** scheduled jobs (`ka cron`);
 - trigger background knowledge-base distillation (`ka kb distill`).
@@ -62,7 +62,7 @@ This covers local Channel and KB requests, not provider or Bot credentials.
 Each mate has a separate process, channel and runtime binding. Workdirs may be shared;
 files in them are shared too. Bind different Codex threads in a shared cwd rather
 than relying on latest. Route explicitly with `to <name>:` or `to <number>:`;
-unprefixed Telegram messages can follow a previous selection.
+unprefixed Telegram and WhatsApp messages can follow a previous selection.
 
 ## Installation
 
@@ -347,7 +347,7 @@ legacy controls require a role.
 
 | Subsystem | Default loopback port | Configuration |
 |---|---|---|
-| Channel | Telegram 9877 or Lark 9876 | `channels.<kind>.port` |
+| Channel | Telegram 9877, Lark 9876 or WhatsApp 9875 | `channels.<kind>.port` |
 | Optional KB | 7705 | `kb.retrieval.daemon.port` |
 
 Standalone recovery requires a separately configured scheduler. Do not assume a
@@ -359,7 +359,7 @@ persists across deployments; `ka kb status` then reports disabled rather than do
 
 All channel-daemon operations live here (formerly `ka daemon`; before that the retired Workshop daemon flag).
 `ka channel` acts on the **active** daemon — the kind comes from `config/config.yaml`
-`channel_kind` (telegram | lark) and the port from that file's
+`channel_kind` (telegram | lark | whatsapp) and the port from that file's
 `channels.<kind>.port`. There is no per-command kind override;
 before changing kinds, drain work and stop the previous owner. Deploy the selected
 adapter and review the managed plan (or start the new standalone Channel).
@@ -432,11 +432,11 @@ FTS5 does not warm an embedding model or run a startup vector reindex.
 Deploy only retrieval with `./install.sh --only kb-mcp`. See
 [retrieval](components/kb-retrieval.md) for refresh and fallback behavior.
 
-## Telegram and Lark
+## Telegram, Lark and WhatsApp
 
 The active Channel handles owner messages and inter-mate routing. Tool
-availability depends on the runtime and policy. See [Telegram](channels/telegram/README.md)
-and [Lark](channels/lark/README.md) for routing and authorization.
+availability depends on the runtime and policy. See [Telegram](channels/telegram/README.md),
+[Lark](channels/lark/README.md) and [WhatsApp](channels/whatsapp/SETUP.md) for routing and authorization.
 
 ## `ka status` — health summary
 
@@ -446,7 +446,7 @@ actual default startup plan. It resolves the `main` alias, excludes optional
 mates and lists intentionally paused managed defaults separately. An absent
 session is still reported, even after a deliberate whole-Workshop stop.
 
-- Channel: use the configured kind and port (Telegram 9877 or Lark 9876
+- Channel: use the configured kind and port (Telegram 9877, Lark 9876 or WhatsApp 9875
   by default). HTTP reachability is separate from inbound polling / event
   health and attachment readiness. `starting` is not yet healthy.
 - KB: use `kb.retrieval.daemon.port` (default 7705). `disabled by host profile`
@@ -523,7 +523,7 @@ runtime or transport. For example, an entry in the existing `jobs` list:
 
 Workshop owns the binding, runtime and session. The runner resolves the live
 route at execution time. Changing runtime does not require editing the job.
-Telegram/Lark settings stay in `channels.<kind>`. No KB installation or
+Telegram/Lark/WhatsApp settings stay in `channels.<kind>`. No KB installation or
 [capture permission](components/kb-turn-capture.md) is needed to route a prompt.
 
 Use `--mate` when creating a prompt or converting another job to one. An

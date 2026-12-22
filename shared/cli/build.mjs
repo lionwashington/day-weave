@@ -44,7 +44,7 @@ try {
   // Component releases install independently of the CLI. Pin the shell
   // readers in each active release, not just the common management scripts.
   const components = {}
-  for (const kind of ['telegram','lark','kb']) {
+  for (const kind of ['telegram','lark','whatsapp','kb']) {
     const source = kind === 'kb' ? 'kb/ops/kb-retrieval' : 'channels/'+kind
     const scripts = ['daemon.sh','start.sh','stop.sh','status.sh']
     if (kind === 'kb') scripts.push('daemon-process.sh')

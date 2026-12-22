@@ -9,7 +9,7 @@ function run() {
   const [vendor,kind,mate,bin] = process.argv.slice(2)
   const p=paths()
   credential(p)
-  check(['telegram','lark'].includes(kind) && /^[a-z0-9_-]{1,64}$/.test(mate))
+  check(['telegram','lark','whatsapp'].includes(kind) && /^[a-z0-9_-]{1,64}$/.test(mate))
   const script=join(p.root,'shared/cli/dist/local-mcp.mjs')
   check(existsSync(script))
   const env={KA_HOME:p.root, KA_CONFIG_DIR:p.config, KA_STATE_DIR:p.state}
