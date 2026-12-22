@@ -29,6 +29,30 @@ function waitForNotification(client: AppServerClient, method: string): Promise<a
   })
 }
 
+test('a peer closing stdin rejects the request without crashing the daemon', {
+  skip: process.platform === 'win32', timeout: 8000,
+}, async t => {
+  const client = new AppServerClient({
+    command: process.execPath,
+    args: ['-e', `
+      require('node:fs').closeSync(0)
+      console.log(JSON.stringify({method:'reader/closed'}))
+      setTimeout(() => process.exit(0), 1500)
+    `],
+    requestTimeoutMs: 3000,
+  })
+  t.after(() => client.stop())
+  const closed = waitForNotification(client, 'reader/closed')
+  await client.start()
+  await closed
+  await assert.rejects(client.request('initialize', {}), /EPIPE|ECONNRESET|not writable/)
+})
+
+test('unavailable socket rejects connect without an unhandled readline error', async () => {
+  const client = new AppServerClient({ socketPath: join(tmpdir(), `absent-${process.pid}`, 'test.sock') })
+  await assert.rejects(client.start(), /ENOENT/)
+})
+
 test('production client initializes, runs a turn, and resumes a durable thread', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-channel-codex-'))
   const statePath = join(dir, 'state.json')

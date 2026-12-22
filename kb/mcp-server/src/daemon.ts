@@ -359,7 +359,9 @@ export async function runRetrievalDaemon(configPath?: string): Promise<Server> {
 }
 
 function installSignalHandlers(log: (msg: string) => void): void {
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGPIPE', 'SIGQUIT'] as const) {
+  // Keep Node's default SIGPIPE handling: a broken client pipe must not
+  // start the native teardown path for all retrieval sessions.
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT'] as const) {
     process.on(sig, () => {
       log(`received ${sig}, exiting`)
       // Hard-exit past native teardown. process.exit(0) runs the onnxruntime /

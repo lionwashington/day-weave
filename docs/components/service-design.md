@@ -25,6 +25,10 @@ boot scripts, paths, accounts or credentials belong in the release.
   deliberately stopped mates. Storage outage degrades attachments, not text.
   Supervisor tracks exits, probe handles sustained loss of responsiveness.
   Healthy poll, application readiness and PID ownership are separate signals.
+* A broken pipe is not a shutdown request. Channel (Telegram and Lark) and
+  KB retrieval leave SIGPIPE ignored by Node. A failed write must not stop
+  unrelated sessions or imply successful delivery. Use the service manager
+  for intentional stops; SIGTERM still follows each daemon's cleanup path.
 * cron.yaml stays the task catalog. Compile enabled jobs into systemd timers
   and paired oneshots or launchd calendar jobs, never duplicate an existing
   scheduler. Pass only a validated job key to cron-run; commands and env remain

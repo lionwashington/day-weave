@@ -79,7 +79,15 @@ export class AppServerClient extends EventEmitter {
       this.stderr += chunk
       this.emit('stderr', chunk)
     })
-    createInterface({ input: child.stdout }).on('line', line => this.onLine(line))
+    // Pipe errors belong to this transport, not to the daemon or other mates.
+    // ChildProcess 'error' alone does not catch a write to closed stdin.
+    const pipeError = (error: Error) => {
+      if (this.child !== child || this.stopping) return
+      this.failAll(error)
+      this.emit('transport-error', error)
+    }
+    child.stdin.on('error', pipeError)
+    createInterface({ input: child.stdout }).on('error', pipeError).on('line', line => this.onLine(line))
     child.once('error', error => this.failAll(error))
     child.once('exit', (code, signal) => {
       const suffix = this.stderr.trim() ? `: ${this.stderr.trim()}` : ''
@@ -112,7 +120,13 @@ export class AppServerClient extends EventEmitter {
         reject(new Error(`app-server request timed out: ${method} (${timeoutMs}ms)`))
       }, timeoutMs)
       this.pending.set(id, { method, resolve, reject, timer })
-      this.write({ method, id, params })
+      try {
+        this.write({ method, id, params })
+      } catch (error) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error)
+      }
     })
   }
 
@@ -161,7 +175,9 @@ export class AppServerClient extends EventEmitter {
       const socket = createConnection(socketPath)
       let settled = false
       socket.setEncoding('utf8')
-      createInterface({ input: socket }).on('line', line => this.onLine(line))
+      // readline re-emits input errors. The socket handlers below own failure
+      // reporting and reconnection; don't let the second emission escape.
+      createInterface({ input: socket }).on('error', () => socket.destroy()).on('line', line => this.onLine(line))
       socket.once('connect', () => {
         settled = true
         this.socket = socket

@@ -33,7 +33,9 @@ export interface DaemonOptions {
 
 function installSignalHandlers(cleanup: () => Promise<void>): void {
   let shuttingDown = false
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGPIPE', 'SIGQUIT'] as const) {
+  // Leave SIGPIPE at Node's default (ignored). A disconnected reader is a
+  // stream error, not a request to shut down every mate.
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT'] as const) {
     process.on(sig, () => {
       if (shuttingDown) return
       shuttingDown = true

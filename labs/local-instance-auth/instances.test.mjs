@@ -135,7 +135,7 @@ async function run(root,a,svc,t){
       return data.pid===child.pid && (!kb || data.ready)
     }catch{return false}
   },'waiting for '+svc)
-  return stop
+  return Object.assign(stop,{child})
 }
 
 async function unixRequest(x,path,auth=x,post,session){
@@ -168,6 +168,34 @@ async function client(a,svc,lab){
     return r.content[0].text
   }}
 }
+
+test('SIGPIPE is not a shutdown request', {skip:process.platform==='win32',timeout:60000},async t=>{
+  const root=temporary()
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  symlinkSync(join(repo,'kb/core/node_modules'),join(root,'node_modules'),'dir')
+  for(const kind of ['telegram','lark','kb'])await bundle(root,kind)
+  for(const kind of ['telegram','lark','kb'])await t.test(kind,async sub=>{
+    const kb=kind==='kb', svc=kb?'kb':'channel'
+    const bot=await (kind==='lark'?startMockWebhook():startMockTelegram())
+    const cleanup=[()=>bot.close()],lab={after:f=>cleanup.unshift(f)}
+    sub.after(async()=>{for(const f of cleanup)await f()})
+    const x=config(join(root,kind),kb?'telegram':kind,{channel:9877,kb:7705},bot,'101')
+    put(join(x.home,'memory/topics/sample.md'),'# Sample\n\nPlumfruit\n')
+    auth(x,'enable --drained --execute')
+    const {child}=await run(root,x,svc,lab)
+    const consumer=await client(x,svc,lab)
+    for(let n=0;n<2;n++){
+      assert.ok(child.kill('SIGPIPE'))
+      await delay(100)
+      assert.equal(child.exitCode,null)
+      const res=await raw(x,svc,'/api/status',{headers:headers(x)})
+      assert.equal(res.status,200)
+      assert.equal(JSON.parse(res.text()).pid,child.pid)
+      const result=kb?await consumer.call('kb_read_topic',{topic:'sample'}):await consumer.call('list_channels')
+      assert.ok(result.includes(kb?'Plumfruit':'main'))
+    }
+  })
+})
 
 test('separate homes, same mate names, authenticated production handlers', {timeout:180000},async t=>{
   const root=temporary(),cleanup=[],lab={after:f=>cleanup.unshift(f)}
