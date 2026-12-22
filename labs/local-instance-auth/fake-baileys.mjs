@@ -7,31 +7,40 @@ import {Readable} from 'node:stream'
 
 export const DEFAULT_CONNECTION_CONFIG={logger:{child:()=>({})}}
 const account='12025550102:1@s.whatsapp.net'
-const owner='12025550101@s.whatsapp.net'
+const self=process.env.FIXTURE_SELF==='1'
+const owner=self?'12025550102@s.whatsapp.net':'12025550101@s.whatsapp.net'
+const me={id:account,lid:'731:1@lid'}
 export async function useSqliteAuthState({dbPath}){
   const linked=existsSync(dbPath)
   if(linked)assert.equal(readFileSync(dbPath,'utf8'),'linked')
-  return {state:{linked},saveCreds:async()=>writeFileSync(dbPath,'linked',{mode:0o600}),close:()=>{}}
+  return {state:{linked,creds:{me}},saveCreds:async()=>writeFileSync(dbPath,'linked',{mode:0o600}),close:()=>{}}
 }
 export const downloadMediaMessage=async()=>Readable.from([Buffer.from([0,17,42,255])])
 
-export default function create({shouldSyncHistoryMessage,autoConnect,auth,markOnlineOnConnect}){
+export default function create({shouldSyncHistoryMessage,autoConnect,auth,markOnlineOnConnect,shouldIgnoreJid}){
   assert.equal(shouldSyncHistoryMessage({}),false)
   assert.equal(autoConnect,false)
   assert.equal(markOnlineOnConnect,false)
   const ev=new EventEmitter()
+  if(self){
+    for (const jid of [account,owner,'731@lid']) assert.equal(shouldIgnoreJid(jid),false)
+    for (const jid of ['123@g.us','17@lid','12025550101@s.whatsapp.net']) assert.equal(shouldIgnoreJid(jid),true)
+  }
   const inject=m=>{
     const message=m.document?{documentMessage:{fileName:m.document.filename,fileLength:4,
       fileSha256:Buffer.from(m.document.sha256,'base64'),caption:m.document.caption}}:{conversation:m.text.body}
-    const item={messageTimestamp:Number(m.timestamp),key:{id:m.id,remoteJid:owner,fromMe:false},message}
+    const item={messageTimestamp:Number(m.timestamp),key:{id:m.id,remoteJid:self?'731@lid':owner,fromMe:self},message}
     // Denied chat, historical replay, outgoing echo, genuine DM, duplicate.
     ev.emit('messages.upsert',{type:'append',messages:[{...item,key:{...item.key,id:'history'}}]})
     ev.emit('messages.upsert',{type:'notify',messages:[
       {...item,key:{...item.key,id:'stranger',remoteJid:'12025550103@s.whatsapp.net'}},
-      {...item,key:{...item.key,id:'own',fromMe:true}},item,item]})
+      {...item,key:{...item.key,id:'wrong-direction',fromMe:!self}},
+      ...(self?[{...item,key:{...item.key,id:'note'},message:{conversation:'secret-canary'}},
+        {...item,key:{...item.key,id:'other-lid',remoteJid:'17@lid',remoteJidAlt:owner}}]:[]),
+      item,item]})
   }
   return {
-    user:{id:account},ev,ws:{isOpen:true},status:'open',
+    user:me,ev,ws:{isOpen:true},status:'open',
     async connect(){
       if(!auth.linked)ev.emit('connection.update',{qr:'fixture-only'})
       else process.on('message',inject)
@@ -42,6 +51,11 @@ export default function create({shouldSyncHistoryMessage,autoConnect,auth,markOn
     async readMessages(){},async sendPresenceUpdate(){},
     async sendMessage(jid,{text}){
       assert.equal(jid,owner)
+      if(self){
+        assert.match(text,/^\[KA\] /)
+        ev.emit('messages.upsert',{type:'notify',messages:[{messageTimestamp:Math.floor(Date.now()/1000),
+          key:{remoteJid:owner,fromMe:true,id:'reply-'+Date.now()},message:{conversation:text}}]})
+      }
       process.send({to:'user:101',text:{body:text}})
       return {key:{id:'ok'}}
     }

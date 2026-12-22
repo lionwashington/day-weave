@@ -8,7 +8,7 @@ shell access to a second user, upgrade **both** installations and follow
 does not activate it. Separate port numbers alone do not isolate users.
 
 Set up automatic conversation capture, MCP tools, scheduled jobs, and the
-Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md) and [WhatsApp Agent setup](channels/whatsapp/SETUP.md).
+Telegram workshop. See also [Ubuntu/Lark](INSTALL_UBUNTU.md) and [WhatsApp setup](channels/whatsapp/SETUP.md).
 
 **Choose one service owner before starting anything.** For unattended Linux
 (systemd) or macOS (system LaunchDaemons), use [managed v2](components/service-design.md).
