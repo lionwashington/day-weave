@@ -6,7 +6,7 @@ import type { InboundDispatch, Platform } from '../core/src/platform.ts'
 import { parseRoutingPrefix, applyStickyRouting } from '../core/src/routing.ts'
 import { totalTargetCount } from '../core/src/targets.ts'
 
-type Event = {account?:string, qr?:string, closed?:number, fatal?:string}
+type Event = {account?:string, lid?:string, qr?:string, closed?:number, fatal?:string}
 interface Device {
   connect(): Promise<void>
   close(): Promise<void>
@@ -18,7 +18,7 @@ interface Device {
   media(message:any): Promise<AsyncIterable<Uint8Array>>
 }
 export type Driver = (options:{
-  file:string, login:boolean, update:(event:Event)=>void, incoming:(message:any)=>void
+  file:string, login:boolean, selfChat?:boolean, update:(event:Event)=>void, incoming:(message:any)=>void
 }) => Promise<Device>
 type Store = (cache:string, item:any, data:Buffer)=>Promise<string>
 type Route = {last?:string, seen:string[], next:number, numbers:Record<string,number>}
@@ -26,6 +26,26 @@ type Link = {file:string, since:number, identity:string}
 const hash = (s:string)=>createHash('sha256').update(s).digest('hex')
 const key = (s:unknown)=>typeof s==='string' && /^\+[1-9]\d{6,14}$/.test(s) ? s.slice(1)+'@s.whatsapp.net' : ''
 const normalize = (jid:unknown)=>typeof jid==='string' ? jid.replace(/:\d+@/,'@') : ''
+export function ownAddress(jid:unknown, account:unknown, lid:unknown) {
+  const address=normalize(jid)
+  return /^\d+@s\.whatsapp\.net$/.test(address) ? address===normalize(account)
+    : /^\d+@lid$/.test(address) && address===normalize(lid)
+}
+
+// Self-chat never inherits a target, accepts a broadcast or interprets a note
+// as a follow-up. Every message (including media) must name exactly one mate.
+function command(text:string) {
+  return /^to[ \t]+(?!all[ \t]*[:：])[a-z0-9_-]{1,64}[ \t]*[:：]/i.test(text)
+}
+
+function payload(m:any) {
+  const outer=m?.message?.ephemeralMessage?.message ?? m?.message
+  const content=outer?.documentWithCaptionMessage?.message ?? outer
+  const type=types.find(kind=>content?.[kind+'Message'])
+  const item=type ? content[type+'Message'] : undefined
+  const text=item ? item.caption ?? '' : content?.conversation ?? content?.extendedTextMessage?.text
+  return {type,item,text}
+}
 const types = ['image','document','audio','video','sticker']
 const maxFile = 32 * 1024 * 1024
 
@@ -58,6 +78,8 @@ export class LinkedChannel implements Platform {
   readonly replyToolDescription='Reply to the configured WhatsApp contact only (chat_id=owner).'
   private owner:string
   private service:string
+  private selfChat:boolean
+  private lid?:string
   private identity:string
   private root:string
   private cache:string
@@ -78,12 +100,15 @@ export class LinkedChannel implements Platform {
   private queue=Promise.resolve()
   private outgoing=Promise.resolve()
 
-  constructor(dir:string, state:string, secret:any, driver:Driver, store:Store, ready = ()=>totalTargetCount()>0) {
+  constructor(dir:string, state:string, secret:any, driver:Driver, store:Store, ready = ()=>totalTargetCount()>0, selfChat=false) {
     this.ready=ready
+    if (typeof selfChat!=='boolean') throw Error('Invalid self-chat setting')
+    this.selfChat=selfChat
     this.owner=key(secret?.owner_number)
-    this.service=key(secret?.service_number)
-    if (!this.service || !this.owner || this.service===this.owner) throw Error('Two distinct numbers required')
-    this.identity=hash(this.owner+'/'+this.service)
+    this.service=selfChat ? this.owner : key(secret?.service_number)
+    if (!this.service || !this.owner || (selfChat ? secret.service_number!==undefined : this.service===this.owner))
+      throw Error('Invalid linked-device mode or numbers')
+    this.identity=hash(selfChat ? 'self-chat/'+this.owner : this.owner+'/'+this.service)
     this.driver=driver
     this.store=store
     this.cache=join(dir,'attachments')
@@ -138,7 +163,7 @@ export class LinkedChannel implements Platform {
           if (!verified) reject(Error())
         }
       }
-      candidate=await this.driver({file,login:true,update,incoming:()=>{}})
+      candidate=await this.driver({file,login:true,selfChat:this.selfChat,update,incoming:()=>{}})
       await bounded(Promise.race([candidate.connect(),stop]),120_000)
       if (!verified || !candidate.online()) throw Error()
       await candidate.save()
@@ -174,7 +199,13 @@ export class LinkedChannel implements Platform {
   }
 
   resolveReplyTarget(id:string) {return !id || id==='owner' ? 'owner':null}
-  isSelf(message:any) {return normalize(message?.key?.remoteJid)===this.owner && message.key.fromMe===false}
+  isSelf(message:any) {
+    const k=message?.key
+    if (!this.selfChat) return normalize(k?.remoteJid)===this.owner && k?.fromMe===false
+    const own=(jid:unknown)=>ownAddress(jid,this.owner,this.lid)
+    return k?.fromMe===true && !k.participant && !k.participantAlt && !message.broadcast &&
+      own(k.remoteJid) && (k.remoteJidAlt==null || own(k.remoteJidAlt))
+  }
 
   async startInbound(dispatch:InboundDispatch) {
     try {
@@ -190,7 +221,7 @@ export class LinkedChannel implements Platform {
           this.device=undefined
           return
         }
-        if (e.account!==undefined) this.status='connected'
+        if (e.account!==undefined) {this.lid=e.lid; this.status='connected'}
         if (e.closed!==undefined && this.device) {
           this.disconnects++
           this.status=e.closed===440?'session_replaced':
@@ -198,7 +229,7 @@ export class LinkedChannel implements Platform {
               [403,411].includes(e.closed)?'access_denied':'reconnecting'
         }
       }
-      this.device=await this.driver({file:join(this.root,link.file),login:false,update,
+      this.device=await this.driver({file:join(this.root,link.file),login:false,selfChat:this.selfChat,update,
         incoming:m=>{ void this.enqueue(m,dispatch) }})
       // Baileys reconnects with our backoff policy; never create a second socket.
       await this.device.connect()
@@ -220,7 +251,7 @@ export class LinkedChannel implements Platform {
 
   statusFields() {
     const connected=this.online()
-    return {ok:connected,transport:'baileys',paired:connected,
+    return {ok:connected,transport:'baileys',self_chat:this.selfChat,paired:connected,
       connection:this.status==='connected' && !connected?'disconnected':this.status,
       inbound_health:connected?'healthy':this.status==='starting'?'starting':'degraded',
       disconnects_total:this.disconnects, delivery_failures_total:this.failures,
@@ -231,8 +262,12 @@ export class LinkedChannel implements Platform {
     if (target!=='owner' || !text.trim()) return 'WhatsApp: invalid destination or text'
     const work=this.outgoing.then(async()=>{
       const chars=Array.from(text)
-      for(let i=0;i<chars.length;i+=4096) {
-        if (!this.online() || !await bounded(this.device!.send(this.owner,chars.slice(i,i+4096).join('')))) {
+      // Echoes from linked devices can also be fromMe=true. Frame *each*
+      // chunk outside the command grammar, even across retries and restarts.
+      const prefix=this.selfChat?'[KA] ':''
+      const size=4096-prefix.length
+      for(let i=0;i<chars.length;i+=size) {
+        if (!this.online() || !await bounded(this.device!.send(this.owner,prefix+chars.slice(i,i+size).join('')))) {
           throw Error()
         }
       }
@@ -244,8 +279,10 @@ export class LinkedChannel implements Platform {
 
   private async allowed(m:any) {
     const k=m?.key
-    if (!k || k.fromMe!==false || k.participant || !k.id || typeof k.id!=='string' ||
-        k.id.length>256 || m.broadcast || normalize(k.remoteJid)===this.service) return false
+    if (!k || k.participant || !k.id || typeof k.id!=='string' ||
+        k.id.length>256 || m.broadcast) return false
+    if (this.selfChat) return this.isSelf(m)
+    if (k.fromMe!==false || normalize(k.remoteJid)===this.service) return false
     const jid=normalize(k.remoteJid), alt=normalize(k.remoteJidAlt)
     if (jid===this.owner) return !alt || /^\d+@lid$/.test(alt) || alt===this.owner
     if (!/^\d+@lid$/.test(jid) || (alt && alt!==this.owner)) return false
@@ -274,7 +311,12 @@ export class LinkedChannel implements Platform {
   }
 
   private enqueue(m:any,dispatch:InboundDispatch) {
-    if (!this.online() || m?.key?.fromMe !== false) return
+    if (!this.online() || m?.key?.fromMe !== this.selfChat) return
+    if (this.selfChat) {
+      if (!this.isSelf(m)) return
+      const {text}=payload(m)
+      if (typeof text!=='string' || !command(text)) return
+    }
     const jid=normalize(m.key.remoteJid)
     if (jid!==this.owner && !/^\d+@lid$/.test(jid)) return
     if (this.pending>=128) {this.failures++; return}
@@ -291,12 +333,10 @@ export class LinkedChannel implements Platform {
     const id=hash(m.key.id)
     if (this.route.seen.includes(id)) return
     // Never unpack view-once, edited, protocol, reaction or quoted content.
-    const outer=m.message.ephemeralMessage?.message ?? m.message
-    const content=outer.documentWithCaptionMessage?.message ?? outer
-    const type=types.find(kind=>content[kind+'Message'])
-    const item=type ? content[type+'Message'] : undefined
-    const text=item ? item.caption ?? '' : content.conversation ?? content.extendedTextMessage?.text
+    const {type,item,text}=payload(m)
     if (typeof text!=='string' || (!item && !text.trim())) return
+    const parsed=parseRoutingPrefix(text)
+    if (this.selfChat && (!command(text) || parsed.rawTargets.length!==1 || (!item && !parsed.body.trim()))) return
     this.recent=new Date().toISOString()
     for (let i=0;i<120 && !this.ready() && this.device;i++) await delay(500)
     if (!this.ready() || !this.device) {
@@ -304,10 +344,9 @@ export class LinkedChannel implements Platform {
       await this.send('owner','No mates online yet. Please retry.')
       return
     }
-    const parsed=parseRoutingPrefix(text)
     const route=applyStickyRouting(parsed,this.route.last)
     this.persist({seen:[...this.route.seen.slice(-1023),id],last:route.lastTarget})
-    void this.device.typing(m.key).catch(()=>{})
+    if (!this.selfChat) void this.device.typing(m.key).catch(()=>{})
     const path=item ? await this.fetchAttachment({message:m,item}) : ''
     if (item && !path) {
       this.failures++

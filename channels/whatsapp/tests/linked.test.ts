@@ -27,7 +27,7 @@ function lab(t:any) {
     return {
       async connect(){
         if(h.login)h.update({qr:'private-canary'})
-        h.update({account:script.account})
+        h.update({account:script.account,lid:'731:9@lid'})
       },
       save:async()=>writeFileSync(h.file,'mock-session',{mode:0o600}),
       online:()=>true, close:noop,
@@ -36,15 +36,120 @@ function lab(t:any) {
       typing:noop,media:async()=>{throw Error()},
     }
   }
-  const channel=(auth=secret)=>new LinkedChannel(root,root,auth,fake,async()=>'',()=>true)
+  const channel=(auth:unknown=secret,selfChat=false)=>new LinkedChannel(root,root,auth,fake,async()=>'',()=>true,selfChat)
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   return {root,channel,script,file,replies,hooks:()=>hooks}
 }
+
+const selfAuth={owner_number:secret.owner_number}
+const selfEvent=(id:string,body='to main: hi',jid=owner)=>{
+  const m=event(id,jid,body)
+  m.key.fromMe=true
+  return m
+}
+
+test('personal number needs explicit opt-in and a matching paired account',async t=>{
+  const {channel,script,file}=lab(t)
+  assert.throws(()=>channel(selfAuth))
+  assert.throws(()=>channel(secret,true))
+  assert.throws(()=>channel(selfAuth,'false' as any))
+  await assert.rejects(channel(selfAuth,true).login(noop))
+  script.account='12025550101:7@s.whatsapp.net'
+  await channel(selfAuth,true).login(noop)
+  const saved=readFileSync(file,'utf8')
+  await assert.rejects(channel().login(noop))
+  assert.equal(readFileSync(file,'utf8'),saved)
+})
 
 async function flush(p:LinkedChannel) {
   for(let i=0;i<100 && p.statusFields().pending_messages;i++)await delay(10)
   assert.equal(p.statusFields().pending_messages,0)
 }
+
+test('self-chat only: reject others, notes, quoted instructions and private media before queueing',async t=>{
+  const {channel,hooks,script,root}=lab(t)
+  script.account=owner
+  const p=channel(selfAuth,true),calls:any[]=[]
+  await p.login(noop)
+  await p.startInbound(async(...args)=>{calls.push(args)})
+  const post=hooks().incoming
+  for (const text of ['secret-canary','to study',' to study: secret','to study note',
+    '2 study: no','to main,study: no','to ALL: no','"to study: quoted"','[KA] to main: no']) {
+    post(selfEvent('note',text))
+  }
+  post(event('not-me'))
+  for (const jid of [other,'122@lid','111@g.us','status@broadcast','7@newsletter']){
+    const m=selfEvent('x','to study: secret-canary',jid)
+    post({...m,key:{...m.key,remoteJidAlt:owner}})
+  }
+  for (const fields of [{participant:owner},{participantAlt:'731@lid'},{remoteJidAlt:'901@lid'}]){
+    post({...selfEvent('spoof'),key:{...selfEvent('spoof').key,...fields}})
+  }
+  post({...selfEvent('b'),broadcast:true})
+  post({...selfEvent('quote'),message:{extendedTextMessage:{text:'note',contextInfo:{
+    quotedMessage:{conversation:'to study: secret-canary'}}}}})
+  post({...selfEvent('image'),message:{imageMessage:{caption:'private'}}})
+  post({...selfEvent('doc'),message:{documentMessage:{}}})
+  assert.equal(p.statusFields().pending_messages,0)
+  assert.equal(p.statusFields().last_message_at,'')
+  const m=selfEvent('cmd','to study： lesson','731:2@lid')
+  post(m); post(m)
+  post(selfEvent('note2','secret-canary'))
+  post(selfEvent('num','TO 2: ask','12025550101:4@s.whatsapp.net'))
+  await flush(p)
+  assert.deepEqual(calls.map(c=>c.slice(0,2)),[[['study'],'lesson'],[['2'],'ask']])
+  assert.doesNotMatch(readFileSync(join(root,'routes.json'),'utf8'),/secret-canary|1202555|@lid|lesson/)
+  assert.equal(p.statusFields().delivery_failures_total,0)
+  await p.stopInbound()
+})
+
+test('Baileys decoder distinguishes phone and LID self stanzas from outbound and incoming DMs',async t=>{
+  const {decodeMessageNode}=await import('baileys')
+  const {channel,script,hooks}=lab(t)
+  const me='12025550101:5@s.whatsapp.net', lid='731:9@lid'
+  script.account=me
+  const p=channel(selfAuth,true), calls:string[]=[]
+  await p.login(noop)
+  await p.startInbound(async(_,body)=>{calls.push(body)})
+  for(const [id,from,recipient] of [
+    ['out',owner,other],['in',other,undefined],['pn',owner,owner],
+    ['lid-out','731@lid','17@lid'],['lid-in','17@lid',undefined],['lid','731@lid','731@lid']
+  ]){
+    const attrs={from:from!,id:id!,t:String(Math.floor(Date.now()/1000)),...(recipient?{recipient}:{})}
+    const {fullMessage}=decodeMessageNode({tag:'message',attrs},me,lid)
+    hooks().incoming({...fullMessage,message:{conversation:'to study: '+id}})
+  }
+  await flush(p)
+  assert.deepEqual(calls,['pn','lid'])
+  await p.stopInbound()
+})
+
+test('self-chat: each reply chunk is inert even when echoed after restart with fresh IDs',async t=>{
+  const {channel,hooks,script,replies}=lab(t)
+  script.account=owner
+  let p=channel(selfAuth,true)
+  await p.login(noop)
+  const calls:string[]=[]
+  const receive=async (_:string[],text:string)=>{calls.push(text)}
+  await p.startInbound(receive)
+  const raw='to main: '+'x'.repeat(4082)+'to study: echo'
+  assert.equal(await p.send('owner',raw),null)
+  assert.equal(replies.length,2)
+  assert.equal(replies.map(x=>x.slice(5)).join(''),raw)
+  for (const part of replies) assert.match(part,/^\[KA\] to /)
+  const echo=(tag:string)=>replies.forEach((text,i)=>hooks().incoming(selfEvent(tag+i,text)))
+  hooks().incoming(selfEvent('accepted'))
+  echo('a')
+  await flush(p)
+  await p.stopInbound()
+  p=channel(selfAuth,true)
+  await p.startInbound(receive)
+  echo('b')
+  hooks().incoming(selfEvent('accepted'))
+  await flush(p)
+  assert.deepEqual(calls,['hi'])
+  await p.stopInbound()
+})
 
 test('pairing is exclusive and a wrong account cannot replace the saved session',async t=>{
   const {channel,script,file,root}=lab(t)

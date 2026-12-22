@@ -27,10 +27,10 @@ try {
     process.once('SIGINT',cancel)
     try { await config.platform.login(showQR) }
     finally { process.off('SIGINT',cancel); restore() }
-    console.log('WhatsApp service number verified and linked. Start the channel.')
+    console.log('WhatsApp number verified and linked. Start the channel.')
   }
 } catch {
   // YAML errors can include entire lines of secrets.yaml.
-  console.error('WhatsApp unavailable: check transport, private secrets.yaml (0600), service/owner numbers, terminal and session state')
+  console.error('WhatsApp unavailable: check transport, private secrets.yaml (0600), configured numbers, terminal and session state')
   process.exit(1)
 }

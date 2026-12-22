@@ -182,7 +182,7 @@ async function client(a,svc,lab){
   }}
 }
 
-for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated Channel → Codex mates → contact', {timeout:60000},async t=>{
+for(const mode of ['agent','baileys','self'])test('WhatsApp '+mode+' → authenticated Channel → Codex mates → contact', {timeout:60000},async t=>{
   const {WebSocketServer}=createRequire(join(repo,'shared/cli/package.json'))('ws')
   const {createServer}=await import('node:http')
   const {createInterface}=await import('node:readline')
@@ -190,11 +190,14 @@ for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated 
   const cleanup=[()=>rmSync(root,{recursive:true,force:true})],lab={after:f=>cleanup.unshift(f)}
   t.after(async()=>{for(const f of cleanup)await f()})
   await bundle(root,'kb')
-  await bundle(root,'whatsapp',mode==='baileys')
+  const self=mode==='self'
+  await bundle(root,'whatsapp',mode!=='agent')
   const a=config(join(root,'wa'),'whatsapp',{channel:9875,kb:7705},{},'101')
-  if(mode==='baileys'){
-    put(join(a.cfg,'config.yaml'),'channel_kind: whatsapp\n')
-    put(join(a.cfg,'secrets.yaml'),{channels:{whatsapp:{owner_number:'+12025550101',service_number:'+12025550102'}}})
+  if(mode!=='agent'){
+    if(self)a.env.FIXTURE_SELF='1'
+    put(join(a.cfg,'config.yaml'),self?stringify({channel_kind:'whatsapp',channels:{whatsapp:{self_chat:true}}}):'channel_kind: whatsapp\n')
+    put(join(a.cfg,'secrets.yaml'),{channels:{whatsapp:self?{owner_number:'+12025550102'}:
+      {owner_number:'+12025550101',service_number:'+12025550102'}}})
     const result=spawnSync(process.execPath,[join(root,'whatsapp.mjs'),'pair'],{env:a.env,encoding:'utf8'})
     assert.equal(result.status,0,result.stderr)
     assert.doesNotMatch(result.stdout+result.stderr,/fixture-only|1202555/)
@@ -212,7 +215,7 @@ for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated 
   await wait(async()=>{
     const s=await (await call('/api/status')).json()
     assert.doesNotMatch(JSON.stringify(s),/secret-canary/)
-    if(mode==='baileys')return s.connection==='connected' && s.paired
+    if(mode!=='agent')return s.connection==='connected' && s.paired && s.self_chat===self
     return s.inbound_health==='degraded' && !s.ok && s.last_poll_error==='HTTP 401'
   },'authentication rejection was not visible')
   for(const name of ['main','study']){
@@ -235,7 +238,7 @@ for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated 
     const res=await call('/api/runtimes/codex',{name,cwd,endpoint:'unix://'+socketPath,thread_id:name})
     assert.ok(res.ok,await res.text())
   }
-  for(const [i,body] of ['to study: lesson','followup','to main: chat'].entries()){
+  for(const [i,body] of ['to study: lesson',self?'to study: followup':'followup','to main: chat'].entries()){
     child.send({from:'user:101',id:'wamid.'+i,timestamp:String(Math.floor(Date.now()/1000)),type:'text',text:{body}})
     await wait(()=>replies.length>i,'missing WhatsApp reply '+i)
     assert.equal(replies[i].to,'user:101')
@@ -251,6 +254,11 @@ for(const mode of ['agent','baileys'])test('WhatsApp '+mode+' → authenticated 
   const path=replies[3].text.body.match(/Local attachment path: ([^\n]+)/)?.[1]
   assert.ok(path?.startsWith(join(root,'work','.telegram-attachments','study')+'/'))
   assert.deepEqual(readFileSync(path),bytes)
+  if(self){
+    await delay(300)
+    assert.equal(replies.length,4)
+    assert.doesNotMatch(JSON.stringify(replies),/secret-canary|1202555/)
+  }
   const status=await (await call('/api/status')).json()
   assert.equal(status.paired,true)
   assert.equal(status.inbound_health,'healthy')

@@ -5,7 +5,7 @@
 **同机多人**：每人用独立普通系统账号安装。先升级、启用并验证[本机认证](local-instance-auth.md)，
 再允许第二位用户执行命令。仅改端口不能隔离用户，安装新版也不会自动切换连接方式。
 
-配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。WhatsApp 见 [Agent 配置](../channels/whatsapp/SETUP.md)。Lark 见 [Ubuntu 安装说明](../INSTALL_UBUNTU.md)。
+配置自动会话捕获、MCP 工具、定时任务以及 Telegram workshop。WhatsApp 见 [单号和双号配置](../channels/whatsapp/SETUP.md)。Lark 见 [Ubuntu 安装说明](../INSTALL_UBUNTU.md)。
 
 **先选一种服务管理方式。** 无人值守的 Linux（systemd）与 macOS（系统 LaunchDaemons）建议使用[托管 v2](../components/service-design.md)。先部署代码并设置私有配置，再按托管手册预览、授权和验收。跳过下文独立启动、整套 `--switch` 和 `ka cron install`，不要重复注册服务或调度。生产发布遵循[仓库流程](../../CONTRIBUTING.md)。
 

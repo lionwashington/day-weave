@@ -1,6 +1,7 @@
 // Keep all Baileys-specific dependencies behind this transport, never the
 // Telegram/Lark or Agent API entry points.
 import type { Driver } from './linked-channel.ts'
+import { ownAddress } from './linked-channel.ts'
 
 export async function showQR(value: string) {
   const { default: qr } = await import('qrcode-terminal')
@@ -18,7 +19,7 @@ export function reconnect({statusCode, attempt, initiatedBy}: {
   return Math.min(60_000,1000 * 2 ** Math.min(attempt-1,6)) + Math.floor(Math.random()*500)
 }
 
-export const driver: Driver = async ({file, login, update, incoming}) => {
+export const driver: Driver = async ({file, login, selfChat, update, incoming}) => {
   const {default:makeSocket, useSqliteAuthState, downloadMediaMessage,
     DEFAULT_CONNECTION_CONFIG} = await import('baileys')
   const db = await useSqliteAuthState({dbPath:file,driver:'node:sqlite'})
@@ -30,7 +31,9 @@ export const driver: Driver = async ({file, login, update, incoming}) => {
       reconnect, printQRInTerminal:false, syncFullHistory:false,
       shouldSyncHistoryMessage:()=>false, markOnlineOnConnect:false,
       emitOwnEvents:false, enableRecentMessageCache:false,
-      shouldIgnoreJid:jid=>/@(g\.us|broadcast|newsletter)$/.test(jid),
+      shouldIgnoreJid:jid=>selfChat
+        ? !ownAddress(jid,db.state.creds?.me?.id,db.state.creds?.me?.lid)
+        : /@(g\.us|broadcast|newsletter)$/.test(jid),
       connectTimeoutMs:25_000, defaultQueryTimeoutMs:30_000,
       keepAliveIntervalMs:20_000,
     })
@@ -46,7 +49,7 @@ export const driver: Driver = async ({file, login, update, incoming}) => {
         const reason=(event.lastDisconnect?.error as any)?.output?.statusCode
         update({closed:Number(reason)||0})
       }
-      if (event.connection==='open') update({account:socket.user?.id ?? ''})
+      if (event.connection==='open') update({account:socket.user?.id ?? '',lid:socket.user?.lid})
     })
     if (!login) socket.ev.on('messages.upsert',event=>{
       if (event.type==='notify') for (const message of event.messages) incoming(message)

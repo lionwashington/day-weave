@@ -235,8 +235,8 @@ export function options(driver: Driver): DaemonOptions {
   let platform: WhatsApp | LinkedChannel
   if (mode === 'baileys') {
     const stateDir = join(process.env.KA_STATE_DIR || join(home,'state'),'whatsapp')
-    platform = new LinkedChannel(dir, stateDir, secret, driver, storeOriginal)
-  } else if (mode === 'agent' && typeof secret?.token === 'string' && secret.token && !/\s/.test(secret.token)) {
+    platform = new LinkedChannel(dir, stateDir, secret, driver, storeOriginal, undefined, settings.channels?.whatsapp?.self_chat)
+  } else if (mode === 'agent' && !settings.channels?.whatsapp?.self_chat && typeof secret?.token === 'string' && secret.token && !/\s/.test(secret.token)) {
     platform = new WhatsApp(dir, new AgentApi(secret.token))
   } else throw new Error()
   return {platform, host:'127.0.0.1', port, pidPath:join(dir,'daemon.pid'),
