@@ -71,13 +71,42 @@ OS users and private KA roots for different people.
    a selection it asks for one. Send a test document and verify its bytes.
    Confirm a different sender and a group cannot trigger a turn.
 
-   **Self-chat:** check `self_chat: true` and use WhatsApp's Message Yourself.
-   Start **each** message or file caption with `to study:` (or another single
-   name or number, e.g. `to 1: hello`). Both colon styles work. No implicit
-   follow-ups, broadcasts or uncaptioned media. A plain note must not trigger a
-   reply. Replies always start with `[KA] ` including every chunk of a long
-   response. Never strip this prefix in transit. Verify an outbound DM to
-   another contact does not trigger KA even with a command prefix.
+   **Self-chat:** check `self_chat: true` and use the linked phone's Message
+   Yourself conversation. Test `to main` followed by `hello`, then switch
+   targets and send an uncaptioned file. An outgoing DM to another contact,
+   an incoming DM, a group message or a KA reply must not trigger a turn.
+
+## Shared routing (all WhatsApp transports)
+
+Telegram, Lark and WhatsApp use the same routing parser and selection rules.
+Send `to main` without quotes to select a mate. The channel confirms the
+selection locally; no empty request goes to a model. A name or number works
+with `to` or `2`. A colon is optional: `to study hello`, `to study: hello`
+and `2 study：hello` all switch and send. A leading quote escapes routing:
+`'to study` sends literal text to the previously selected mate.
+
+- Subsequent plain messages and uncaptioned attachments use the last single
+  selection, even after a daemon restart. Multi-target messages such as
+  `to study,life: hello` and broadcasts such as `to all: hello` do not replace it.
+- With no selection the channel asks for a target. An offline or unknown
+  target is reported, never silently redirected. Select another mate explicitly.
+- **Privacy change for Message Yourself:** after upgrading from command-only
+  mode, previous destinations are not reused. Select a mate once. From then on,
+  treat this chat as an AI conversation, not a private notepad. Ordinary notes
+  and files also go to that mate. No history is replayed. The reserved `[KA]`
+  prefix on every reply chunk prevents feedback loops; do not strip it.
+
+## If connected but silent
+
+Compare the private status JSON's `self_inbound` before and after sending a fresh
+message from the paired phone to itself. Counters restart with the daemon.
+`notify` counts live events after transport filtering, `append_ignored` non-live
+items, and `echo_ignored` framed replies. Check `lid_ready` and `identity_rejected`
+for address issues, `no_payload` for unsupported bodies, and `invalid`,
+`before_pairing` or `duplicate` for rejected events. `accepted` and
+`last_message_at` include selectors and routing misses, not just model
+dispatches. Check `dispatches_total` and reply counters separately.
+No numbers, text or message IDs are included in these diagnostic counters.
 
 ## Behaviour and recovery
 

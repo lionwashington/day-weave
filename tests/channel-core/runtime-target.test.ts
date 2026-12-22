@@ -47,6 +47,18 @@ test('dispatches an inbound platform message through a registered runtime target
   assert.deepEqual(sent, [])
 })
 
+test('route-only changes get one local confirmation instead of a blank model turn',async () => {
+  const calls:unknown[]=[]
+  registerRuntimeTarget({name:'main',runtime:'codex',deliver:async m=>{calls.push(m)}})
+  for(const targets of [['main'],['missing'],['all'],['main','study']])
+    await dispatchTargets(platform,targets,'',{chat_id:'owner'})
+  assert.deepEqual(calls,[])
+  assert.equal(sent.length,4)
+  assert.match(sent[0].text,/已切换到 main/)
+  assert.match(sent[1].text,/not found: missing/)
+  for(const reply of sent.slice(2)) assert.match(reply.text,/未变/)
+})
+
 test('runtime target registration is unique and unregister is identity-safe', () => {
   const first = { name: 'main', runtime: 'codex', deliver: async () => {} }
   const stale = { name: 'main', runtime: 'codex', deliver: async () => {} }

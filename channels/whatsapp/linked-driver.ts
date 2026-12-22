@@ -53,6 +53,7 @@ export const driver: Driver = async ({file, login, selfChat, update, incoming}) 
     })
     if (!login) socket.ev.on('messages.upsert',event=>{
       if (event.type==='notify') for (const message of event.messages) incoming(message)
+      else if (selfChat && event.type==='append') update({skippedHistory:event.messages.length})
     })
 
     return {

@@ -182,7 +182,10 @@ async function client(a,svc,lab){
   }}
 }
 
-for(const mode of ['agent','baileys','self'])test('WhatsApp '+mode+' → authenticated Channel → Codex mates → contact', {timeout:60000},async t=>{
+// Split the Agent API scenarios so no fixture needs to exceed its real rolling
+// budget of 12 outbound calls/min. The linked transports exercise both together.
+for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '+scenario+' → authenticated Channel → Codex mates → contact', {timeout:60000},async t=>{
+  const mode=scenario==='agent-fanout'?'agent':scenario
   const {WebSocketServer}=createRequire(join(repo,'shared/cli/package.json'))('ws')
   const {createServer}=await import('node:http')
   const {createInterface}=await import('node:readline')
@@ -238,30 +241,66 @@ for(const mode of ['agent','baileys','self'])test('WhatsApp '+mode+' → authent
     const res=await call('/api/runtimes/codex',{name,cwd,endpoint:'unix://'+socketPath,thread_id:name})
     assert.ok(res.ok,await res.text())
   }
-  for(const [i,body] of ['to study: lesson',self?'to study: followup':'followup','to main: chat'].entries()){
-    child.send({from:'user:101',id:'wamid.'+i,timestamp:String(Math.floor(Date.now()/1000)),type:'text',text:{body}})
-    await wait(()=>replies.length>i,'missing WhatsApp reply '+i)
-    assert.equal(replies[i].to,'user:101')
-    assert.ok(replies[i].text.body.includes(i===2?'main':'study'),replies[i].text.body)
-    assert.ok(replies[i].text.body.includes('echo:'+body.split(': ').at(-1)))
+  let turns=0,expectedReplies=0,dispatches=0
+  const submit=async(message,n=1)=>{
+    const first=expectedReplies
+    expectedReplies+=n
+    child.send({from:'user:101',id:'wamid.'+turns++,timestamp:String(Math.floor(Date.now()/1000)),...message})
+    await wait(()=>replies.length>=expectedReplies,'missing WhatsApp reply for input '+turns)
+    const batch=replies.slice(first)
+    assert.equal(batch.length,n)
+    for(const reply of batch)assert.equal(reply.to,'user:101')
+    return batch.map(reply=>reply.text.body)
   }
-  const {createHash}=await import('node:crypto')
-  const bytes=Buffer.from([0,17,42,255])
-  child.send({from:'user:101',id:'wamid.document',timestamp:String(Math.floor(Date.now()/1000)),
-    type:'document',document:{id:'doc-1',caption:'to study: inspect',filename:'report.bin',
+  const send=async(body,match)=>{
+    const [text]=await submit({type:'text',text:{body}})
+    assert.match(text,match)
+  }
+  if(scenario!=='agent-fanout'){
+    await send('without selection',/no target remembered/)
+    await send('to study: lesson',/study.*echo:lesson/s)
+    await send('followup',/study.*echo:followup/s)
+    await send('to main',/已切换到 main/)
+    await send('WA_OK',/main.*echo:WA_OK/s)
+    await send('to main no-colon',/main.*echo:no-colon/s)
+    const {channel_numbers}=await (await call('/api/status')).json()
+    await send('2 '+channel_numbers.study,/已切换到 study/)
+    const {createHash}=await import('node:crypto')
+    const bytes=Buffer.from([0,17,42,255])
+    const [reply]=await submit({type:'document',document:{id:'doc-1',filename:'report.bin',
       sha256:createHash('sha256').update(bytes).digest('base64')}})
-  await wait(()=>replies.length===4,'missing attachment reply')
-  const path=replies[3].text.body.match(/Local attachment path: ([^\n]+)/)?.[1]
-  assert.ok(path?.startsWith(join(root,'work','.telegram-attachments','study')+'/'))
-  assert.deepEqual(readFileSync(path),bytes)
-  if(self){
-    await delay(300)
-    assert.equal(replies.length,4)
-    assert.doesNotMatch(JSON.stringify(replies),/secret-canary|1202555/)
+    const path=reply.match(/Local attachment path: ([^\n]+)/)?.[1]
+    assert.ok(path?.startsWith(join(root,'work','.telegram-attachments','study')+'/'))
+    assert.deepEqual(readFileSync(path),bytes)
+    await send('to missing',/not found: missing/)
+    await send('still missing',/not found: missing/)
+    dispatches+=5
   }
+  if(scenario!=='agent'){
+    await send('to main',/已切换到 main/)
+    for(const targets of ['study,main','all']){
+      const batch=await submit({type:'text',text:{body:'to '+targets+': fanout'}},2)
+      for(const name of ['study','main']) assert.ok(batch.some(text=>text.includes(name)&&text.includes('echo:fanout')))
+    }
+    await send('after both',/main.*echo:after both/s)
+    dispatches+=4 // two explicit dispatches, one broadcast and one follow-up
+  }
+  await delay(300)
+  assert.equal(replies.length,expectedReplies)
+  assert.doesNotMatch(JSON.stringify(replies),/secret-canary|1202555/)
   const status=await (await call('/api/status')).json()
   assert.equal(status.paired,true)
   assert.equal(status.inbound_health,'healthy')
+  assert.equal(status.dispatches_total,dispatches)
+  if(self){
+    assert.equal(status.self_inbound.accepted,turns)
+    assert.equal(status.self_inbound.append_ignored,turns)
+    assert.equal(status.self_inbound.duplicate,turns)
+    assert.equal(status.self_inbound.identity_rejected,3*turns)
+    assert.equal(status.self_inbound.echo_ignored,turns+replies.length)
+    assert.equal(status.self_inbound.lid_ready,true)
+    assert.doesNotMatch(JSON.stringify(status),/secret-canary|1202555|@lid/)
+  }else assert.equal(status.self_inbound,undefined)
   assert.doesNotMatch(JSON.stringify(status),/user:101|synthetic|wamid\./)
 })
 

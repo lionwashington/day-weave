@@ -154,6 +154,7 @@ async function getFreePort(): Promise<number> {
 }
 
 export async function startDaemon(opts: {
+  stateDir?: string
   captureFixture?: string
   inboxConfig?:string
   apiRoot: string
@@ -188,13 +189,15 @@ export async function startDaemon(opts: {
   const env: Record<string, string> = {
     ...process.env as Record<string, string>,
     TELEGRAM_API_ROOT: opts.apiRoot,
+    // A private host's socket marker must not change the mock HTTP transport.
+    KA_HOME: opts.inboxConfig && process.env.KA_HOME || dataDir,
+    KA_STATE_DIR: opts.stateDir || join(opts.inboxConfig && process.env.KA_HOME || dataDir, 'state'),
+    KA_CONFIG: join(dataDir, 'config.yaml'),
     KA_DAEMON_DATA_DIR: dataDir,
     KA_CONFIG_DIR: dataDir,
   }
   if (opts.captureFixture) {
     env.KA_HOME = opts.captureFixture
-    env.KA_STATE_DIR = join(dataDir, 'state')
-    env.KA_CONFIG = join(dataDir, 'config.yaml')
     writeFileSync(env.KA_CONFIG, readFileSync(env.KA_CONFIG, 'utf8').replace('channels:\n',
       'knowledge_base_path: ' + JSON.stringify(join(dataDir, 'memory')) + '\nchannels:\n  capture: [codex-main]\n'))
   }

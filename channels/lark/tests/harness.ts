@@ -61,6 +61,7 @@ async function getFreePort(): Promise<number> {
 }
 
 export async function startDaemon(opts: {
+  stateDir?: string
   inboxConfig?:string
   webhookUrl: string
   selfOpenId?: string
@@ -97,6 +98,10 @@ export async function startDaemon(opts: {
 
   const env: Record<string, string> = {
     ...process.env as Record<string, string>,
+    // A private host's socket marker must not change the mock HTTP transport.
+    KA_HOME: opts.inboxConfig && process.env.KA_HOME || dataDir,
+    KA_STATE_DIR: opts.stateDir || join(opts.inboxConfig && process.env.KA_HOME || dataDir, 'state'),
+    KA_CONFIG: join(dataDir, 'config.yaml'),
     KA_DAEMON_DATA_DIR: dataDir,
     KA_CONFIG_DIR: dataDir,
     KA_PLATFORM_MODULE: join(PKG_DIR, 'lark-platform.ts'),

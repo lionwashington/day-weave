@@ -14,7 +14,6 @@ test('cron → real Channel → synthetic ACP: lost send, mixed recipients and h
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const dir = await mkdtemp(join(tmpdir(), 'delivery-'))
   const sockets = join(dir, 'antigravity')
-  const prior = process.env.KA_STATE_DIR
   const tg = await startMockTelegram()
   const calls: string[] = []
   const hosts: ReturnType<typeof createServer>[] = []
@@ -34,14 +33,7 @@ test('cron → real Channel → synthetic ACP: lost send, mixed recipients and h
   await catalog()
   const config = join(dir, 'config/config.yaml')
   const setTargets = (names: string[]) => writeFile(config, JSON.stringify({channels:{inject:names}}))
-  daemon = await (async () => {
-    process.env.KA_STATE_DIR = dir
-    try { return await startDaemon({ apiRoot: tg.url }) }
-    finally {
-      if (prior === undefined) delete process.env.KA_STATE_DIR
-      else process.env.KA_STATE_DIR = prior
-    }
-  })()
+  daemon = await startDaemon({apiRoot:tg.url, stateDir:dir})
   t.after(() => daemon.stop())
   const post = (url: string, body: object) => fetch(daemon.baseUrl + url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),

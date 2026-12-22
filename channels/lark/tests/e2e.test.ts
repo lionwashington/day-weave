@@ -89,6 +89,16 @@ describe('inbound (lark-cli poll → dispatch)', () => {
     assert.ok(!main.received.some(r => r.content === 'no target yet'), 'no silent default to main')
   })
 
+  test('selector only confirms the switch, then a plain message routes without an empty turn',async()=>{
+    const before=webhook.sent().length
+    const received=ka.received.length
+    daemon.pushMessages(CHAT,[ownerMsg({mid:'sel',text:'to ka',createTime:nextTime(),selfOpenId:SELF})])
+    assert.ok(await waitFor(()=>webhook.sent().slice(before).some(s=>s.text.includes('已切换到 ka')),5000))
+    daemon.pushMessages(CHAT,[ownerMsg({mid:'sel-2',text:'after selection',createTime:nextTime(),selfOpenId:SELF})])
+    assert.ok(await waitFor(()=>ka.received.some(r=>r.content==='after selection'),5000))
+    assert.deepEqual(ka.received.slice(received).map(r=>r.content),['after selection'])
+  })
+
   test('explicit `to main:` → delivered to main with meta', async () => {
     daemon.pushMessages(CHAT, [ownerMsg({ mid: 'm1', text: 'to main: hello lark', createTime: nextTime(), selfOpenId: SELF })])
     const ok = await waitFor(() => main.received.some(r => r.content === 'hello lark'), 5000)
