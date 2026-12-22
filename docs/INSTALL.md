@@ -243,8 +243,12 @@ ka workshop --dry-run       # preview the layout without launching
 `~/.knowledge-assistant/config/workshop.yaml` (seeded from
 `config/workshop.example.yaml` on first install — edit it to declare your
 panes/cwds), each as an independent configured runtime (`cc`, `codex` or `antigravity`) in a tmux pane. Workdirs may be shared;
-pin separate Codex threads when sharing a directory. Route to a mate from Telegram with
-`to <name>: <message>`.
+pin separate Codex threads when sharing a directory. Telegram, Lark and WhatsApp
+share the same routing rules. Send `to <name>` to select a mate without a model
+turn, or `to <name>: <message>` to select and send together. The next plain
+message or file follows the last single selection, including after restart.
+In WhatsApp Message Yourself this applies to personal notes too; see
+[WhatsApp routing and privacy](channels/whatsapp/SETUP.md#shared-routing-all-whatsapp-transports).
 
 For a Codex mate, Workshop owns a per-mate loopback App Server. It resumes the
 latest exact-cwd session (or an explicitly configured same-cwd thread). If no

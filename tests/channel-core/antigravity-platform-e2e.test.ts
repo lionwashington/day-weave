@@ -14,7 +14,6 @@ import {word} from './office-fixture.ts'
 for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as const)test(variant+' ingress → real ACP host → one platform final, stale unregistration ignored',async()=>{
   const normal=variant.endsWith('-parity'),kind=variant.startsWith('telegram')?'telegram':'lark'
   const dir=mkdtempSync(join(tmpdir(),'acp-platform-')),work=join(dir,'project'),profile=join(dir,'profile'),state=join(dir,'state')
-  const x=process.env.KA_STATE_DIR
   const priorTmux=process.env.TMUX, privateSocket=join(dir,'tmux.sock')
   const testPeer=normal&&process.platform==='linux'
   const tm=(...args:string[])=>execFileSync('tmux',['-S',privateSocket,...args],{encoding:'utf8'}).trim()
@@ -39,9 +38,8 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     writeFileSync(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
     const cli=join(dir,'fake'),peer=fileURLToPath(new URL('../../labs/antigravity-acp/test/fake-acp.mjs',import.meta.url))
     writeFileSync(cli,'#!/bin/sh\nexec "'+process.execPath+'" "'+peer+'" overlap "$@"\n',{mode:0o700})
-    process.env.KA_STATE_DIR=state
     vendor=kind==='telegram'?await tg.startMockTelegram():await lk.startMockWebhook()
-    daemon=kind==='telegram'?await tg.startDaemon({apiRoot:vendor.url}):await lk.startDaemon({webhookUrl:vendor.url,pollIntervalSeconds:0.05,cardKitFail:true})
+    daemon=kind==='telegram'?await tg.startDaemon({apiRoot:vendor.url,stateDir:state}):await lk.startDaemon({webhookUrl:vendor.url,pollIntervalSeconds:0.05,cardKitFail:true,stateDir:state})
     if(kind==='telegram'||normal){
       const file=policyFile,p=JSON.parse(readFileSync(file,'utf8'))
       p.sources=[{type:'http',url:daemon.baseUrl+'/mcp?name=fixture&mode=tools',read:['list_channels'],confirm:['send_to_channel']}]
@@ -270,7 +268,6 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     if(testPeer){if(priorTmux===undefined)delete process.env.TMUX;else process.env.TMUX=priorTmux;try{tm('kill-server')}catch{}}
     if(child&&child.exitCode===null){child.kill('SIGTERM');await closed}
     await daemon?.stop();await vendor?.close()
-    if(x===undefined)delete process.env.KA_STATE_DIR;else process.env.KA_STATE_DIR=x
     rmSync(dir,{recursive:true,force:true})
   }
 })

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { LinkedChannel, type Driver } from '../linked-channel.ts'
+import { LinkedChannel, ownAddress, type Driver } from '../linked-channel.ts'
 import { reconnect, driver } from '../linked-driver.ts'
 
 const secret={owner_number:'+12025550101',service_number:'+12025550102'}
@@ -66,17 +66,13 @@ async function flush(p:LinkedChannel) {
   assert.equal(p.statusFields().pending_messages,0)
 }
 
-test('self-chat only: reject others, notes, quoted instructions and private media before queueing',async t=>{
+test('self-chat: verify owner and reject foreign DMs, echoes and unsupported private payloads',async t=>{
   const {channel,hooks,script,root}=lab(t)
   script.account=owner
   const p=channel(selfAuth,true),calls:any[]=[]
   await p.login(noop)
   await p.startInbound(async(...args)=>{calls.push(args)})
   const post=hooks().incoming
-  for (const text of ['secret-canary','to study',' to study: secret','to study note',
-    '2 study: no','to main,study: no','to ALL: no','"to study: quoted"','[KA] to main: no']) {
-    post(selfEvent('note',text))
-  }
   post(event('not-me'))
   for (const jid of [other,'122@lid','111@g.us','status@broadcast','7@newsletter']){
     const m=selfEvent('x','to study: secret-canary',jid)
@@ -86,20 +82,64 @@ test('self-chat only: reject others, notes, quoted instructions and private medi
     post({...selfEvent('spoof'),key:{...selfEvent('spoof').key,...fields}})
   }
   post({...selfEvent('b'),broadcast:true})
-  post({...selfEvent('quote'),message:{extendedTextMessage:{text:'note',contextInfo:{
-    quotedMessage:{conversation:'to study: secret-canary'}}}}})
-  post({...selfEvent('image'),message:{imageMessage:{caption:'private'}}})
-  post({...selfEvent('doc'),message:{documentMessage:{}}})
+  post(selfEvent('echo','[KA] to main: no'))
+  for (const message of [{reactionMessage:{text:'to study'}},{protocolMessage:{}},
+    {viewOnceMessage:{message:{imageMessage:{caption:'to main'}}}},
+    {editedMessage:{message:{conversation:'to study'}}}]){
+    post({...selfEvent('unsupported'),message})
+  }
   assert.equal(p.statusFields().pending_messages,0)
   assert.equal(p.statusFields().last_message_at,'')
   const m=selfEvent('cmd','to study： lesson','731:2@lid')
   post(m); post(m)
-  post(selfEvent('note2','secret-canary'))
+  post({...selfEvent('quote'),message:{extendedTextMessage:{text:'reply',contextInfo:{
+    quotedMessage:{conversation:'to main: secret-canary'}}}}})
+  post({...selfEvent('image'),message:{imageMessage:{viewOnce:true,caption:'to main'}}})
   post(selfEvent('num','TO 2: ask','12025550101:4@s.whatsapp.net'))
   await flush(p)
-  assert.deepEqual(calls.map(c=>c.slice(0,2)),[[['study'],'lesson'],[['2'],'ask']])
+  assert.deepEqual(calls.map(c=>c.slice(0,2)),[[['study'],'lesson'],[['study'],'reply'],[['2'],'ask']])
   assert.doesNotMatch(readFileSync(join(root,'routes.json'),'utf8'),/secret-canary|1202555|@lid|lesson/)
   assert.equal(p.statusFields().delivery_failures_total,0)
+  await p.stopInbound()
+})
+
+test('self-chat uses shared routing: opt in once after upgrade; persist single target and dedup across restart',async t=>{
+  const {channel,hooks,script,root}=lab(t)
+  script.account=owner
+  let p=channel(selfAuth,true)
+  await p.login(noop)
+  const file=join(root,'routes.json')
+  writeFileSync(file,JSON.stringify({last:'legacy',seen:[],next:2,numbers:{legacy:1}}),{mode:0o600})
+  const calls:any[]=[]
+  const take=async(targets:string[],text:string)=>{calls.push([targets,text])}
+  p=channel(selfAuth,true)
+  await p.startInbound(take)
+  const post=(id:string,text:string)=>hooks().incoming(selfEvent(id,text))
+  post('first','private-canary')
+  hooks().incoming({...selfEvent('unaddressed'),message:{documentMessage:{}}})
+  post('selector','to main')
+  post('next','hello')
+  post('quote',"'to study")
+  post('multi','to study,life: check')
+  post('broadcast','to all: announcement')
+  post('after','still main')
+  post('switch','  2 study')
+  await flush(p)
+  assert.equal(p.statusFields().delivery_failures_total,0)
+  await p.stopInbound()
+  assert.doesNotMatch(readFileSync(file,'utf8'),/private-canary|announcement/)
+  p=channel(selfAuth,true)
+  await p.startInbound(take)
+  post('selector','to main')
+  post('restart','continued')
+  post('num','to 1：hello')
+  post('again','later')
+  await flush(p)
+  assert.deepEqual(calls,[
+    [[], ''],[[], ''],[['main'],''],[['main'],'hello'],[['main'],'to study'],
+    [['study','life'],'check'],[['all'],'announcement'],[['main'],'still main'],
+    [['study'],''],[['study'],'continued'],[['1'],'hello'],[['1'],'later']])
+  assert.equal(p.statusFields().self_inbound?.duplicate,1)
   await p.stopInbound()
 })
 
@@ -121,6 +161,42 @@ test('Baileys decoder distinguishes phone and LID self stanzas from outbound and
   }
   await flush(p)
   assert.deepEqual(calls,['pn','lid'])
+  await p.stopInbound()
+})
+
+test('self-chat wire address check agrees with Baileys decoding; diagnostics contain only counts',async t=>{
+  const {decodeMessageNode,cleanMessage,proto}=await import('baileys')
+  const {channel,script,hooks}=lab(t)
+  const me='12025550101:5@s.whatsapp.net',lid='731:9@lid'
+  script.account=me
+  const p=channel(selfAuth,true),calls:string[]=[]
+  await p.login(noop)
+  await p.startInbound(async(_,body)=>{calls.push(body)})
+  const post=hooks().incoming
+  for (const addr of ['731:3@hosted.lid','731_1:3@lid','12025550101:3@hosted','12025550101_0:3@s.whatsapp.net']){
+    assert.ok(ownAddress(addr,me,lid))
+    const attrs={from:addr,recipient:addr,id:addr,t:String(Math.floor(Date.now()/1000))}
+    const {fullMessage:m}=decodeMessageNode({tag:'message',attrs},me,lid)
+    m.message=proto.Message.decode(proto.Message.encode({extendedTextMessage:{text:'to main: test-canary'}}).finish())
+    cleanMessage(m,me,lid)
+    post(m)
+    post(m)
+  }
+  for(const addr of ['731_1:3@hosted','12025550101@hosted.lid','17:4@hosted.lid','731@g.us',
+    '731_1@lid.extra','731_1:abc@lid','731:3@lid@lid','731@@lid','731','']){
+    assert.equal(ownAddress(addr,me,lid),false)
+    post(selfEvent('other','to main: no',addr))
+  }
+  post(selfEvent('n','note'))
+  post({...selfEvent('b'),key:{...selfEvent('b').key,isViewOnce:true}})
+  post({...selfEvent('none'),message:{}})
+  post({...selfEvent('old'),messageTimestamp:1})
+  await flush(p)
+  assert.deepEqual(calls,[...Array(4).fill('test-canary'),'note'])
+  const status=p.statusFields()
+  assert.deepEqual(status.self_inbound,{notify:22,append_ignored:0,lid_ready:true,offline:0,identity_rejected:10,
+    no_payload:1,echo_ignored:0,invalid:1,before_pairing:1,duplicate:4,accepted:5})
+  assert.doesNotMatch(JSON.stringify(status),/canary|1202555|731@|@hosted|@lid/)
   await p.stopInbound()
 })
 

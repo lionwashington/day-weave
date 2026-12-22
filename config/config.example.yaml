@@ -15,7 +15,7 @@ channels:
     poll_timeout: 25            # getUpdates long-poll seconds
   whatsapp:
     transport: baileys          # linked device; agent only for existing Agent API keys
-    self_chat: false            # true: pair owner_number only; require "to NAME:" on every message
+    self_chat: false            # true: owner_number only; Message Yourself follows the last single mate
     port: 9875                  # local legacy transport, not a public webhook
   lark:
     port: 9876

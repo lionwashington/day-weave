@@ -148,6 +148,16 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
     assert.equal(ka.received.some(r => r.content === 'hello with no target yet'), false)
   })
 
+  test('selector only confirms the switch, then a plain message routes without an empty turn',async()=>{
+    const before=mock.sent().length
+    const received=ka.received.length
+    pushOwnerText('to ka')
+    assert.ok(await waitFor(()=>mock.sent().slice(before).some(m=>m.text.includes('已切换到 ka'))))
+    pushOwnerText('after selection')
+    assert.ok(await waitFor(()=>ka.received.some(r=>r.content==='after selection')))
+    assert.deepEqual(ka.received.slice(received).map(r=>r.content),['after selection'])
+  })
+
   test('explicit `to main:` delivers to main + stringified meta (no source field)', async () => {
     main.received.length = 0
     pushOwnerText('to main: hello from owner')

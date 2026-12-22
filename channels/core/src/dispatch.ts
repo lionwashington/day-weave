@@ -145,6 +145,20 @@ async function route(platform:Platform,rawTargets:string[],content:string,metaBa
     name => targetCount(name) > 0,
   )
 
+  // All adapters have already applied the shared sticky routing rule. A bare
+  // selector changes the destination but is not an empty model turn. Let a
+  // missing single target fall through to the common offline response.
+  if (!content.trim() && !attachments.length && metaBase.chat_id && !metaBase.attachment_path) {
+    if (rawTargets.length > 1 || rawTargets[0] === 'all') {
+      await platform.send(String(metaBase.chat_id), '多目标或广播需要正文或附件，后续消息的接收对象未变。')
+      return
+    }
+    if (deliver.length === 1 && deliver[0] !== 'all') {
+      await platform.send(String(metaBase.chat_id), '已切换到 '+deliver[0]+'。后续消息和附件将发给它。')
+      return
+    }
+  }
+
   let delivered = 0
   if (deliver.length === 1 && deliver[0] === 'all') {
     const count = totalTargetCount()
