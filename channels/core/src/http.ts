@@ -207,6 +207,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
         ...('state' in target && target.state && typeof target.state==='object' && 'held' in target.state && target.state.held===true ?
           {holding:true,native_registered:modelByName.has(name)} : {}),
         alive: target.isAlive?.() ?? true,
+        busy: target.isBusy?.() ?? true,
         ...(modelByName.get(name)?.observed_model ? { observed_model: modelByName.get(name)!.observed_model } : {}),
       })),
       dispatches_total: counters.dispatches,

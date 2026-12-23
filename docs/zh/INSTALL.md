@@ -252,6 +252,7 @@ ka cron list                  # 列出任务及其调度 / 上次运行 / 状态
 
 ```bash
 ka help services           # 也可在命令、子命令后加 -h 或 --help，不会触发操作
+ka services agent --help  # 可选服务代理，默认未登记
 ka status                  # 部署模式、默认 mate、收消息、附件、可选 KB 和任务
 ka doctor                  # 深入诊断和按部署模式区分的建议
 ka channel status --json   # 当前 Telegram、Lark 或 WhatsApp 的状态；不要公开原始输出
@@ -260,7 +261,9 @@ ka channel status --json   # 当前 Telegram、Lark 或 WhatsApp 的状态；不
 `status` 退出码 0 表示正常，1 表示降级，2 可能表示会话不存在。`doctor` 有警告或错误返回 1。
 二者的参数或通道配置错误返回 2。托管部署另查 `ka services status` 和 `ka services doctor`。
 `scheduled` 只代表已调度，执行结果看 `ka cron history NAME`。`apply required` 表示存在差异，先预览
-`ka services plan` 和 `ka services apply`。安装、更新、卸载服务默认预览；
+`ka services plan` 和 `ka services apply`。如需让指定系统用户维护既有 Channel 或 KB，
+请先阅读[服务代理安装和撤销说明](../components/service-agent.md)。普通安装不自动提权。
+安装、更新、卸载服务默认预览；
 `start/stop/restart` **立即操作**，省略角色会作用于全部服务。详见[命令手册](../KA_CLI_USAGE.md)。
 
 如使用 Claude Code，在会话里：

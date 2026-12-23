@@ -14,7 +14,7 @@ from service_plan import ROLES, Plan, digest
 from service_runtime import INBOX_MAX_AGE, INBOX_READY, atomic, foreground, inbox_report, status
 
 
-def describe(plan, *, routing_config=None):
+def describe(plan, *, routing_config=None, alternate_releases=None):
     """Fingerprint code entry points, not mutable state, task bodies or credentials."""
     jobs = {}
     for role in plan.jobs:
@@ -23,11 +23,13 @@ def describe(plan, *, routing_config=None):
         }
         code = []
         paths = []
+        release_index = None
         if role in ("kb", "channel"):
             root = plan.root / ("kb/mcp/kb" if role == "kb" else "channels/" + plan.kind + "-daemon")
             code.extend([role if role == "kb" else plan.kind, str(plan.port(role))])
             paths.append(root / "daemon.sh")
             if (root / "current").is_symlink():
+                release_index = len(code)
                 code.append(os.readlink(root / "current"))
             else:
                 paths.append(root / ("dist/daemon.mjs" if role == "kb" else "daemon.mjs"))
@@ -59,6 +61,12 @@ def describe(plan, *, routing_config=None):
         for path in paths:
             code.append(digest(path) if path.is_file() else "missing")
         jobs[role] = dict(files=files, version=hashlib.sha256(json.dumps(code).encode()).hexdigest())
+        # Evaluate retained versions with precisely the same settings and
+        # wrappers. A match proves the release link is the only changed input.
+        if release_index is not None and alternate_releases and role in alternate_releases:
+            for link in alternate_releases[role]:
+                code[release_index] = link
+                alternate_releases[role][link] = hashlib.sha256(json.dumps(code).encode()).hexdigest()
     return jobs
 
 
@@ -296,6 +304,9 @@ def dispatch(backend, args, stack):
     os.umask(0o077)
     args = list(args)
     action = args.pop(0) if args else "status"
+    if action == "agent":
+        from service_agent import cli as agent_cli
+        return agent_cli(backend, args, stack)
     execute = args[-1:] == ["--execute"]
     if execute:
         args.pop()

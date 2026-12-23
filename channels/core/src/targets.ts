@@ -36,6 +36,7 @@ export interface RuntimeTarget {
   readonly runtime: string
   deliver(message: RuntimeTargetMessage): Promise<void>
   isAlive?(): boolean
+  isBusy?(): boolean
 }
 
 const runtimeTargets = new Map<string, RuntimeTarget>()

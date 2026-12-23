@@ -32,6 +32,7 @@ function record() {
   for(const kind of ['telegram','lark','whatsapp']){
     if(['all','daemon',kind+'-daemon'].includes(scope))files.add('channels/'+kind+'-daemon/current/daemon.mjs')
   }
+  if(scope==='kb-mcp')files.add('kb/mcp/kb/current/dist/daemon.mjs')
   if(skill&&/^[a-zA-Z0-9._-]+$/.test(skill)&&skill!=='.'&&skill!=='..')files.add('kb/skills/'+skill+'/SKILL.md')
   // Never re-baseline an unchanged entrypoint silently during a targeted install.
   entry.checksums=previous[0]?.sha===sha?{...previous[0].checksums}:{}
@@ -42,7 +43,7 @@ function record() {
 }
 
 function digest(f) {
-  if(!/^(?:shared\/(?:cli\/dist\/ka\.mjs|ops\/(?:doctor\.sh|production-source\.mjs))|channels\/(?:telegram|lark|whatsapp)-daemon\/current\/daemon\.mjs|kb\/skills\/[\w.-]+\/SKILL\.md)$/.test(f)||f.includes('/../'))throw Error()
+  if(!/^(?:shared\/(?:cli\/dist\/ka\.mjs|ops\/(?:doctor\.sh|production-source\.mjs))|channels\/(?:telegram|lark|whatsapp)-daemon\/current\/daemon\.mjs|kb\/mcp\/kb\/current\/dist\/daemon\.mjs|kb\/skills\/[\w.-]+\/SKILL\.md)$/.test(f)||f.includes('/../'))throw Error()
   return createHash('sha256').update(readFileSync(join(root,f))).digest('hex')
 }
 

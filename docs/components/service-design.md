@@ -53,6 +53,10 @@ boot scripts, paths, accounts or credentials belong in the release.
 
 ## Host contract
 
+An optional [service agent](service-agent.md) permits specific existing
+Channel/KB operations after explicit host enrollment. It never edits job
+definitions or grants sudo. Standard deployment commands remain unchanged.
+
 | Component | Activation | Readiness / failure boundary |
 |---|---|---|
 | serve, mount | private inbox config present, tools provisioned and initialized by host | PID + owned listener; verified read-only mount. If unavailable, do not make private fallback copies |

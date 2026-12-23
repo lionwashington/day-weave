@@ -18,6 +18,9 @@ test('tools-only file returns expire across consecutive Codex owner turns on the
     headers:{'content-type':'application/json'},body:JSON.stringify({name:'artist',cwd,socket_path:socketPath,thread_id:'fixture'})})
   assert.ok(register.ok,await register.text())
   const tools=await connectClient(daemon.baseUrl,'artist',true)
+  const busy=async()=> (await (await fetch(daemon.baseUrl+'/api/status')).json())
+    .runtime_targets.find((row:any)=>row.name==='artist')?.busy
+  assert.equal(await busy(),false)
   let update=0,prior=''
   const send=(text:string)=>tg.push({update_id:++update,message:{message_id:update,date:Math.floor(Date.now()/1000),
     from:{id:12345},chat:{id:12345,type:'private'},text:'to artist: '+text}})
@@ -37,6 +40,7 @@ test('tools-only file returns expire across consecutive Codex owner turns on the
       // Hold the fake peer at a deterministic barrier until staging finishes.
       send('approve-me')
       assert.ok(await waitFor(()=>tg.sent().some(m=>m.text.includes('requests approval '+n)),8000))
+      assert.equal(await busy(),true)
       const {input}=JSON.parse(readFileSync(statePath,'utf8')).requests.filter((r:any)=>r.method==='turn/start').at(-1).params
       const ref=/Channel reply_ref=([a-f0-9-]{36})/.exec(input.at(-1).text)?.[1]
       assert.ok(ref && ref!==prior)

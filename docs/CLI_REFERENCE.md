@@ -45,6 +45,13 @@ Use the Cron section matching the installed host profile.
 | `ka services plan` | Preview definitions and changes as JSON | — |
 | `ka services export <directory>` | Write definitions to a new directory, no activation | — |
 | `ka services render <directory>` | Legacy v1 only: render definitions | — |
+| `ka services agent` | Optional, administrator-enrolled local service agent (v2) | — |
+| `ka services agent export <directory> <roles> [operator-uid]` | Export for host review: channel, kb or channel,kb. Defaults to own UID. Does not install. | — |
+| `ka services agent status <role> [instance]` | Check pinned service and PID; optional delegated instance | — |
+| `ka services agent start <role> [instance]` | Preview scoped start of one enrolled service | `--execute` Append last to execute via the host agent |
+| `ka services agent stop <role> [instance]` | Preview scoped stop of one enrolled service | `--execute` Append last to execute via the host agent |
+| `ka services agent restart <role> [instance]` | Preview scoped restart of one enrolled service | `--execute` Append last to execute via the host agent |
+| `ka services agent apply <role>` | Preview one verified code-only release (own installation) | `--when-idle` Channel only: wait outside the invoking turn for at most ten minutes<br>`--execute` Append last to activate, verify and roll back a failed release |
 | `ka services install` | Preview install of managed service definitions | `--execute` Append last to perform this change with host authorization |
 | `ka services apply` | Preview apply of managed service definitions | `--execute` Append last; only actual service changes require host authorization |
 | `ka services uninstall` | Preview uninstall of managed service definitions | `--execute` Append last to perform this change with host authorization |

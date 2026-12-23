@@ -107,7 +107,7 @@ export function parseLeaf(cmd: Command, tokens: string[]) {
   const operands = cmd.processedArgs.flat().filter(s => s !== undefined).map(value)
   if (cmd.name() === 'benchmark' && !operands.length && !process.env.KA_KB_EVAL_FIXTURE) invalid()
   if (cmd.name() === 'start' && operands.length && (opts.all || opts.only)) invalid()
-  if (cmd.parent?.name() === 'services' && opts.execute && tokens.at(-1) !== '--execute') invalid()
+  if (pathOf(cmd)[0] === 'services' && opts.execute && tokens.at(-1) !== '--execute') invalid()
   return { path: pathOf(cmd), opts, operands }
 }
 const value = (s: string) => s && !s.startsWith('-') ? s : invalid()
@@ -164,6 +164,17 @@ function services(c: Command) {
   c.command('plan').description('Preview definitions and changes as JSON')
   c.command('export <directory>').description('Write definitions to a new directory, no activation')
   c.command('render <directory>').description('Legacy v1 only: render definitions')
+  const agent = c.command('agent').description('Optional, administrator-enrolled local service agent (v2)')
+  agent.command('export <directory> <roles> [operator-uid]')
+    .description('Export for host review: channel, kb or channel,kb. Defaults to own UID. Does not install.')
+  agent.command('status <role> [instance]').description('Check pinned service and PID; optional delegated instance')
+  for (const verb of ['start','stop','restart']) {
+    agent.command(verb + ' <role> [instance]').description('Preview scoped ' + verb + ' of one enrolled service')
+      .option('--execute', 'Append last to execute via the host agent')
+  }
+  agent.command('apply <role>').description('Preview one verified code-only release (own installation)')
+    .option('--when-idle', 'Channel only: wait outside the invoking turn for at most ten minutes')
+    .option('--execute', 'Append last to activate, verify and roll back a failed release')
   for (const verb of ['install', 'apply', 'uninstall']) {
     c.command(verb).description('Preview ' + verb + ' of managed service definitions')
       .option('--execute', verb === 'apply' ? 'Append last; only actual service changes require host authorization'
