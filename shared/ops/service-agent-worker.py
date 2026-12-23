@@ -37,10 +37,17 @@ def work(candidate, fd):
                 continue
             samples += 1
             if samples >= 2:
-                with ExitStack() as stack:
-                    report = operate(plan.backend, "apply", "channel", None, True, stack,
+                if preview["action"] == "apply":
+                    with ExitStack() as stack:
+                        report = operate(plan.backend, "apply", "channel", None, True, stack,
+                                         queued=(candidate, preview["pid"]))
+                    changed = report["changed"]
+                else:
+                    from service_release import release
+                    report = release(plan.backend, preview["action"], "channel", None, True,
                                      queued=(candidate, preview["pid"]))
-                result = dict(report, mode="activated" if report["changed"] else "unchanged")
+                    changed = report["outcome"] != "unchanged"
+                result = dict(report, mode="activated" if changed else "unchanged")
                 return
         result["mode"] = "expired"
     finally:

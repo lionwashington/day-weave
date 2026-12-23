@@ -46,11 +46,14 @@ Use the Cron section matching the installed host profile.
 | `ka services export <directory>` | Write definitions to a new directory, no activation | — |
 | `ka services render <directory>` | Legacy v1 only: render definitions | — |
 | `ka services agent` | Optional, administrator-enrolled local service agent (v2) | — |
-| `ka services agent export <directory> <roles> [operator-uid]` | Export for host review: channel, kb or channel,kb. Defaults to own UID. Does not install. | — |
+| `ka services agent export <directory> <roles> [operator-uid]` | Export channel, kb, channel,kb or all (systemd catalog + releases) for host review. No installation. | — |
 | `ka services agent status <role> [instance]` | Check pinned service and PID; optional delegated instance | — |
 | `ka services agent start <role> [instance]` | Preview scoped start of one enrolled service | `--execute` Append last to execute via the host agent |
 | `ka services agent stop <role> [instance]` | Preview scoped stop of one enrolled service | `--execute` Append last to execute via the host agent |
 | `ka services agent restart <role> [instance]` | Preview scoped restart of one enrolled service | `--execute` Append last to execute via the host agent |
+| `ka services agent reset-failed <role> [instance]` | Preview scoped reset-failed of one enrolled service | `--execute` Append last to execute via the host agent |
+| `ka services agent upgrade <role> [instance]` | Build from clean local main, install and health-check channel or kb, with rollback (systemd all) | `--when-idle` Own Channel only: defer until idle<br>`--execute` Append last to deploy; preview never builds or switches |
+| `ka services agent rollback <role> [instance]` | Restore the last verified channel or kb release (systemd all) | `--when-idle` Own Channel only: defer until idle<br>`--execute` Append last to activate the retained generation |
 | `ka services agent apply <role>` | Preview one verified code-only release (own installation) | `--when-idle` Channel only: wait outside the invoking turn for at most ten minutes<br>`--execute` Append last to activate, verify and roll back a failed release |
 | `ka services install` | Preview install of managed service definitions | `--execute` Append last to perform this change with host authorization |
 | `ka services apply` | Preview apply of managed service definitions | `--execute` Append last; only actual service changes require host authorization |

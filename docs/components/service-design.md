@@ -54,7 +54,9 @@ boot scripts, paths, accounts or credentials belong in the release.
 ## Host contract
 
 An optional [service agent](service-agent.md) permits specific existing
-Channel/KB operations after explicit host enrollment. It never edits job
+Channel/KB operations after explicit host enrollment. On systemd the separate
+`all` grant controls the installed service/job catalog and adds socket-activated
+Channel/KB deployment under the target UID. The broker never edits job
 definitions or grants sudo. Standard deployment commands remain unchanged.
 
 | Component | Activation | Readiness / failure boundary |

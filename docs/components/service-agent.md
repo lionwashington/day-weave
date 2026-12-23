@@ -26,7 +26,76 @@ particular mate. All processes running as that identity can use it. Treat
 the service account as trusted to select its own **unprivileged** binaries.
 Release manifests check integrity, not the publisher's identity.
 
-## Enrollment (host administrator, once per instance)
+## Full catalog grant (systemd only)
+
+Choose this **instead** of the restricted grant below. This is a high-trust
+operator: every process under that UID can manage the target's installed KA
+services and deploy code that runs with that target account's permissions.
+Do not grant this in reverse or to an untrusted account. No root shell,
+arbitrary command, policy edit, new job, reboot, SSH or sudoers access.
+The protected broker speaks only lifecycle operations. The release worker
+operates separately under the target account and cannot change the catalog.
+
+1. Install the tested CLI and ops from clean main on both accounts. Confirm
+   private local authentication, current Channel busy telemetry, versioned
+   components and an empty service delta. With the target account run
+   `ka services agent export ./review all OPERATOR_UID`. Save the instance
+   identifier. No roles are inferred later: changes to the catalog, hashes or
+   operator require another review. Only pre-existing v2 jobs are eligible.
+2. Have the administrator review and pin the script, service, two sockets and
+   release service template as in the limited enrollment below. Check command
+   paths, environment, user, hashes, absence of overrides, names and owner.
+   Compare against trusted source **outside** the target account. The agent
+   must be root; the release service must be the non-root target. Do not
+   execute a user-supplied unit as root without independent host review.
+3. Stop the prior broker and verify no active transaction, listeners or
+   release workers. Retain the old grant for rollback. Install reviewed
+   root-owned files in the same Linux directories as below. Verify with
+   `systemd-analyze verify`, reload systemd and enable/start the exact
+   `.agent.socket` and `.release.socket` units. No need to enable the
+   release template. No application or timer restart required for enrollment.
+   Use both accounts' status previews and verify no reverse grant. To revoke,
+   stop and disable the sockets and broker, wait for in-flight work, remove
+   only the verified new files, reload and restore any prior enrollment.
+
+Examples (preview only; append `--execute` to change state):
+
+```sh
+ka services agent status workshop INSTANCE
+ka services agent restart kb INSTANCE
+ka services agent stop timer.job.sample INSTANCE
+ka services agent start job.sample INSTANCE
+ka services agent stop job.sample INSTANCE
+ka services agent reset-failed job.sample INSTANCE
+ka services agent upgrade channel INSTANCE
+ka services agent rollback kb INSTANCE
+ka services agent upgrade channel --when-idle
+```
+
+- Services: serve, mount, kb, channel, workshop (where present). A remote
+  lifecycle request confirms native state only. Drain before interrupting
+  a service, especially storage or the Workshop running the requester.
+  Restore storage before Workshop. Never count a PID as business success.
+- Jobs: probe, recover, job.NAME. Start submits a single invocation without
+  waiting for completion. Inspect job history. Stop targets a running PID.
+  Never restart a job implicitly. Prefix with `timer.` to control scheduling
+  without terminating an invocation. Timers are not disabled across reboots.
+  Both the timer and the triggered service must match the enrollment.
+- Upgrades: run from a trusted, clean local main containing fetched origin/main
+  with locked dependencies installed. No periodic Git pull. Only Channel and
+  KB are versioned. Build into a private temporary home. Only the manifest
+  and component files travel over the local socket. Data, settings, cron,
+  skill files, account credentials and root definitions are not in the bundle.
+  Target verifies its own deployment, old manifest and entrypoints. It needs
+  idle Channel telemetry for Channel upgrades. Use `--when-idle` for your
+  own Channel; a queued operation is not a completed release. Target state
+  is recorded under `state/service-deployment/release-ROLE.json`; rollback
+  selects the retained prior generation. Failed readiness after a confirmed
+  switch attempts one recovery. A lost reply or unconfirmed switch leaves
+  `pending.json` for reconciliation, never an automatic destructive retry.
+  Do not interleave the legacy installer with a fleet transaction.
+
+## Limited enrollment (host administrator, once per instance)
 
 1. Use a healthy, fully applied v2 installation. When upgrading an older
    Channel, activate its new busy telemetry using the **existing host path**

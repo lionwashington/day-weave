@@ -166,12 +166,19 @@ function services(c: Command) {
   c.command('render <directory>').description('Legacy v1 only: render definitions')
   const agent = c.command('agent').description('Optional, administrator-enrolled local service agent (v2)')
   agent.command('export <directory> <roles> [operator-uid]')
-    .description('Export for host review: channel, kb or channel,kb. Defaults to own UID. Does not install.')
+    .description('Export channel, kb, channel,kb or all (systemd catalog + releases) for host review. No installation.')
   agent.command('status <role> [instance]').description('Check pinned service and PID; optional delegated instance')
-  for (const verb of ['start','stop','restart']) {
+  for (const verb of ['start','stop','restart','reset-failed']) {
     agent.command(verb + ' <role> [instance]').description('Preview scoped ' + verb + ' of one enrolled service')
       .option('--execute', 'Append last to execute via the host agent')
+      .addHelpText('after', '\n' + roles + ' On systemd use timer.job.NAME for scheduling, job.NAME for an invocation.')
   }
+  agent.command('upgrade <role> [instance]').description('Build from clean local main, install and health-check channel or kb, with rollback (systemd all)')
+    .option('--when-idle', 'Own Channel only: defer until idle')
+    .option('--execute', 'Append last to deploy; preview never builds or switches')
+  agent.command('rollback <role> [instance]').description('Restore the last verified channel or kb release (systemd all)')
+    .option('--when-idle', 'Own Channel only: defer until idle')
+    .option('--execute', 'Append last to activate the retained generation')
   agent.command('apply <role>').description('Preview one verified code-only release (own installation)')
     .option('--when-idle', 'Channel only: wait outside the invoking turn for at most ten minutes')
     .option('--execute', 'Append last to activate, verify and roll back a failed release')

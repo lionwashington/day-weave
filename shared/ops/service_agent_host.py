@@ -16,8 +16,14 @@ import sys
 import time
 
 
-ROLES = ("channel", "kb")
-ACTIONS = ("status", "restart", "start", "stop")
+ROLES = ("channel", "kb", "workshop", "serve", "mount")
+ACTIONS = ("status", "restart", "start", "stop", "reset-failed")
+TASK = re.compile(r"(?:probe|recover|job\.[A-Za-z0-9][A-Za-z0-9_-]{0,63})")
+
+
+def allowed_role(backend, role):
+    return role in ROLES or (backend == "systemd" and
+                             bool(TASK.fullmatch(role.removeprefix("timer."))))
 INSTANCE = re.compile(r"u([1-9][0-9]{0,9})\.[a-f0-9]{12}")
 DIGEST = re.compile("[0-9a-f]{64}")
 EXEC = "/usr/bin/python3"
@@ -76,28 +82,41 @@ class Policy:
         self.pins = {}
         for pin in pins:
             role, sha = pin.split("=")
-            require(role in ROLES and role not in self.pins and DIGEST.fullmatch(sha))
+            require(allowed_role(backend, role) and role not in self.pins and DIGEST.fullmatch(sha))
             self.pins[role] = sha
         require(self.pins)
+        for role in self.pins:
+            if role.startswith("timer."):
+                require(role[6:] in self.pins)
 
     def identity(self, role):
         require(role in self.pins)
-        label = self.label + "." + role
-        file = self.dir / (label + (".service" if self.linux else ".plist"))
+        timer = role.startswith("timer.")
+        label = self.label + "." + role.removeprefix("timer.")
+        suffix = ".timer" if timer else ".service" if self.linux else ".plist"
+        file = self.dir / (label + suffix)
         blob = trusted(file)
         require(hashlib.sha256(blob).hexdigest() == self.pins[role])
         user = pwd.getpwuid(self.uid).pw_name
         require(pwd.getpwnam(user).pw_uid == self.uid)
         if self.linux:
             name = file.name
+            fields = "Id,LoadState,FragmentPath,DropInPaths,NeedDaemonReload,ActiveState,"
             raw = native("/usr/bin/systemctl", "--system", "--no-ask-password", "show", "--all",
-                         "-p", "Id,User,LoadState,FragmentPath,DropInPaths,NeedDaemonReload,MainPID,ActiveState", name)
+                         "-p", fields + ("Unit" if timer else "User,MainPID"), name)
             props = dict(line.split("=", 1) for line in raw.splitlines())
-            expected = dict(Id=name, User=user, LoadState="loaded", FragmentPath=str(file),
+            expected = dict(Id=name, LoadState="loaded", FragmentPath=str(file),
                             DropInPaths="", NeedDaemonReload="no")
             require(all(props.get(k) == v for k, v in expected.items()))
+            if timer:
+                require(props["Unit"] == label + ".service" and
+                        props["ActiveState"] in ("inactive", "active", "failed"))
+                self.identity(role[6:])  # require BOTH pins before arming the timer
+                return name, file, int(props["ActiveState"] == "active")
+            require(props["User"] == user)
             pid = int(props["MainPID"])
-            require((pid > 1 and props["ActiveState"] == "active") or
+            require((pid > 1 and (props["ActiveState"] == "active" or
+                     (TASK.fullmatch(role) and props["ActiveState"] == "activating"))) or
                     (pid == 0 and props["ActiveState"] in ("inactive", "failed")))
         else:
             job = plistlib.loads(blob)
@@ -126,10 +145,16 @@ class Policy:
         name, file, pid = self.identity(role)
         if action == "status":
             return f"ok {pid} {self.pins[role]}".encode()
-        require(pid == int(expected) and (action == "start") == (pid == 0))
+        require(pid == int(expected))
+        if action == "reset-failed":
+            require(self.linux and not pid)
+        else:
+            require((action == "start") == (pid == 0))
+        require(not TASK.fullmatch(role) or action != "restart")
         print(f"operator={uid} role={role} action={action} from_pid={pid}", flush=True)
         if self.linux:
-            native("/usr/bin/systemctl", "--system", "--no-ask-password", action, name)
+            flags = ["--no-block"] if TASK.fullmatch(role) and action == "start" else []
+            native("/usr/bin/systemctl", "--system", "--no-ask-password", *flags, action, name)
         elif action == "stop":
             native("/bin/launchctl", "bootout", name)
         elif action == "start":
@@ -146,11 +171,11 @@ class Policy:
             data = bytearray()
             deadline = time.monotonic() + 2
             while True:
-                chunk = conn.recv(65)
+                chunk = conn.recv(129)
                 if not chunk:
                     break
                 data.extend(chunk)
-                require(len(data) <= 64 and time.monotonic() < deadline)
+                require(len(data) <= 128 and time.monotonic() < deadline)
             result = self.dispatch(uid, data)
         except Exception:
             # Even a failed manager command can have changed state.
@@ -166,12 +191,16 @@ class Policy:
         script = Path(__file__)
         require(script.name == "day-weave-agent-" + hashlib.sha256(trusted(script)).hexdigest() + ".py")
         pwd.getpwuid(self.operator)
-        for role in self.pins:
-            self.identity(role)
         # Bind only in the OS-owned runtime directory. Never follow a link.
         parent = self.address.parent
         require(parent.resolve() == parent and parent.stat().st_uid == 0 and not parent.stat().st_mode & 0o022)
         os.umask(0o177)
+        if self.linux and os.environ.get("LISTEN_PID") == str(os.getpid()):
+            require(os.environ["LISTEN_FDS"] == "1")
+            with socket.socket(fileno=3) as listener:
+                require(listener.family == socket.AF_UNIX and listener.getsockname() == str(self.address))
+                self.listen(listener)
+            return
         with socket.socket(socket.AF_UNIX) as listener:
             if os.path.lexists(self.address):
                 require(stat.S_ISSOCK(self.address.lstat().st_mode))
@@ -187,10 +216,15 @@ class Policy:
             os.chmod(self.address, 0o600)
             os.chown(self.address, self.operator, -1)
             listener.listen(8)
-            while True:
-                conn, _ = listener.accept()
-                with conn:
-                    self.handle(conn)
+            self.listen(listener)
+
+    def listen(self, listener):
+        # Failure/drift of one enrolled job must not disable unrelated recovery.
+        # identity() still verifies the selected file and live unit on every RPC.
+        while True:
+            conn, _ = listener.accept()
+            with conn:
+                self.handle(conn)
 
 
 if __name__ == "__main__":

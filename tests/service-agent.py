@@ -375,5 +375,187 @@ class Agent(unittest.TestCase):
         self.assertEqual(result["health"], "native-only")
         self.assertNotIn("sha", result)
 
+    def test_all_catalog(self):
+        self.p.jobs.update({"job.sample": [{"Hour": 6}], "workshop": None,
+                            "serve": None, "mount": None, "kb": None, "recover": 60})
+        out = self.root / "exported"
+        meta = client.export(self.p,describe(self.p),out,"all",str(self.uid+1))
+        self.assertEqual(set(meta["roles"]), set(self.p.jobs) |
+                         {"timer.probe","timer.recover","timer.job.sample"})
+        self.assertEqual(len(meta["extra"]),3)
+        self.assertIn("SocketUser="+str(self.uid+1), (out/self.p.label("release.socket")).read_text())
+        text = (out/self.p.label("release@.service")).read_text()
+        self.assertIn("User="+self.p.user+"\n",text)
+        self.assertIn("NoNewPrivileges=yes",text)
+        self.assertNotIn(str(self.root),(out/meta["definition"]).read_text())
+        if sys.platform=="linux":
+            result=sp.run(["systemd-analyze","verify",out/meta["definition"],
+                            *(out/key for key in meta["extra"])], capture_output=True, text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+        self.assertRaises(ValueError,client.export,self.p,{},out,"all")
+
+    def test_task_timer_pins_and_invocation(self):
+        task="job."+"a"*64
+        timer="timer."+task
+        pins=[k+"="+hashlib.sha256(k.encode()).hexdigest() for k in (task,timer)]
+        self.policy=broker.Policy("systemd",self.id,str(self.uid),pins)
+        base=self.p.label(task)
+        self.stack.enter_context(patch.object(broker,"trusted",side_effect=lambda path:
+                                              (timer if path.suffix==".timer" else task).encode()))
+        def native(*cmd):
+            if "show" in cmd:
+                unit=cmd[-1]
+                fields=dict(Id=unit,FragmentPath=str(self.policy.dir/unit),LoadState="loaded",
+                            NeedDaemonReload="no",DropInPaths="",ActiveState="inactive")
+                if unit==base+".timer":
+                    fields.update(Unit=base+".service", ActiveState="active")
+                else:
+                    self.assertEqual(unit,base+".service")
+                    fields.update(User=self.p.user,MainPID=str(self.pid),
+                                  ActiveState="activating" if self.pid else "inactive")
+                return "\n".join(k+"="+v for k,v in fields.items())
+            self.ops.append(cmd)
+        self.native.side_effect=native
+        self.assertEqual(self.wire("stop",timer,1),b"accepted")
+        self.assertEqual(self.ops[-1][-2:],("stop",base+".timer"))
+        self.assertEqual(self.wire("start",task,0),b"error")
+        self.assertEqual(self.wire("restart",task,self.pid),b"error")
+        self.assertEqual(self.wire("stop",task,self.pid),b"accepted")
+        self.assertEqual(self.ops[-1][-2:],("stop",base+".service"))
+        self.pid=0
+        self.assertEqual(self.wire("start",task),b"accepted")
+        self.assertEqual(self.ops[-1][-3:],("--no-block","start",base+".service"))
+        self.assertEqual(self.wire("reset-failed",task),b"accepted")
+        self.policy.pins[task]=self.pin
+        self.assertEqual(self.wire("stop",timer,1),b"error")
+        self.assertEqual(len(self.ops),4)
+        for bad in ["agent","job.other","timer.agent","service","job.x.service","timer.timer.probe"]:
+            self.assertEqual(self.wire("status",bad),b"error")
+
+    def test_all_service_controls(self):
+        for role in broker.ROLES:
+            self.policy=broker.Policy("systemd",self.id,str(self.uid),[role+"="+self.pin])
+            self.native.side_effect=lambda *args:self.ops.append(args)
+            with patch.object(self.policy,"identity",return_value=(self.p.unit(role),None,self.pid)):
+                self.assertEqual(self.wire("restart",role,self.pid),b"accepted")
+                self.assertEqual(self.ops[-1][-2:],("restart",self.p.unit(role)))
+                self.assertEqual(self.wire("reset-failed",role,self.pid),b"error")
+
+    def release_lab(self, role="channel"):
+        import service_release as rel
+        if role=="kb":
+            self.folder=self.root/"kb/mcp/kb"
+            self.folder.mkdir(parents=True)
+            (self.folder/"daemon.sh").touch()
+            self.p=Plan("systemd")
+            self.d=Deployment(self.p,Manager(self.p))
+            self.d.m.directory=self.root/"units"
+        self.before=self.publish(role+"-old")
+        self.d.publish(describe(self.p))
+        self.folder=self.root/"build"
+        self.folder.mkdir()
+        self.new=self.publish(role+"-new")
+        self.folder=self.before.parent.parent
+        self.pin=next(iter(describe(self.p)[role]["files"].values()))
+        self.stack.enter_context(patch.object(Manager,"pid",side_effect=lambda r:self.pid))
+        self.stack.enter_context(patch.object(rel,"roster",return_value={"sample"}))
+        self.stack.enter_context(patch.object(rel,"status",return_value="ready"))
+        self.stack.enter_context(patch.object(rel,"source",return_value="a"*40))
+        self.stack.enter_context(patch.object(rel,"build",side_effect=lambda stream,k,r,sha:
+                                              rel.send_tree(stream,self.new,sha)))
+        def control(backend,instance,action,r,pid):
+            self.assertEqual((instance,r,pid),(self.id,role,self.pid))
+            self.ops.append(action)
+            self.pid+=1
+        self.stack.enter_context(patch.object(rel,"exchange",side_effect=control))
+        self.stack.enter_context(patch.object(rel,"lookup",side_effect=lambda *a:self.pid))
+        def go(action="upgrade",execute=True):
+            left,right=socket.socketpair()
+            self.failures=[]
+            def worker():
+                try:
+                    with right, right.makefile("rwb") as peer:
+                        rel.worker(peer,self.id,self.p)
+                except Exception as err:
+                    self.failures.append(err)
+            left.settimeout(12)
+            right.settimeout(12)
+            thread=threading.Thread(target=worker)
+            thread.start()
+            try:
+                with left, left.makefile("rwb") as peer:
+                    return rel.controller(peer,self.id,action,role,execute,self.pid,self.pin)
+            finally:
+                thread.join(14)
+                self.assertFalse(thread.is_alive())
+        return go
+
+    def test_socket_upgrade_and_explicit_rollback(self):
+        go=self.release_lab()
+        self.assertEqual(go(execute=False)["mode"],"preview")
+        self.assertFalse(self.ops)
+        self.assertEqual(go()["outcome"],"ready")
+        self.assertFalse(self.failures)
+        self.assertEqual(self.d.current(),describe(self.p))
+        retained = set((self.folder/".releases").iterdir())
+        self.assertEqual(go()["outcome"],"unchanged")
+        self.assertEqual(set((self.folder/".releases").iterdir()),retained)
+        self.assertEqual(go("rollback")["outcome"],"ready")
+        self.assertEqual((self.folder/"current").resolve(),self.before)
+        self.assertEqual(self.d.current(),describe(self.p))
+        self.assertEqual(self.ops,["restart","restart"])
+
+    def test_socket_kb_auto_rollback(self):
+        import service_release as rel
+        go=self.release_lab("kb")
+        with patch.object(rel,"readiness",side_effect=[None,122]):
+            with self.assertRaisesRegex(ValueError,"restored"):
+                go()
+        self.assertFalse(self.failures)
+        self.assertEqual((self.folder/"current").resolve(),self.before)
+        self.assertEqual(self.d.current(),describe(self.p))
+        self.assertFalse(self.d.journal.exists())
+        self.assertEqual(self.ops,["restart","restart"])
+
+    def test_worker_refuses_wrong_target_and_bad_manifest(self):
+        import io
+        import service_release as rel
+        with self.assertRaises(ValueError):
+            rel.release("launchd","upgrade","channel",self.id,False)
+        with self.assertRaises(ValueError):
+            rel.release("systemd","upgrade","workshop",self.id,True)
+        for bad in ("../sibling", "/absolute", "./file", "a/../escape", "release-manifest.json"):
+            stream = io.BytesIO()
+            body = json.dumps(dict(schema=1, files={bad:{"link":"internal"}})).encode()
+            rel.send(stream,sha="a"*40,length=len(body),digest=hashlib.sha256(body).hexdigest())
+            stream.write(body)
+            stream.seek(0)
+            self.assertRaises(ValueError,rel.receive_tree,stream,self.root)
+        self.assertFalse(self.ops)
+
+    def test_socket_interrupt(self):
+        import service_release as rel
+        go=self.release_lab()
+        with patch.object(rel,"exchange",side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                go()
+        self.assertTrue(self.d.journal.exists())
+        self.assertRaises(ValueError,go)
+        self.assertFalse(self.ops)
+
+    def test_socket_reject_busy_and_bad_sender(self):
+        import service_release as rel
+        go=self.release_lab()
+        with patch.object(rel,"roster",side_effect=ValueError("busy")):
+            with self.assertRaises(ValueError):
+                go()
+        self.assertFalse(self.d.journal.exists())
+        self.assertEqual((self.folder/"current").resolve(),self.before)
+        self.assertFalse(self.ops)
+        with patch.object(rel,"send"),patch.object(rel,"recv",return_value={"switch":120}):
+            with self.assertRaises(ValueError):
+                rel.controller(None,self.id,"rollback","kb",False,120,self.pin)
+        self.assertFalse(self.ops)
+
 if __name__ == "__main__":
     unittest.main()

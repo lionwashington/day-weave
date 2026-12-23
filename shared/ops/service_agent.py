@@ -13,7 +13,7 @@ import sys
 import time
 
 from local_http import Local
-from service_agent_host import ACTIONS, EXEC, INSTANCE, ROLES, Policy, endpoint, peer_uid
+from service_agent_host import ACTIONS, EXEC, INSTANCE, ROLES, TASK, Policy, allowed_role, endpoint, peer_uid
 from service_deploy import Deployment, changes, describe, lock_host
 from service_host import DeploymentError, Manager, root_hidden
 from service_plan import Plan, digest
@@ -28,14 +28,19 @@ def check(ok, message="invalid agent operation"):
 def export(plan, jobs, directory, roles, operator=None):
     # Only render. No calls to privileged tools, no path to the checkout in
     # the manager definition. The administrator installs and pins a reviewed copy.
-    check(roles in ("channel", "kb", "channel,kb"))
+    fleet = roles == "all"
+    check(roles in ("channel", "kb", "channel,kb") or (fleet and plan.backend == "systemd"))
     instance = plan.prefix.removeprefix("org.day-weave.").rstrip(".")
     operator = operator or str(os.getuid())
     pins = []
-    for role in roles.split(","):
+    if fleet:
+        check(jobs and jobs == describe(plan), "reconcile the installed catalog first")
+    for role in sorted(jobs) if fleet else roles.split(","):
         check(role in jobs and role in plan.jobs)
         name = plan.label(role) + (".service" if plan.backend == "systemd" else ".plist")
         pins.append(role + "=" + jobs[role]["files"][name])
+        if fleet and TASK.fullmatch(role):
+            pins.append("timer." + role + "=" + jobs[role]["files"][plan.label(role) + ".timer"])
     policy = Policy(plan.backend, instance, operator, pins)
     folder = Path(directory)
     folder.mkdir(mode=0o700)
@@ -63,8 +68,14 @@ def export(plan, jobs, directory, roles, operator=None):
         definition = label + ".plist"
         text = plistlib.dumps(dict(Label=label, UserName="root", ProgramArguments=argv,
                                     RunAtLoad=True, KeepAlive=True, ThrottleInterval=10, Umask=0o077)).decode()
+    extra = {}
+    if fleet:
+        from service_release import export_units
+        extra = export_units(plan, folder, instance, policy.operator, label)
+        text = text.replace("After=local-fs.target", "After=local-fs.target\nRequires=" + label + ".socket")
+        text = text.replace("ReadWritePaths=/run\n", "").replace("=CAP_CHOWN", "=")
     atomic(folder / definition, text)
-    return dict(mode="export", instance=instance, operator_uid=int(operator), roles=roles.split(","),
+    return dict(mode="export", instance=instance, operator_uid=int(operator), roles=list(policy.pins), extra=extra,
                 executable=script, sha256=sha, definition=definition, unit_sha256=digest(folder / definition))
 
 
@@ -79,7 +90,7 @@ def host_uid(backend):
 
 
 def exchange(backend, instance, action, role, pid=0):
-    check(action in ACTIONS and role in ROLES and INSTANCE.fullmatch(instance))
+    check(action in ACTIONS and allowed_role(backend, role) and INSTANCE.fullmatch(instance))
     address = endpoint(backend, instance)
     root = host_uid(backend)
     with socket.socket(socket.AF_UNIX) as c:
@@ -245,7 +256,15 @@ def apply_release(p, deploy, role, instance, pin, pid, names, prepared):
 
 
 def operate(backend, action, role, instance, execute, stack, queued=None):
-    check(role in ROLES and action in (*ACTIONS, "apply"))
+    check(allowed_role(backend, role) and action in (*ACTIONS, "apply"))
+    if action == "apply":
+        check(role in ("channel","kb"))
+    if action == "reset-failed":
+        check(backend == "systemd")
+    task = TASK.fullmatch(role)
+    timer = role.startswith("timer.")
+    check(not task or action != "restart", "stop one invocation first; start again explicitly")
+    job = role.removeprefix("timer.")
     root = os.environ.get("KA_HOME", str(Path.home() / ".knowledge-assistant"))
     own = "u%d.%s" % (os.getuid(), hashlib.sha256(os.fsencode(root)).hexdigest()[:12])
     instance = instance or own
@@ -255,15 +274,28 @@ def operate(backend, action, role, instance, execute, stack, queued=None):
     report = dict(action=action, mode=mode, role=role, instance=instance)
     pin = p = prepared = None
     if local:
-        if execute:
+        if execute and not (task or timer):
             lock_host(stack, Plan.state_root() / "service-deployment")
-        p = Plan(backend, schedules=action != "status")
+        p = Plan(backend, schedules=action not in ("status", "reset-failed"))
         deploy = Deployment(p, Manager(p))
         old = deploy.current()
-        check(role in old and role in p.jobs, "role not installed")
-        filename = p.label(role) + (".service" if backend == "systemd" else ".plist")
-        pin = old[role]["files"][filename]
+        check(job in old and (job in p.jobs or (action in ("status","reset-failed") and (task or timer))),
+              "role not installed")
+        filename = p.label(job) + (".timer" if timer else ".service" if backend == "systemd" else ".plist")
+        pin = old[job]["files"][filename]
     pid = lookup(backend, instance, role, pin)
+    if timer or task:
+        if timer:
+            report.update(scheduled=bool(pid))
+        else:
+            report.update(pid=pid, running=bool(pid))
+        if action == "status":
+            return report
+    if action == "reset-failed":
+        check(not pid, "only inactive units")
+        if execute:
+            exchange(backend, instance, action, role, pid)
+        return report
     if action == "status":
         result = dict(report, pid=pid, health=status(p, role, pid) if local else "native-only")
         if p:
@@ -280,15 +312,23 @@ def operate(backend, action, role, instance, execute, stack, queued=None):
     elif local:
         check(not changes(old, describe(p)), "service drift; review apply before control")
     if not execute:
-        return dict(report, pid=pid)
+        return report if timer else dict(report, pid=pid)
     if queued:
         check(prepared and (prepared[2], pid) == queued and role == "channel", "deferred candidate changed")
     names = roster(p, pid) if local and role == "channel" and pid else set()
     if prepared:
         return dict(report, **apply_release(p, deploy, role, instance, pin, pid, names, prepared))
     exchange(backend, instance, action, role, pid)
+    if task and action == "start":
+        return dict(report, submitted=True, running=None, pid=None)
+    if timer:
+        active = lookup(backend, instance, role, pin)
+        check(bool(active) == (action != "stop"), "timer outcome unconfirmed")
+        return dict(report, scheduled=bool(active))
     newpid = wait_for(backend, instance, role, action, pid, p, pin, names)
     check(newpid is not None, "native outcome unconfirmed; inspect before retrying")
+    if task:
+        return dict(report, pid=newpid, running=False)
     return dict(report, pid=newpid, verified="readiness" if p and newpid else "native-only")
 
 
@@ -306,11 +346,16 @@ def cli(backend, args, stack):
         deferred = args[-1:] == ["--when-idle"]
         if deferred:
             args.pop()
-            check(action == "apply" and args == ["channel"], "deferred activation is for own Channel only")
+            check(action in ("apply","upgrade","rollback") and args == ["channel"],
+                  "deferred activation is for own Channel only")
         check(len(args) in (1, 2) and not (execute and action == "status"))
-        result = operate(backend, action, args[0], args[1] if len(args) == 2 else None,
-                         execute and not deferred, stack)
-        if deferred and execute and result["changed"]:
+        instance = args[1] if len(args) == 2 else None
+        if action in ("upgrade", "rollback"):
+            from service_release import release
+            result = release(backend, action, args[0], instance, execute and not deferred)
+        else:
+            result = operate(backend, action, args[0], instance, execute and not deferred, stack)
+        if deferred and execute and result.get("changed", True):
             result = queue_activation(result)
     print(json.dumps(result))
     return 0
@@ -323,10 +368,13 @@ def queue_activation(preview):
     # deployment lock, terminal, sudo state or the Channel's response pipe.
     with (directory / "agent-channel.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = dict(preview, mode="queued", at=int(time.time()))
+        candidate = preview.get("candidate") or preview.get("sha") or "rollback"
+        result = dict(preview, candidate=candidate, mode="queued", at=int(time.time()))
         atomic(directory / "agent-channel.json", json.dumps(result))
+        repo = preview["action"] == "upgrade"
         subprocess.Popen([sys.executable, "-IB", str(p.ops / "service-agent-worker.py"),
-                          preview["candidate"], str(lock.fileno())], cwd=p.root, env=p.env,
+                          candidate, str(lock.fileno())], cwd=Path.cwd() if repo else p.root,
+                         env=dict(p.env, PATH=os.environ["PATH"]) if repo else p.env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          pass_fds=(lock.fileno(),), start_new_session=True)
         return result
