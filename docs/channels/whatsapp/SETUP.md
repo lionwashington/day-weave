@@ -98,6 +98,12 @@ and `2 study：hello` all switch and send. A leading quote escapes routing:
 
 ## If connected but silent
 
+Start with `ka channel status`. The human view reports `baileys self-chat` or
+`baileys dedicated`, connection state, pending work and delivery failures.
+Linked devices are event-driven: a missing poll timestamp is not an outage.
+Try `to main` then a separate test message. A selection confirmation is
+generated locally; only the second message should need a model response.
+
 Compare the private status JSON's `self_inbound` before and after sending a fresh
 message from the paired phone to itself. Counters restart with the daemon.
 `notify` counts live events after transport filtering, `append_ignored` non-live

@@ -390,6 +390,41 @@ test('doctor keeps capture independent of inject and reports unreadable schedule
   assert.match(doctor(1), /channels\.capture conflicts with kb\.capture\.mates/)
 })
 
+test('linked WhatsApp diagnostics distinguish self-chat from dedicated without echoing private fields', t => {
+  const { put, call } = fixture(t, 'whatsapp')
+  put('config/kb-disabled', '')
+  runningMain(put)
+  const body = {
+    ok: true, transport: 'baileys', self_chat: true, connection: 'connected', inbound_health: 'healthy',
+    channels_online: { main: 1 }, channel_alive: { main: true },
+    self_inbound: { notify: 3, accepted: 1, echo_ignored: 1, identity_rejected: 1, extra: 'private-canary' },
+    pending_messages: 0, delivery_failures_total: 0, private: 'private-canary'
+  }
+  const serve = () => put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")
+  serve()
+  const json = call('channel', 'status', '--json')
+  assert.deepEqual(JSON.parse(json.stdout), body)
+  for (const args of [['channel', 'status'], ['status'], ['doctor']]) {
+    const r = call(...args)
+    assert.match(r.stdout, /baileys self-chat connection=connected pending=0 delivery_failures=0/)
+    assert.match(r.stdout, /notify=3 accepted=1 identity_rejected=1 echo_ignored=1/)
+    assert.doesNotMatch(r.stdout + r.stderr, /private-canary|last poll/)
+  }
+  Object.assign(body, { self_chat: false, connection: 'pairing_required', ok: false, inbound_health: 'degraded' })
+  serve()
+  const blocked = call('channel', 'status')
+  assert.equal(blocked.status, 1)
+  assert.match(blocked.stdout, /dedicated connection=pairing_required/)
+  assert.match(blocked.stdout, /ka channel login/)
+  assert.doesNotMatch(blocked.stdout, /self_inbound|Message Yourself/)
+  Object.assign(body, { connection: 'private-canary', pending_messages: 'private-canary', inbound_health: 'private-canary' })
+  serve()
+  const invalid = call('channel', 'status')
+  assert.match(invalid.stdout, /connection=unknown pending=\?/)
+  assert.match(invalid.stdout, /inbound unverified · event-driven/)
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /private-canary/)
+})
+
 for (const kind of ['telegram', 'lark', 'whatsapp']) test(kind + ' single main alias, no KB, inbound failures, private hook and JSON output', t => {
   const { put, call } = fixture(t, kind)
   put('config/kb-disabled', '')

@@ -61,8 +61,8 @@ This covers local Channel and KB requests, not provider or Bot credentials.
 
 Each mate has a separate process, channel and runtime binding. Workdirs may be shared;
 files in them are shared too. Bind different Codex threads in a shared cwd rather
-than relying on latest. Route explicitly with `to <name>:` or `to <number>:`;
-unprefixed Telegram and WhatsApp messages can follow a previous selection.
+than relying on latest. In chat, `to main` selects locally; `to main: hello`
+selects and sends. See [routing and self-chat privacy](#telegram-lark-and-whatsapp).
 
 ## Installation
 
@@ -174,9 +174,42 @@ pauses automatic recovery; start the same scope to resume it. Use
 `--recover` on new-session or switch-runtime to reconcile an interrupted
 transaction, never with `--dry-run`. Switch-runtime also accepts `--model ID`.
 
+### Workspace instructions and reload
+
+Run commands as the OS user who owns this installation. A file-management
+view does not grant control of another user's tmux server. Do not point your
+own KA_HOME at another installation. The installed CLI has no cross-user switch.
+
+For different roles, set a separate `cwd` per mate in `workshop.yaml`.
+Place reviewed instructions in each workspace's `AGENTS.md`. Optional
+`IDENTITY.md`, `SOUL.md`, `USER.md` and `MEMORY.md` are private workspace
+documents, not files installed by KA. Reference the ones a role should
+consult explicitly, e.g. `../main/SOUL.md` for sibling workdirs, where permitted.
+Keep review notes, credentials and unapproved history out of all mate workdirs.
+Roles under the same OS user are **not** a security boundary. Sharing KB
+retrieval does not enroll every role in `kb.capture.mates`.
+
+After an instruction change, wait for an idle mate, then check one at a time:
+
+```bash
+ka workshop runtime-status study
+ka workshop restart study --dry-run
+ka workshop restart study
+ka workshop runtime-status study
+ka workshop check-defaults
+ka channel status
+```
+
+Compare runtime, cwd and saved thread locally. A never-used, empty Codex
+thread may be recreated with a different ID. A saved conversation should
+resume, not rotate. Test a harmless role question separately: registration
+does not prove the model followed instructions. No Channel or KB restart is
+needed for workspace text alone.
+
 ### Codex session selection and fresh startup
 
-Each Codex mate gets a Workshop-owned loopback App Server. With no explicit
+Each Codex mate gets a Workshop-owned App Server (private Unix socket when
+local authentication is enabled, otherwise loopback). With no explicit
 thread ID, Workshop resumes the newest session whose recorded cwd exactly matches
 the mate cwd. A block `args:` list with separate `- resume` and `- <thread-id>` lines selects a specific same-cwd thread;
 legacy `resume --last` and `resume latest` forms select the latest match.
@@ -370,7 +403,8 @@ Rebind affected panes and test a real message.
 | `ka channel start` | start the active daemon (idempotent) |
 | `ka channel stop` | stop it |
 | `ka channel restart` | restart the active daemon; verify registration and delivery afterwards |
-| `ka channel status [--json]` | reachability, inbound and attachment readiness, connected mates; JSON on stdout, diagnostics on stderr |
+| `ka channel status [--json]` | inbound, attachment readiness, registered mates and linked WhatsApp diagnostics; raw JSON on stdout only with `--json`, diagnostics on stderr |
+| `ka channel login` | WhatsApp linked device only; stop Channel first and scan the QR in a private host terminal as the installation owner. Pairing does not start Channel. |
 | `ka channel hook-report [--hours N \| --since "YYYY-MM-DD HH:MM"] [--log PATH]` | summarize local reply-safety activity |
 | `ka channel config` | open `config/config.yaml` + `config/secrets.yaml` in `$EDITOR` (bot token / webhook in secrets, port in config); apply with `ka channel restart` |
 
@@ -437,6 +471,20 @@ Deploy only retrieval with `./install.sh --only kb-mcp`. See
 The active Channel handles owner messages and inter-mate routing. Tool
 availability depends on the runtime and policy. See [Telegram](channels/telegram/README.md),
 [Lark](channels/lark/README.md) and [WhatsApp](channels/whatsapp/SETUP.md) for routing and authorization.
+
+In an authorized chat send `to main` without quotes, wait for the local
+confirmation, then send a message or file. A selector alone does not start
+a model turn. `to study hello`, `to study: hello` and `2 study：hello` select
+and send. A leading apostrophe escapes routing. A multi-target message or
+broadcast does not replace the last single selection.
+
+**WhatsApp Message Yourself is not a private scratchpad once selected.**
+Notes and uncaptioned files follow the last single mate across Channel restarts.
+For Baileys, `ka channel status`, `ka status` and `ka doctor` show linked mode,
+connection, pending and delivery failures. In self-chat compare `notify`,
+`accepted`, dispatches and replies before and after a new test. Accepted
+includes selectors and routing misses; an echo ignored is not a failed reply.
+Keep raw JSON private. See [troubleshooting](channels/whatsapp/SETUP.md#if-connected-but-silent).
 
 ## `ka status` — health summary
 

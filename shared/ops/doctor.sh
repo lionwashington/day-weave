@@ -67,7 +67,7 @@ else
     hint "check the configured adapter (cc, codex or antigravity) in workshop.yaml"
 fi
 
-# 3. channel daemon health (daemon kind = KA_CHANNEL_KIND: lark→9876 / telegram→9877)
+# 3. Configured Channel, using private transport when enabled.
 # Capture the status BODY (not just exit) — section 4c reuses channels_online to
 # cross-check which panes actually hold a channel connection.
 _chan_json="$(ka_local_curl channel -sf --max-time 1 "http://127.0.0.1:$PORT/api/status" 2>/dev/null)"
@@ -78,6 +78,7 @@ if [ -n "$_chan_json" ]; then
         note_err "$DKIND daemon: reachable but inbound $inbound ($(ka_local_label "$PORT"))"
         hint "inspect ka channel status; check the transport before restarting mates"
     fi
+    ka_whatsapp_status "$DKIND" "$_chan_json"
     if ! ka_inbox_ready "$_chan_json"; then
         note_err "attachment inbox: degraded or unknown"
         hint "ka channel status; check service readiness on the host and relaunch only stale mates when idle"

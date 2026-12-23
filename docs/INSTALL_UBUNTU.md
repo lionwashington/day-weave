@@ -134,4 +134,4 @@ For isolated adapter tests run `pnpm --dir channels/lark test`.
 |---|---|---|
 | managed jobs | system LaunchDaemons | systemd services/timers |
 | standalone scheduler | LaunchAgents | crontab |
-| active channel | Telegram or Lark | Telegram or Lark |
+| active channel | Telegram, Lark or [WhatsApp](channels/whatsapp/SETUP.md) | Telegram, Lark or [WhatsApp](channels/whatsapp/SETUP.md) |
