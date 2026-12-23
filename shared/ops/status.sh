@@ -75,7 +75,7 @@ else
 fi
 
 # channel daemon health. Kind + port come from config.yaml channel_kind +
-# channels.<kind>.port (resolved in common.sh) — telegram→9877 / lark→9876.
+# channels.<kind>.port (legacy loopback only; private installations use sockets).
 _dkind="$(ka_channel_kind)" || exit 2
 _dport="$(ka_channel_port)"
 _daemon_json=""
@@ -148,6 +148,7 @@ fi
 echo ""
 printf '%s── channel daemon ──%s\n' "$C_DIM" "$C_RST"
 if [ -n "$_daemon_json" ] && command -v python3 >/dev/null 2>&1; then
+    ka_whatsapp_status "$_dkind" "$_daemon_json"
     KA_DAEMON_JSON="$_daemon_json" python3 - <<'PY' 2>/dev/null || printf '  (could not parse daemon status)\n'
 import json, os, sys
 try:

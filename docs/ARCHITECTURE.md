@@ -121,7 +121,8 @@ session. Provider settings and discovery links belong to their host tools.
 
 | Path | Content |
 |---|---|
-| `<your-workspace>/SOUL.md` / `USER.md` / `IDENTITY.md` | PA identity |
+| `<your-workspace>/AGENTS.md` | Workspace instructions; list the private context files a role should read |
+| `<your-workspace>/SOUL.md` / `USER.md` / `IDENTITY.md` / `MEMORY.md` | Optional private identity and context; separate from KB capture settings |
 | `<your-workspace>/memory/INDEX.md` / `topics/*.md` / `conversations/*.md` | the KB body |
 
 The **private workspace** can version work products, personal data and reviewed,

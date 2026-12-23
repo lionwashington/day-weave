@@ -132,7 +132,21 @@ export PATH="$HOME/.knowledge-assistant/shared/bin:$PATH"
 ka help
 ```
 
-## 第四步：Telegram-channel 守护进程
+## 第四步：配置一个 Channel
+
+每套安装只启用一个 `channel_kind`。同机服务不同用户时分别安装，先完成
+[本地认证和隔离验收](local-instance-auth.md)。不同端口或不同 mate 名称不构成隔离。
+以下三选一；选择 Lark 或 WhatsApp 时无需再配 Telegram。
+
+- **Lark**：按 [Lark 指引](../channels/lark/SETUP.md) 配置授权群与发送方式。
+- **WhatsApp**：按[完整步骤](../channels/whatsapp/SETUP.md)配置 Baileys。
+  双号模式在私有 `secrets.yaml` 中分别填写扫码的 `service_number` 和获准发消息的
+  `owner_number`。单号模式在 `config.yaml` 设置 `channels.whatsapp.self_chat: true`，
+  私密配置只填 `owner_number`，不能重复填同一号码。取得账号持有人同意后，停掉
+  Channel，以安装所属用户在宿主机私密终端运行 `ka channel login` 扫码。配对不启动服务。
+  非官方客户端存在账号风险，二维码与配对状态不可分享或入库。
+
+### Telegram
 
 该守护进程是一个独立的后台进程，把你的 Telegram 私信与一个或多个 agent runtime 会话（Claude Code、Codex 或 Antigravity）桥接起来。它在单一出口持有 bot token —— **agent 进程永不接触 token**。（它取代了已停用的 Claude Code Telegram *插件*；不要使用 `/plugin install telegram` 或 `/telegram:configure`。）
 
@@ -171,6 +185,12 @@ ka workshop --dry-run       # 预览布局，不实际启动
 用 `ka workshop --help` 查看帮助，用 `ka workshop startup-plan` 预览默认列表。托管模式等待自动恢复后用 `ka workshop check-defaults` 核验，不写死数量。不同 mate 可共享工作目录；同目录的 Codex mate 应分别绑定不同 thread。
 
 在宿主机普通终端运行 **`ka workshop attach`**，按 **Ctrl-b d** 分离。托管模式使用独立 socket，普通 tmux 显示 “no sessions” 不代表 Workshop 已停止。无法连接时先退出其他 tmux，再查 `ka services status` 和 `ka services doctor`。
+
+**消息验收**：在聊天中单独发送 `to main`（不加引号），应收到本地选择确认，不消耗模型轮次。
+随后直接发送正文，或用 `to study 你好`、`to study: 你好` 一次完成选择和发送。
+多目标和广播不改变上次的单选。WhatsApp 单号请在“发消息给自己”中测试：
+选定后普通笔记和无说明附件也会发给该 mate，Channel 重启后仍然生效。
+用 `ka channel status` 区分设备连接、收件和回复；`accepted` 包括选择命令，不等于模型已回复。
 
 常用动作：
 
@@ -333,7 +353,7 @@ LLM 即是提炼引擎 —— 无任何外部 API 调用。知识库是纯 Markd
 
 ```
 workspace_path/               # kb.path 的上级目录
-├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md
+├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md  MEMORY.md（可选）
 
 memory/ = kb.path/    # 默认 ~/knowledge-base/
 ├── INDEX.md                  # 自动同步的主题索引
@@ -343,6 +363,11 @@ memory/ = kb.path/    # 默认 ~/knowledge-base/
 ├── pending-topics/           # 待审批的主题建议
 └── .vectors/                 # fts5/kb.sqlite（默认）；lancedb/（按需启用）
 ```
+
+每个角色可以有独立的 `cwd` 和 `AGENTS.md`。把审核过的共同约定、用户资料与记忆索引
+放在私有工作区，明确引用需要的文件。共享检索与 `kb.capture.mates` 采集名单分开设置。
+角色说明不是 OS 权限。修改后用安装所属账号逐个检查空闲、重载和核验，详见
+[工作区与会话](../KA_CLI_USAGE.md#workspace-instructions-and-reload)。
 
 ## 自定义配置（可选）
 

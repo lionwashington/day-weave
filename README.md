@@ -52,11 +52,14 @@ orchestration / communication / scheduling) plus shared / config / tests:
   the configured knowledge workspace as Obsidian-compatible Markdown (daily logs auto-split when
   they grow past a threshold; topics get hub + sub-topic files).
 - **MCP servers** expose the KB and the domain tools to any MCP-capable agent.
-- **Channel daemon** (`channel-core` + a platform adapter) runs as a standalone
-  MCP-over-HTTP service. Each agent session connects to it, so you can send a message
-  in Telegram, a Lark group or a WhatsApp agent chat and the corresponding session receives it and can reply.
-- **`ka workshop`** brings up multiple agent sessions, each in its own tmux pane / cwd /
-  channel, all bound to the daemon.
+- **Channel daemon** (`channel-core` + one adapter) routes Telegram, Lark or
+  WhatsApp messages to registered mates. In chat, `to main` selects without a model
+  turn; `to main: hello` selects and sends. With [WhatsApp Message Yourself](docs/channels/whatsapp/SETUP.md)
+  subsequent notes and files also follow that selection. Use `ka channel status`
+  to check the connection and counters.
+- **`ka workshop`** brings up multiple agent sessions in separate tmux panes.
+  Mates may share a workspace or just a KB. For different people use
+  [separate OS installations](docs/KA_CLI_USAGE.md#local-authentication), not just different mate names.
 - **Design / runtime separation.** This repo is pure design-time source. `install.sh`
   builds and copies the artifacts into `~/.knowledge-assistant/`; at runtime
   everything runs the deployed copy and never points back at the repo.

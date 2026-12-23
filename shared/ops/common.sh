@@ -233,6 +233,38 @@ print(health)
 sys.exit(health != "healthy")'
 }
 
+# Linked devices use events, not the poll counters of the HTTP adapters.
+# Never echo a raw address, disconnect reason or unrecognised status value.
+ka_whatsapp_status() {
+    [ "$1" = whatsapp ] || return 0
+    printf '%s' "$2" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+if not isinstance(d, dict) or d.get("transport") != "baileys":
+    sys.exit()
+states = ("connected", "starting", "disconnected", "reconnecting", "pairing_required",
+          "session_replaced", "access_denied", "session_unavailable", "wrong_service_number", "stopped")
+state = d.get("connection")
+mode = "self-chat" if d.get("self_chat") is True else "dedicated" if d.get("self_chat") is False else "unknown"
+def count(obj, key):
+    value = obj.get(key)
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else "?"
+print("  WhatsApp: baileys", mode, "connection=" + (state if state in states else "unknown"),
+      "pending=" + str(count(d, "pending_messages")), "delivery_failures=" + str(count(d, "delivery_failures_total")))
+if state == "pairing_required":
+    print("  Stop Channel before ka channel login in a private host terminal.")
+if mode == "self-chat":
+    counters = d.get("self_inbound")
+    if isinstance(counters, dict):
+        keys = ("notify", "accepted", "identity_rejected", "echo_ignored", "no_payload", "duplicate")
+        print("  self_inbound:", " ".join(k + "=" + str(count(counters, k)) for k in keys))
+    print("  Message Yourself: to main selects only; later notes and files follow the selection.")
+' || return 0
+}
+
 ka_inbox_ready() {
     [ -f "$KA_CONFIG_DIR/copyparty-inbox.json" ] || return 0
     printf '%s' "$1" | python3 -I -c 'import json,sys

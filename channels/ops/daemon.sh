@@ -99,9 +99,10 @@ case "$VERB" in
             printf '%s\n' "$resp" | python3 -m json.tool 2>/dev/null || printf '%s\n' "$resp"
             exit "$health_rc"
         fi
-        # human-readable summary (falls back to raw JSON if python/parse fails).
+        ka_whatsapp_status "$KIND" "$resp"
+        # Never dump a private response on a human-readable parse failure.
         # JSON is passed via env (the heredoc owns stdin, so it can't be piped in).
-        RESP="$resp" python3 - <<'PY' 2>/dev/null || printf '%s\n' "$resp"
+        INBOUND="$inbound" RESP="$resp" python3 -I - <<'PY' 2>/dev/null || { log_warn "Invalid Channel status response"; exit 1; }
 import os, json
 d = json.loads(os.environ["RESP"])
 up = int(d.get("uptime_seconds", 0)); h, m = up // 3600, (up % 3600) // 60
@@ -112,8 +113,10 @@ runtime = {x.get("name"): x.get("runtime") for x in (d.get("runtime_targets", []
 print(f"  pid {d.get('pid', '?')} · uptime {h}h{m}m · {len(on)} channel(s) online")
 if 'attachments' in d:
     print("  attachments:", json.dumps(d['attachments'], separators=(',', ':')))
-if 'inbound_health' in d:
-    print(f"  inbound {d['inbound_health']} · last poll {d.get('last_poll_at') or '-'} · errors {d.get('poll_errors_total', 0)}")
+if d.get('transport') == 'baileys':
+    print(f"  inbound {os.environ['INBOUND']} · event-driven")
+elif 'inbound_health' in d:
+    print(f"  inbound {os.environ['INBOUND']} · last poll {d.get('last_poll_at') or '-'} · errors {d.get('poll_errors_total', 0)}")
 names = sorted(on.keys(), key=lambda n: nums.get(n, 999))
 if names:
     print(f"  {'CHANNEL':<16}{'#':<5}{'RUNTIME':<9}{'ONLINE':<8}ALIVE")

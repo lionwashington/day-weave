@@ -408,7 +408,7 @@ specifics.
 
 | Command | Description |
 |---------|-------------|
-| `/kb distill` | Capture this session's transcript, then distill all unprocessed `raw/` files |
+| `/kb distill` | Process pending captures for the configured sources |
 | `/kb search <query>` | Search the knowledge base |
 | `/kb topics` / `/kb read <topic>` | List / read topics |
 | `/kb status` / `/kb config` | KB status / current config |
@@ -419,23 +419,23 @@ Triggers feeding the pipeline:
 
 | Trigger | What it does |
 |---------|--------------|
-| `/kb distill` (manual) | Capture current session to `raw/`, then process unprocessed `raw/` into `conversations/` + `topics/` + `INDEX.md` + RAG index |
+| `/kb distill` (manual) | Process a snapshot of the pending queue into daily notes and topics; attempt an incremental index refresh |
 | `kb-distill` cron | Same as manual — runs on schedule if there's unprocessed content |
-| Stop hook (session end) | `kb/hooks` script writes the raw transcript to `raw/`, deduped by `session_id` |
-| PostCompact hook | Writes raw transcript to `raw/`, then triggers distill |
+| Codex Stop / Antigravity turn completion | [Capture by mate, session and turn](components/kb-turn-capture.md); check `ka kb capture status` separately from retrieval |
+| Claude Code hooks | Use the Claude-specific incremental reader, not the Workshop turn queue |
 
-The LLM is the distillation engine — no external API calls. The knowledge base
+Distillation uses the configured model runtime. The knowledge base
 is plain Markdown, Obsidian-compatible, git-friendly, and portable.
 
 ### Knowledge base layout
 
 ```
 workspace_path/               # parent of kb.path
-├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md
+├── SOUL.md  USER.md  IDENTITY.md  AGENTS.md  MEMORY.md (optional workspace notes)
 
 memory/ = kb.path/    # ~/knowledge-base/ by default
 ├── INDEX.md                  # auto-synced topic index
-├── raw/                      # raw transcripts (Stop/PostCompact hooks)
+├── raw/                      # per-turn captures or legacy source records
 ├── conversations/            # daily summaries (distill output)
 ├── topics/                   # distilled knowledge with frontmatter
 ├── pending-topics/           # topic suggestions awaiting approval
@@ -443,6 +443,9 @@ memory/ = kb.path/    # ~/knowledge-base/ by default
     ├── lancedb/              # embedding-mode LanceDB index (auto-generated)
     └── fts5/kb.sqlite        # FTS5 lexical index (auto-generated)
 ```
+
+See [workspace instructions and reload](KA_CLI_USAGE.md#workspace-instructions-and-reload)
+for per-role files, shared KB access and session continuity.
 
 ## Custom config (optional)
 
