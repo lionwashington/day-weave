@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,6 +17,61 @@ async function waitForAsync(predicate: () => Promise<boolean>, timeoutMs: number
   }
   return predicate()
 }
+
+test('Telegram posts one original per owner turn, including missing deltas and uncertain receipts', async t => {
+  const telegram=await startMockTelegram()
+  const daemon=await startDaemon({apiRoot:telegram.url})
+  t.after(async()=>{await daemon.stop();await telegram.close()})
+  const cwd=daemon.dataDir, socketPath=join(cwd,'server.sock'), statePath=join(cwd,'fake.json')
+  const dir=join(cwd,'codex-fixture/generated_images/thread-1')
+  mkdirSync(dir,{recursive:true})
+  const imagePath=join(dir,'output.png'), bytes=Buffer.from([137,80,78,71,0,255,10])
+  writeFileSync(imagePath,bytes,{mode:0o600})
+  writeFileSync(statePath,JSON.stringify({threads:{'thread-1':{id:'thread-1',ephemeral:false,path:join(cwd,'thread.jsonl'),cwd,imagePath}}}))
+  const server=await startFakeSocketServer({socketPath,fakePath:fake,statePath})
+  t.after(()=>server.close())
+  const resp=await fetch(daemon.baseUrl+'/api/runtimes/codex',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({name:'artist',cwd,socket_path:socketPath,thread_id:'thread-1'})})
+  assert.ok(resp.ok)
+  const status=()=>fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
+  assert.ok(await waitForAsync(async()=>!!(await status()).last_poll_at,5000))
+  for (const [idx,mode] of ['both','events','final'].entries()) {
+    if(idx===1)telegram.documentResponses.push(429)
+    if(idx===2)telegram.documentResponses.push(500)
+    telegram.push({update_id:idx+1,message:{message_id:idx+1,date:Math.floor(Date.now()/1000),
+      from:{id:12345},chat:{id:12345,type:'private'},text:'to artist: generate-'+mode}})
+    assert.ok(await waitForAsync(async()=>{const s=await status();return s.replies_total+s.replies_failed_total===idx+1},10_000))
+  }
+  const s=await status()
+  assert.equal(s.files_accepted_total,2)
+  assert.equal(s.files_unknown_total,1)
+  assert.equal(s.replies_total,2)
+  assert.equal(s.replies_failed_total,1)
+  assert.equal(telegram.documents.length,4,'retry only confirmed throttle, not unknown 500')
+  for(const data of telegram.documents)assert.deepEqual(data,bytes)
+  assert.ok(telegram.sent().some(m=>m.text.includes('附件未全部确认')))
+
+  // HTTP success with a mismatched Telegram receipt is not delivery.
+  telegram.textReceipts.edit.push({message_id:9999,chat:{id:12345}})
+  const result=await fetch(daemon.baseUrl+'/api/runtimes/active/artist/deliver',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({content:'edit mismatch'})})
+  assert.equal(result.status,502)
+  assert.equal(telegram.sent().filter(m=>m.text.includes('echo:edit mismatch')).length,1)
+  const before=telegram.sendAttempts()
+  telegram.textReceipts.send.push({message_id:1,chat:{id:12345}},{message_id:2,chat:{id:12346}})
+  const multipart=await fetch(daemon.baseUrl+'/api/send',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({channel:'artist',target:'12345',text:'x'.repeat(5000)})})
+  assert.equal(multipart.status,502)
+  assert.equal(telegram.sendAttempts()-before,2)
+
+  const failed=await fetch(daemon.baseUrl+'/api/runtimes/active/artist/deliver',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({content:'synthetic-runtime-refusal'})})
+  assert.equal(failed.status,502)
+  telegram.push({update_id:4,message:{message_id:4,date:Math.floor(Date.now()/1000),
+    from:{id:12345},chat:{id:12345,type:'private'},text:'to artist: synthetic-runtime-refusal'}})
+  assert.ok(await waitFor(()=>telegram.sent().filter(m=>m.text.includes('turn failed')).length===2,5000))
+  assert.doesNotMatch(await failed.text()+JSON.stringify(telegram.sent())+readFileSync(join(cwd,'channel.log'),'utf8'),/fixture-upstream-private/)
+})
 
 test('Telegram routes an owner message through a persistent Codex target', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'ka-telegram-codex-'))

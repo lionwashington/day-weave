@@ -1,4 +1,5 @@
 import type { AppServerClient } from './app-server-client.ts'
+import { ownerTurn, TurnFiles, type Batch } from '../outbound.ts'
 import {beginWorkflow} from '../../../../shared/ops/workflows/daily-brief.mjs'
 import {dirname,join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -9,17 +10,20 @@ import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bind
 import { DeliveryFailure, type RuntimeTarget, type RuntimeTargetMessage } from '../targets.ts'
 
 export type CodexChannelEvent =
+  | { type: 'pending'; queued: boolean }
   | { type: 'turn-started'; threadId: string; turnId: string }
   | { type: 'text-delta'; threadId: string; turnId: string; delta: string }
   | { type: 'approval'; threadId: string; turnId: string; requestId: number; request: Record<string, any> }
   | { type: 'activity'; text: string }
-  | { type: 'final'; threadId: string; turnId: string; text: string }
-  | { type: 'error'; threadId?: string; turnId?: string; error: Error }
-  | { type: 'turn-completed'; threadId: string; turnId: string; status: string }
+  | { type: 'progress'; threadId: string; turnId: string; text: string }
+  | { type: 'final'; threadId: string; turnId: string; text: string; originals?: Batch }
+  | { type: 'error'; threadId?: string; turnId?: string; error: Error; notice?: string }
+  | { type: 'turn-completed'; threadId: string; turnId: string; status: string; notice?: string }
 
 export interface CodexChannelTargetOptions {
   name: string
   platform: ChannelPlatform
+  supportsOriginals?: boolean
   externalChatId: string
   externalThreadId?: string
   cwd: string
@@ -99,11 +103,13 @@ export class CodexChannelTarget implements RuntimeTarget {
   private pendingDeliveries = 0
   private activeTurnId?: string
   private activeSource?: RuntimeTargetMessage
+  activeFiles?: TurnFiles
   private connected = false
   private nextApprovalId = 1
   private threadBusy = false
   private busyTurnId?: string
   private threadRevision = 0
+  private lastStartRevision = -1
   private observing = false
   private shuttingDown = false
   private readonly idleWaiters = new Set<() => void>()
@@ -222,6 +228,9 @@ export class CodexChannelTarget implements RuntimeTarget {
         text: interrupted ? 'Interrupt requested.' : 'No active Codex turn.',
       }, message)).then(() => {})
     }
+    if (ownerTurn(this.options.platform, message)) {
+      void this.options.onEvent({type:'pending', queued:this.pendingDeliveries > 0 || this.threadBusy}, message)
+    }
     this.pendingDeliveries++
     const work = this.queue.catch(() => {}).then(() => this.runTurn(message)).finally(() => { this.pendingDeliveries-- })
     this.queue = work
@@ -298,13 +307,35 @@ export class CodexChannelTarget implements RuntimeTarget {
         if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
       }
       this.activeSource = source
+      const owner = ownerTurn(this.options.platform, source)
+      if (owner && this.options.supportsOriginals !== false) this.activeFiles = new TurnFiles(source, binding.cwd)
+      const images = new Map<string, string | null>()
+      const remember = (item: any) => {
+        if (!owner || item?.type !== 'imageGeneration' || typeof item.id !== 'string') return
+        if (images.size > 5 && !images.has(item.id)) return
+        // Only a successful terminal snapshot may reuse an earlier path.
+        // A failed/cancelled item explicitly revokes that candidate.
+        const path = this.activeFiles && item.status === 'completed'
+          ? item.savedPath ?? images.get(item.id) : null
+        images.set(item.id, typeof path === 'string' && path.length ? path : null)
+      }
       const workflow = source.attachments?.length || source.meta.attachment_path ? null :
         beginWorkflow(source.content, {scheduled: source.meta.source === 'cron', trusted: true})
       const request = workflow ? {...source, content: workflow.prompt + '\n' + workflow.guide} : source
       let text = ''
       let lastAgentMessageItemId = ''
+      let completedMessage: {text: string; phase?: string} | undefined
+      const rememberMessage = (item: any) => {
+        if (item?.type !== 'agentMessage' || typeof item.text !== 'string' || !item.text.trim()) return
+        if (completedMessage?.phase !== 'final_answer' || item.phase === 'final_answer')
+          completedMessage = {text:item.text, phase:item.phase}
+      }
       let lastNotificationAt = Date.now()
       let completionSettled = false
+      // App Server can notify before acknowledging turn/start. Only the
+      // response identifies our turn; a delayed TUI notification does not.
+      const early: any[] = []
+      let replayEarly: () => void = () => {}
       let resolveCompleted!: (value: any) => void
       const completed = new Promise<any>((resolve, reject) => {
         let timer: NodeJS.Timeout
@@ -359,7 +390,17 @@ export class CodexChannelTarget implements RuntimeTarget {
           const params = message.params ?? {}
           if (params.threadId !== binding!.runtimeSessionId) return
           const eventTurnId = params.turnId ?? params.turn?.id
-          if (turnId && eventTurnId && eventTurnId !== turnId) return
+          if (!turnId) {
+            if (eventTurnId && ['turn/started','turn/completed','item/agentMessage/delta','item/completed','item/started'].includes(message.method)) {
+              if (early.length >= 512) return fail(Error('Too many notifications before turn/start'))
+              early.push(message)
+            }
+            return
+          }
+          if (eventTurnId && eventTurnId !== turnId) return
+          if (message.method === 'turn/started' || message.method === 'turn/completed') {
+            if (params.turn?.id !== turnId) return
+          } else if (message.method === 'item/agentMessage/delta' && eventTurnId !== turnId) return
           // A Codex turn may legitimately run for hours. Any notification for
           // this turn proves that it is still making progress, so only fail on
           // prolonged inactivity rather than total wall-clock duration.
@@ -367,11 +408,12 @@ export class CodexChannelTarget implements RuntimeTarget {
             lastNotificationAt = Date.now()
             armInactivityTimer()
           }
-          if (message.method === 'turn/started') {
-            turnId = params.turn.id
-            this.activeTurnId = turnId
-            this.persistActiveTurn(binding!, turnId)
-            void this.options.onEvent({ type: 'turn-started', threadId: binding!.runtimeSessionId, turnId }, source)
+          if (eventTurnId === turnId && message.method === 'item/completed' && params.item?.type === 'agentMessage') {
+            rememberMessage(params.item)
+          } else if (turnId && turnId === eventTurnId && params.item?.type === 'imageGeneration') {
+            if (message.method === 'item/completed') remember(params.item)
+            if (message.method === 'item/started' && this.activeFiles)
+              void this.options.onEvent({type:'progress',threadId:binding!.runtimeSessionId,turnId,text:'正在生成图片…'},source)
           } else if (message.method === 'item/agentMessage/delta') {
             const itemId = String(params.itemId ?? '')
             const rawDelta = String(params.delta ?? '')
@@ -393,6 +435,13 @@ export class CodexChannelTarget implements RuntimeTarget {
             finish({ turn: params.turn, text })
           }
         }
+        replayEarly = () => {
+          for (const event of early) {
+            if (completionSettled) break
+            onNotification(event)
+          }
+          early.length = 0
+        }
         this.options.client.on('notification', onNotification)
         this.options.client.once('exit', onExit)
         this.options.client.once('transport-close', onTransportClose)
@@ -402,23 +451,47 @@ export class CodexChannelTarget implements RuntimeTarget {
       // transport close. Mark the watcher handled immediately so a rejected
       // start request cannot leave a second, orphaned rejection behind.
       void completed.catch(() => {})
+      const input = buildCodexTurnInput(request,this.options.platform)
+      if (this.activeFiles && !workflow) input.push({type:'text', text_elements:[],
+        text: this.activeFiles.guide()})
       const started = await this.options.client.request('turn/start', {
         threadId: binding.runtimeSessionId,
-        input: buildCodexTurnInput(request,this.options.platform),
+        input,
         approvalPolicy: 'never',
         sandboxPolicy: DANGER_FULL_ACCESS,
       }, this.options.turnStartTimeoutMs ?? 10 * 60_000)
+      if (typeof started?.turn?.id !== 'string' || !started.turn.id) throw Error('Missing accepted Codex turn ID')
       turnId = started.turn.id
       this.activeTurnId = turnId
       this.persistActiveTurn(binding, turnId)
+      // The start response is authoritative even when the optional notification
+      // arrives late or never arrives. Bind the queued preview before any deltas.
+      if (!completionSettled) void this.options.onEvent({type:'turn-started',threadId:binding.runtimeSessionId,turnId},source)
+      replayEarly()
       void this.pollTurnCompletion(binding, turnId, () => completionSettled, () => lastNotificationAt).then(turn => {
         if (turn) resolveCompleted({ turn, text: finalAgentText(turn) || text })
       }).catch(() => {})
       const result = await completed
-      // A workflow validates the final item, not concatenated progress messages.
-      if (workflow && result.turn.status !== 'completed') throw Error('workflow_incomplete')
-      const finalText = workflow ? workflow.finish(finalAgentText(result.turn) || result.text || '') :
-        result.text || finalAgentText(result.turn)
+      if (result.turn?.id !== turnId) throw Error('Mismatched Codex turn result')
+      if (result.turn.status !== 'completed') {
+        this.activeFiles = undefined
+        await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId, turnId, status:result.turn.status},source)
+        if (workflow || source.meta.source === 'cron') throw new DeliveryFailure('incomplete')
+        return
+      }
+      for (const item of result.turn.items ?? []) {
+        rememberMessage(item)
+        remember(item)
+      }
+      // A commentary delta isn't the answer. The final item can arrive without
+      // any delta, either on item/completed or only in the terminal snapshot.
+      // Preserve paragraph boundaries for older, unphased streams.
+      const streamed: string = result.text || ''
+      const message = completedMessage
+      const finalText = workflow ? workflow.finish(message?.text || streamed) :
+        message?.phase === 'final_answer' ? message.text :
+        message?.phase === 'commentary' && images.size ? '' :
+        message && !streamed.endsWith(message.text) ? message.text : streamed
       // An App Server final may have no Stop hook. Both observers use the
       // native turn id; a missing/failed optional KB never retries delivery.
       if (!source.meta.source && result.turn.status === 'completed' && finalText && process.env.KA_HOME) {
@@ -427,11 +500,20 @@ export class CodexChannelTarget implements RuntimeTarget {
           try {
             const {recordTurn} = await import(pathToFileURL(module).href)
             await recordTurn({mate:this.name, source:'codex', session:binding.runtimeSessionId, turn:turnId,
-              user:source.content, assistant:finalAgentText(result.turn) || finalText})
+              user:source.content, assistant:message?.text || finalText})
           } catch { console.warn('[ka] KB capture failed; check ka kb capture status') }
         }
       }
-      if (finalText) await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId, turnId, text: finalText }, source)
+      let originals: Batch | undefined
+      if (this.activeFiles && result.turn.status === 'completed' && result.turn.id === turnId) {
+        const batch = await this.activeFiles.finish(binding.runtimeSessionId, [...images.values()])
+        if (batch.files.length || batch.rejected) originals = batch
+      } else if (images.size) {
+        originals = {files: [], rejected: images.size}
+      }
+      this.activeFiles = undefined
+      if (finalText || originals) await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId,
+        turnId, text: finalText, ...(originals ? {originals} : {}) }, source)
       await this.options.onEvent({ type: 'turn-completed', threadId: binding.runtimeSessionId, turnId, status: result.turn.status }, source)
       if (source.meta.source === 'cron' && (result.turn.status !== 'completed' || !finalText.trim())) {
         throw new DeliveryFailure('incomplete')
@@ -448,6 +530,7 @@ export class CodexChannelTarget implements RuntimeTarget {
     } finally {
       this.activeTurnId = undefined
       this.activeSource = undefined
+      this.activeFiles = undefined
       if (binding) this.persistActiveTurn(binding, undefined)
     }
   }
@@ -561,7 +644,13 @@ export class CodexChannelTarget implements RuntimeTarget {
   private reconcileCompletion(thread: any, turnId: string, revision: number): void {
     // A TUI turn may have started while thread/read was in flight. A completed
     // Channel turn alone never authorizes releasing that newer turn.
-    if (revision !== this.threadRevision || thread.id !== this.binding?.runtimeSessionId) return
+    if (thread.id !== this.binding?.runtimeSessionId) return
+    // The turn/start result can beat its own queued notification. A completed
+    // read still proves that exact ID finished if its start was the only
+    // intervening transition. Never relax the fence for a generic active event.
+    const ownStart = this.threadRevision === revision + 1 &&
+      this.lastStartRevision === this.threadRevision && this.busyTurnId === turnId
+    if (revision !== this.threadRevision && !ownStart) return
     if (this.busyTurnId && this.busyTurnId !== turnId) return
     const active = thread.turns?.findLast((t: any) => t.status === 'inProgress')
     if (active || thread.status?.type === 'active') {
@@ -579,7 +668,10 @@ export class CodexChannelTarget implements RuntimeTarget {
         (message.method === 'thread/status/changed' && message.params.status?.type === 'active')) {
       this.threadRevision++
       this.threadBusy = true
-      if (message.method === 'turn/started') this.busyTurnId = id
+      if (message.method === 'turn/started') {
+        this.lastStartRevision = this.threadRevision
+        this.busyTurnId = id
+      }
     }
     if ((message.method === 'turn/completed' && (!this.busyTurnId || id === this.busyTurnId)) ||
         (message.method === 'thread/status/changed' && message.params.status?.type === 'idle')) {

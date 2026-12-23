@@ -7,7 +7,7 @@ import { counters } from './counters.ts'
 import { type Session, sessionsOf, allSessions, resolveTargetToName } from './sessions.ts'
 import { resolveTargetList } from './routing.ts'
 import type { Platform } from './platform.ts'
-import { onlineTargetListStr, runtimeTargetOf, targetCount, targetNames, totalTargetCount, type RuntimeAttachment } from './targets.ts'
+import { onlineTargetListStr, runtimeFailureReason, runtimeTargetOf, targetCount, targetNames, totalTargetCount, type RuntimeAttachment } from './targets.ts'
 
 function attachmentMeta(metaBase: Record<string, unknown>, attachments: RuntimeAttachment[]): Record<string, unknown> {
   if (!attachments.length) return metaBase
@@ -219,7 +219,7 @@ export async function deliverToTarget(
       ? { content, meta: normalizedMeta, attachments }
       : { content, meta: normalizedMeta }
     void runtime.deliver(message)
-      .catch(error => log(`runtime delivery failed for ${name}: ${error?.message ?? error}`))
+      .catch(error => log(`runtime delivery failed for ${name}: ${runtimeFailureReason(error)}`))
   }
   if (sessions.length) await fanout(sessions, content, metaBase, routedTarget)
 }

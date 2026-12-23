@@ -481,8 +481,9 @@ runChannelDaemon({ platform, ...init() })
 EOF
   # --format=esm + .mjs: node runs it explicitly as ESM (no package.json type needed). The
   # banner injects createRequire to back any bare require inside the bundle (used indirectly
-  # by CJS deps, same as deploy_hooks).
-  if bundle_checked "$dest/daemon.mjs" "$ESB" "$entry" --bundle --platform=node --format=esm \
+  # by CJS deps, same as deploy_hooks). node-fetch v2 tests the constructor
+  # name of grammY's AbortSignal; renaming it breaks *all* Bot API requests.
+  if bundle_checked "$dest/daemon.mjs" "$ESB" "$entry" --bundle --platform=node --format=esm --keep-names \
       --banner:js="import{createRequire}from'module';const require=createRequire(import.meta.url);" \
       >/dev/null 2>&1; then
     rm -f "$entry"

@@ -6,6 +6,8 @@ import {writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {Readable} from 'node:stream'
 
 export const DEFAULT_CONNECTION_CONFIG={logger:{child:()=>({})}}
+let sequence=0
+export const generateMessageIDV2=()=>String(++sequence)
 const account='12025550102:1@s.whatsapp.net'
 const self=process.env.FIXTURE_SELF==='1'
 const owner=self?'12025550102@s.whatsapp.net':'12025550101@s.whatsapp.net'
@@ -40,8 +42,9 @@ export default function create({shouldSyncHistoryMessage,autoConnect,auth,markOn
         {...item,key:{...item.key,id:'other-lid',remoteJid:'17@lid',remoteJidAlt:owner}}]:[]),
       item,item]})
   }
+  const ws=Object.assign(new EventEmitter(),{isOpen:true})
   return {
-    user:me,ev,ws:{isOpen:true},status:'open',
+    user:me,ev,ws,status:'open',
     async connect(){
       if(!auth.linked)ev.emit('connection.update',{qr:'fixture-only'})
       else process.on('message',inject)
@@ -50,15 +53,29 @@ export default function create({shouldSyncHistoryMessage,autoConnect,auth,markOn
     },
     async destroy(){process.off('message',inject)},
     async readMessages(){},async sendPresenceUpdate(){},
-    async sendMessage(jid,{text}){
+    async sendMessage(jid,{text,document,caption,edit},{messageId:id}){
       assert.equal(jid,owner)
+      assert.ok(id)
+      const ack=()=>ws.emit('CB:ack,class:message',{attrs:{id,from:jid}})
+      if(edit) setTimeout(ack,10)
+      else ack()
+      if(document){
+        if(self){
+          assert.match(caption,/^\[KA\] /)
+          ev.emit('messages.upsert',{type:'notify',messages:[{messageTimestamp:Math.floor(Date.now()/1000),
+            key:{remoteJid:owner,fromMe:true,id:'echo-file'},message:{documentMessage:{caption}}}]})
+        }
+        process.send({original:[...document]})
+        return {key:{id}}
+      }
       if(self){
         assert.match(text,/^\[KA\] /)
         ev.emit('messages.upsert',{type:'notify',messages:[{messageTimestamp:Math.floor(Date.now()/1000),
           key:{remoteJid:owner,fromMe:true,id:'reply-'+Date.now()},message:{conversation:text}}]})
       }
-      process.send({to:'user:101',text:{body:text}})
-      return {key:{id:'ok'}}
+      if(text.endsWith('…'))process.send({preview:true,edited:!!edit})
+      else process.send({to:'user:101',text:{body:text},edited:!!edit})
+      return {key:{id}}
     }
   }
 }

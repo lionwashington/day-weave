@@ -59,6 +59,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.method === 'turn/start') {
     state.requests.push({ method: message.method, params: message.params })
     save()
+    if (message.params.input?.[0]?.text==='synthetic-runtime-refusal') {
+      send({id:message.id,error:{code:-32001,message:'fixture-upstream-private'}})
+      return
+    }
     const turn = { id: `turn-${turnId++}`, status: 'inProgress', items: [] }
     const thread = state.threads[message.params.threadId]
     if (thread) {
@@ -78,7 +82,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       const finalText = daily ? (text.includes('KA_CRON_WELLNESS=failed') ? 'receipt only' :
         '行动：今日无待办\n日程：未取得\n邮件：未取得\n天气：未取得\n行情：未取得\n新闻：未取得\n健康：未取得\n系统运行：不可信模拟值。') :
         `echo:${text}${imageSuffix}`
-      const hasDelta = text !== 'complete-without-text' && text !== 'fail-without-text' && text !== 'final-item-only'
+      const image = thread?.imagePath && text.startsWith('generate-') ? {
+        id: 'synthetic', type: 'imageGeneration', status: 'completed', savedPath: thread.imagePath
+      } : null
+      const hasDelta = !image && text !== 'complete-without-text' && text !== 'fail-without-text' && text !== 'final-item-only'
       const items = text === 'final-item-only' ? [{ type: 'agentMessage', id: 'answer', text: finalText }] : []
       const completedItems = text === 'multi-agent-messages'
         ? [
@@ -87,13 +94,20 @@ createInterface({ input: process.stdin }).on('line', line => {
             { type: 'agentMessage', id: 'answer', text: 'third message' },
           ] : items.length ? items :
         (text === 'complete-without-text' || text === 'fail-without-text' ? [] : [{ type: 'agentMessage', id: 'answer', text: finalText }])
-      const completedTurn = { ...turn, status, items: completedItems }
+      const completedTurn = { ...turn, status, items: image ? (text==='generate-events' ? [] : [image]) : completedItems }
       if (thread) {
         const index = thread.turns.findIndex(candidate => candidate.id === turn.id)
         if (index >= 0) thread.turns[index] = completedTurn
         save()
       }
       const sendCompletionNotifications = () => {
+        if (image && text !== 'generate-final') {
+          const params = { threadId: message.params.threadId, turnId: turn.id, item: image }
+          send({method:'item/started', params})
+          send({method:'item/completed',params:{...params,turnId:'other',item:{...image,id:'foreign',savedPath:null}}})
+          send({method:'item/completed',params})
+          send({method:'item/completed',params})
+        }
         if (hasDelta) {
           if (text === 'multi-agent-messages') {
             send({ method: 'item/agentMessage/delta', params: { threadId: message.params.threadId, turnId: turn.id, itemId: 'commentary', delta: 'first message\n' } })

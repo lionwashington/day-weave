@@ -16,6 +16,7 @@ test('cron → real Channel → synthetic ACP: lost send, mixed recipients and h
   const sockets = join(dir, 'antigravity')
   const tg = await startMockTelegram()
   const calls: string[] = []
+  let interrupted=false
   const hosts: ReturnType<typeof createServer>[] = []
   let daemon: Awaited<ReturnType<typeof startDaemon>>
   t.after(async () => {
@@ -57,6 +58,7 @@ test('cron → real Channel → synthetic ACP: lost send, mixed recipients and h
       if (req.url === '/status') return res.end(JSON.stringify({ name, generation, alive:true, id:name, cwd:dir, model:'gemini-test' }))
       if (req.url !== '/turn') { res.writeHead(404).end(); return }
       calls.push(name)
+      if(interrupted)return res.end('{"kind":"start"}\n{"kind":"final","text":"partial notice","interrupted":true}\n')
       res.end('{"kind":"start"}\n{"kind":"final","text":"synthetic answer"}\n')
     })
     await new Promise<void>(ready => host.listen(join(sockets, name + '.sock'), ready))
@@ -95,4 +97,8 @@ test('cron → real Channel → synthetic ACP: lost send, mixed recipients and h
   await writeFile(config, 'channels: {inject: [')
   await run('second')
   assert.deepEqual(calls.slice(3), ['one', 'two'])
+  interrupted=true
+  await assert.rejects(run('second'),{code:1})
+  assert.deepEqual(calls.slice(5),['two'])
+  assert.equal(tg.sent().filter(m=>m.text.includes('partial notice')).length,1)
 })

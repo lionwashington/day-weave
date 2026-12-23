@@ -486,6 +486,10 @@ connection, pending and delivery failures. In self-chat compare `notify`,
 includes selectors and routing misses; an echo ignored is not a failed reply.
 Keep raw JSON private. See [troubleshooting](channels/whatsapp/SETUP.md#if-connected-but-silent).
 
+For [outbound originals and feedback](channels/outbound.md), `ka channel status`
+shows transport receipt counters and last-turn timings when available. An
+acknowledged preview does not imply successful text or file delivery.
+
 ## `ka status` — health summary
 
 Read-only, no options. The header identifies the host profile. The summary

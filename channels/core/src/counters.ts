@@ -5,6 +5,9 @@ export const counters = {
   dispatches: 0,
   replies: 0,
   repliesFailed: 0,
+  filesAccepted: 0,
+  filesRejected: 0,
+  filesUnknown: 0,
   routeMiss: 0,
   ccDispatches: 0,
 }

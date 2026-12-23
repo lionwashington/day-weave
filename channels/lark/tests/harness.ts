@@ -103,6 +103,7 @@ export async function startDaemon(opts: {
     KA_STATE_DIR: opts.stateDir || join(opts.inboxConfig && process.env.KA_HOME || dataDir, 'state'),
     KA_CONFIG: join(dataDir, 'config.yaml'),
     KA_DAEMON_DATA_DIR: dataDir,
+    CODEX_HOME: join(dataDir,'codex-fixture'),
     KA_CONFIG_DIR: dataDir,
     KA_PLATFORM_MODULE: join(PKG_DIR, 'lark-platform.ts'),
     LARK_MOCK_DIR: mockDir,

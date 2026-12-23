@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, {type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,14 +8,18 @@ import { AppServerClient } from '../../channels/core/src/codex/app-server-client
 
 const fake = fileURLToPath(new URL('../codex-app-server/fake-app-server.mjs', import.meta.url))
 
-function makeClient(statePath: string, extra: Record<string, unknown> = {}): AppServerClient {
-  return new AppServerClient({
+function makeClient(t: TestContext, statePath: string, extra: Record<string, unknown> = {}): AppServerClient {
+  const client = new AppServerClient({
     command: process.execPath,
     args: [fake],
     env: { ...process.env, FAKE_CODEX_STATE: statePath },
-    requestTimeoutMs: 500,
+    // Includes Node startup under parallel builds. No test here exercises a
+    // request deadline. Reap the peer even if initialization or an assertion fails.
+    requestTimeoutMs: 3000,
     ...extra,
   })
+  t.after(() => client.stop())
+  return client
 }
 
 function waitForNotification(client: AppServerClient, method: string): Promise<any> {
@@ -53,10 +57,10 @@ test('unavailable socket rejects connect without an unhandled readline error', a
   await assert.rejects(client.start(), /ENOENT/)
 })
 
-test('production client initializes, runs a turn, and resumes a durable thread', async () => {
+test('production client initializes, runs a turn, and resumes a durable thread', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-channel-codex-'))
   const statePath = join(dir, 'state.json')
-  const first = makeClient(statePath)
+  const first = makeClient(t, statePath)
   await first.start()
   await first.initialize()
   const started = await first.request('thread/start', { cwd: dir, ephemeral: false })
@@ -65,17 +69,16 @@ test('production client initializes, runs a turn, and resumes a durable thread',
   assert.equal((await completed).turn.status, 'completed')
   await first.stop()
 
-  const second = makeClient(statePath)
+  const second = makeClient(t, statePath)
   await second.start()
   await second.initialize()
   const resumed = await second.request('thread/resume', { threadId: started.thread.id })
   assert.equal(resumed.thread.id, started.thread.id)
-  await second.stop()
 })
 
-test('production client answers approval requests', async () => {
+test('production client answers approval requests', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-channel-approval-'))
-  const client = makeClient(join(dir, 'state.json'), {
+  const client = makeClient(t, join(dir, 'state.json'), {
     serverRequestHandler: async (request: any) => {
       assert.equal(request.method, 'item/commandExecution/requestApproval')
       return { decision: 'accept' }
@@ -87,12 +90,11 @@ test('production client answers approval requests', async () => {
   const observed = waitForNotification(client, 'approval/observed')
   await client.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'approve-me' }] })
   assert.equal((await observed).decision, 'accept')
-  await client.stop()
 })
 
-test('production client recovers after malformed server output', async () => {
+test('production client recovers after malformed server output', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-channel-malformed-'))
-  const client = makeClient(join(dir, 'state.json'))
+  const client = makeClient(t, join(dir, 'state.json'))
   await client.start()
   await client.initialize()
   const protocolError = new Promise<Error>(resolve => client.once('protocol-error', resolve))
@@ -100,5 +102,4 @@ test('production client recovers after malformed server output', async () => {
   await client.request('test/emit-malformed', {})
   assert.match((await protocolError).message, /invalid app-server JSON/)
   assert.deepEqual(await stillAlive, { ok: true })
-  await client.stop()
 })

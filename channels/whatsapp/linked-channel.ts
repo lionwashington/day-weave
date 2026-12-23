@@ -3,6 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSyn
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { InboundDispatch, Platform } from '../core/src/platform.ts'
+import type { FileReceipt, Original } from '../core/src/outbound.ts'
+import { WhatsAppProgress } from './progress.ts'
 import { parseRoutingPrefix, applyStickyRouting } from '../core/src/routing.ts'
 import { totalTargetCount } from '../core/src/targets.ts'
 
@@ -14,6 +16,9 @@ interface Device {
   online(): boolean
   lookup(lid:string): Promise<string|null>
   send(jid:string,text:string): Promise<boolean>
+  preview?(jid:string,text:string): Promise<unknown>
+  edit?(jid:string,key:any,text:string): Promise<boolean>
+  document?(jid:string,file:Original,caption:string): Promise<string>
   typing(key:any): Promise<void>
   media(message:any): Promise<AsyncIterable<Uint8Array>>
 }
@@ -101,6 +106,7 @@ export class LinkedChannel implements Platform {
   private disconnects=0
   private failures=0
   private pending=0
+  private intake?: {queue_ms:number; ready_ms:number; media_ms:number}
   private queue=Promise.resolve()
   private outgoing=Promise.resolve()
 
@@ -264,7 +270,46 @@ export class LinkedChannel implements Platform {
       inbound_health:connected?'healthy':this.status==='starting'?'starting':'degraded',
       disconnects_total:this.disconnects, delivery_failures_total:this.failures,
       ...(this.selfChat?{self_inbound:{...this.inbound,lid_ready:selfAddress(this.lid).endsWith('@lid')}}:{}),
-      last_message_at:this.recent, pending_messages:this.pending}
+      last_message_at:this.recent, pending_messages:this.pending, last_intake_timing:this.intake}
+  }
+
+  private frame(text:string) { return this.selfChat ? selfFrame+' '+text : text }
+
+  async startStream(target:string, text:string, context?: {signal: AbortSignal}) {
+    const device=this.device
+    if (target!=='owner' || !this.online() || !device?.preview || !device.edit) throw Error('preview unavailable')
+    let key=await bounded(device.preview(this.owner,this.frame(text)),4_000)
+    if (!key) throw Error('preview unavailable')
+    return new WhatsAppProgress(text, body => {
+      if (!this.online() || this.device!==device) return Promise.resolve(false)
+      return bounded(device.edit!(this.owner,key,this.frame(body)),6_000)
+    },context?.signal,async body=>{
+      if (!this.online() || this.device!==device || context?.signal.aborted) return false
+      key=await bounded(device.preview!(this.owner,this.frame(body)),4_000)
+      return !!key
+    })
+  }
+  updateStream(handle:WhatsAppProgress, text:string) { return handle.update(text) }
+  async finishStream(handle:WhatsAppProgress, text:string) {
+    return handle.finish(text,()=>this.send('owner',text))
+  }
+
+  async sendOriginal(target:string, file:Original):Promise<FileReceipt> {
+    if (target!=='owner' || !this.online() || !this.device?.document) return 'rejected'
+    const work=this.outgoing.then(async()=>{
+      if (!this.online()) throw Error()
+      const id=await bounded(this.device!.document!(this.owner,file,this.frame('原件')),60_000)
+      if (!id) return false
+      if (this.selfChat) this.persist({seen:[...this.route.seen.slice(-1023),hash(id)]})
+      return true
+    })
+    this.outgoing=work.then(()=>{},()=>{})
+    try {
+      if (await work) return 'accepted'
+      this.failures++
+      return 'rejected'
+    }
+    catch {this.failures++; return 'unknown'}
   }
 
   async send(target:string, text:string) {
@@ -337,12 +382,14 @@ export class LinkedChannel implements Platform {
     }
     if (this.pending>=128) {this.failures++; return}
     this.pending++
-    this.queue=this.queue.then(()=>this.receive(m,dispatch))
+    const received=performance.now()
+    this.queue=this.queue.then(()=>this.receive(m,dispatch,received))
       .catch(()=>{this.failures++}).finally(()=>{this.pending--})
     return this.queue
   }
 
-  private async receive(m:any,dispatch:InboundDispatch) {
+  private async receive(m:any,dispatch:InboundDispatch,received:number) {
+    const queued=performance.now()-received
     const timestamp=Number(m?.messageTimestamp)
     if (!m?.message || m.key?.isViewOnce || !Number.isSafeInteger(timestamp)) {this.inbound.invalid++; return}
     if (timestamp<this.since) {this.inbound.before_pairing++; return}
@@ -360,7 +407,12 @@ export class LinkedChannel implements Platform {
       ...(this.selfChat ? {selfSticky:true} : {})})
     this.recent=new Date().toISOString()
     this.inbound.accepted++
-    for (let i=0;i<120 && !this.ready() && this.device;i++) await delay(500)
+    const waiting=performance.now()
+    const notify=route.rawTargets.length && (parsed.body.trim() || item)
+    for (let i=0;i<120 && !this.ready() && this.device;i++) {
+      if (!i && notify) void this.send('owner','… 正在等待工作台上线。')
+      await delay(500)
+    }
     if (!this.ready() || !this.device) {
       this.failures++
       await this.send('owner','No mates online yet. Please retry.')
@@ -373,7 +425,13 @@ export class LinkedChannel implements Platform {
       return
     }
     if (!this.selfChat) void this.device.typing(m.key).catch(()=>{})
-    const path=item ? await this.fetchAttachment({message:m,item}) : ''
+    const downloading=performance.now()
+    const slow=item?setTimeout(()=>{void this.send('owner','… 正在接收附件。')},1500):undefined
+    let path=''
+    try { if (item) path=await this.fetchAttachment({message:m,item}) }
+    finally {clearTimeout(slow)}
+    this.intake={queue_ms:Math.round(queued),ready_ms:Math.round(downloading-waiting),
+      media_ms:Math.round(performance.now()-downloading)}
     if (item && !path) {
       this.failures++
       await this.send('owner','附件下载或校验失败（上限 32 MiB），未投递，请重发。')

@@ -58,6 +58,7 @@ export interface Platform {
   // ── outbound ──────────────────────────────────────────────────────────────--
   /** Deliver `text` to a platform target. null on success, else an error string. */
   send(target: string, text: string): Promise<string | null>
+  sendOriginal?(target: string, file: import('./outbound.ts').Original): Promise<import('./outbound.ts').FileReceipt>
   /** Trusted native subscription challenge. Only an owner-private transport may implement this. */
   verificationButton?(mate:string,number:number,url:string):Promise<void>
   /** Trusted DM ingress only. Returns one explicit decision for the complete, immutable preview. */

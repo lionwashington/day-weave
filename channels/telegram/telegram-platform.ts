@@ -16,7 +16,7 @@
  * this platform into runChannelDaemon().
  */
 import {downloadOriginal} from '../core/src/copyparty.ts'
-import { Bot } from 'grammy'
+import { Bot, InputFile } from 'grammy'
 import {verificationUrl} from '../../workshop/ops/runtimes/antigravity/verification-url.mjs'
 import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
@@ -175,6 +175,9 @@ function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[
       const space = rest.lastIndexOf(' ', limit)
       cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
     }
+    // Telegram receives independent UTF-8 payloads. Splitting a surrogate
+    // pair would turn one emoji into two replacement characters on the wire.
+    if (/[\uD800-\uDBFF]/.test(rest[cut-1]) && /[\uDC00-\uDFFF]/.test(rest[cut])) cut += cut===1 ? 1 : -1
     out.push(rest.slice(0, cut))
     // A chunk boundary is a transport detail, not a formatting boundary.
     // Keep leading newlines in the next chunk so joining the chunks always
@@ -192,13 +195,19 @@ function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[
 // Network/5xx responses can be ambiguous: Telegram may already have accepted the
 // message. Never retry the whole reply or already acknowledged chunks blindly.
 const SEND_MAX_ATTEMPTS = 4
+function confirmedMessage(result: unknown, target: string | number, messageId?: number): boolean {
+  const sent = result as {message_id?:number; chat?:{id?:number|string}} | null
+  return !!sent && Number.isSafeInteger(sent.message_id) && sent.message_id! > 0 &&
+    (messageId===undefined || sent.message_id===messageId) && String(sent.chat?.id)===String(target)
+}
 async function sendToTelegram(chatId: string | number, text: string): Promise<string | null> {
   const chunks = chunk(text, MAX_CHUNK_LIMIT, 'newline')
   for (const c of chunks) {
     let lastErr: string | null = null
     for (let attempt = 0; attempt < SEND_MAX_ATTEMPTS; attempt++) {
       try {
-        await bot.api.sendMessage(chatId, c)
+        const sent = await bot.api.sendMessage(chatId, c)
+        if (!confirmedMessage(sent,chatId)) return 'Telegram message delivery unconfirmed'
         lastErr = null
         break
       } catch (e: any) {
@@ -310,21 +319,21 @@ async function downloadOnce(fileId: string, fileName: string, updateId: number, 
 }
 
 async function downloadAttachment(fileId: string, fileName: string, updateId: number, kind: string, directory:string, expected?:number): Promise<string> {
-  let lastErr: any
+  let attempts = 0
   for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
+    attempts = attempt
     try {
       return await downloadOnce(fileId, fileName, updateId, kind, directory, expected)
     } catch (e: any) {
-      lastErr = e
       const permanent = e?.permanent === true
       const willRetry = attempt < MAX_DOWNLOAD_ATTEMPTS && !permanent
-      log(`attachment download attempt ${attempt}/${MAX_DOWNLOAD_ATTEMPTS} failed (${kind}, ${ATTEMPT_TIMEOUT_MS}ms cap): ${e?.message ?? e}`
+      log(`attachment download attempt ${attempt}/${MAX_DOWNLOAD_ATTEMPTS} failed (${kind}, ${ATTEMPT_TIMEOUT_MS}ms cap)`
         + (permanent ? ' [permanent — no retry]' : willRetry ? ' [will retry]' : ''))
       if (!willRetry) break
       await sleep(RETRY_BACKOFF_MS[attempt - 1] ?? 1000)
     }
   }
-  log(`attachment download gave up (${kind}) after ${MAX_DOWNLOAD_ATTEMPTS} attempt(s): ${lastErr?.message ?? lastErr} → text-only`)
+  log(`attachment download gave up (${kind}) after ${attempts} attempt(s) → text-only`)
   return ''
 }
 
@@ -432,7 +441,7 @@ function scheduleMediaGroup(groupKey: string): void {
       return
     }
     void flushMediaGroup(groupKey)
-      .catch(error => log(`media group flush failed (${groupKey}): ${error?.message ?? error}`))
+      .catch(() => log('media group flush failed'))
   }, MEDIA_GROUP_SETTLE_MS)
   timer.unref()
   mediaGroupTimers.set(groupKey, timer)
@@ -555,8 +564,8 @@ async function anchorOffsetIfFresh(): Promise<void> {
       saveState(state)
       log(`fresh boot, no backlog; offset starts at ${state.offset}`)
     }
-  } catch (e: any) {
-    log(`anchor getUpdates failed (will start at offset ${state.offset}): ${e?.message ?? e}`)
+  } catch {
+    log(`anchor getUpdates failed (will start at offset ${state.offset})`)
   }
 }
 
@@ -605,6 +614,7 @@ export const telegramPlatform: Platform = {
   send: (target, text) => sendToTelegram(target, text),
   async startStream(target: string, initialText: string): Promise<unknown> {
     const message = await bot.api.sendMessage(target, initialText)
+    if (!confirmedMessage(message,target)) throw Error('Telegram placeholder unconfirmed')
     return { chatId: target, messageId: message.message_id }
   },
   async updateStream(handle: any, text: string): Promise<string | null> {
@@ -612,7 +622,25 @@ export const telegramPlatform: Platform = {
     // preview on the first lossless chunk; finishStream sends the remainder as
     // follow-up messages once the turn is complete.
     const preview = chunk(text, MAX_CHUNK_LIMIT, 'newline')[0] ?? ' '
-    return retryTelegramEdit(() => bot.api.editMessageText(handle.chatId, handle.messageId, preview))
+    return retryTelegramEdit(async () => {
+      const edited = await bot.api.editMessageText(handle.chatId, handle.messageId, preview)
+      if (!confirmedMessage(edited,handle.chatId,handle.messageId)) throw Error('Telegram edit unconfirmed')
+    })
+  },
+  async sendOriginal(target, file) {
+    if (target !== cfg.owner_chat_id) return 'rejected'
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const sent = await bot.api.sendDocument(target, new InputFile(file.bytes, file.name),
+          { disable_content_type_detection: true }, globalThis.AbortSignal.timeout(60_000))
+        return confirmedMessage(sent,target) && sent.document?.file_id ? 'accepted' : 'unknown'
+      } catch (e: any) {
+        if (!canRetryTelegramSend(e) || attempt >= 2)
+          return e?.error_code >= 400 && e.error_code < 500 ? 'rejected' : 'unknown'
+        const seconds = Number(e.parameters?.retry_after || 1)
+        await new Promise(resolve => setTimeout(resolve, seconds * 1000 + 250))
+      }
+    }
   },
   async finishStream(handle: any, text: string): Promise<string | null> {
     const parts = chunk(text, MAX_CHUNK_LIMIT, 'newline')

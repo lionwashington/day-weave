@@ -9,6 +9,16 @@ export class DeliveryFailure extends Error {
   }
 }
 
+// RPC errors can contain private prompts, paths and provider bodies. Return
+// only fixed categories; never interpolate a provider string at the boundary.
+export function runtimeFailureReason(error: unknown): string {
+  if (error instanceof DeliveryFailure) return 'Channel delivery ' + error.delivery
+  const message = error instanceof Error ? error.message : ''
+  if (/time[ -]?out|timed out/i.test(message)) return 'runtime timed out; outcome unknown, not retried'
+  if (/connection (was lost|closed)|EPIPE|ECONNRESET|transport closed|process exited/i.test(message)) return 'runtime connection lost; not retried'
+  return 'request incomplete; not retried'
+}
+
 export interface RuntimeTargetMessage {
   content: string
   meta: Record<string, string>

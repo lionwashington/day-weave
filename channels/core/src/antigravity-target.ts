@@ -38,7 +38,9 @@ async function inspect(socket:string,generation:string,path='/status'){
      !/^gemini[-.][a-z0-9._-]+$/i.test(s.model))throw Error('invalid host identity')
   return s
 }
+import { ownerTurn, TurnFiles } from './outbound.ts'
 export class AntigravityTarget {
+  activeFiles?: TurnFiles
   readonly runtime='antigravity'
   pending=0;lastSeen=Date.now(); closed=false; tail=Promise.resolve()
   private activeSource:RuntimeTargetMessage|null=null
@@ -49,7 +51,9 @@ export class AntigravityTarget {
   readonly reviewForward?:import('./platform.ts').Platform['reviewForward']
   readonly originals:boolean
   private readonly larkIngress:boolean
-  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent'],reviewForward?:import('./platform.ts').Platform['reviewForward'],originals=false,larkIngress=false){
+  private readonly supportsOriginals:boolean
+  constructor(name:string,socket:string,generation:string,registration:{threadId:string,cwd:string,model:string},attachments:string,onEvent:AntigravityTarget['onEvent'],reviewForward?:import('./platform.ts').Platform['reviewForward'],originals=false,larkIngress=false,supportsOriginals=true){
+    this.supportsOriginals=supportsOriginals
     this.larkIngress=larkIngress
     this.originals=originals
     this.reviewForward=reviewForward
@@ -120,6 +124,8 @@ export class AntigravityTarget {
     return {content,images}
   }
   deliver(source:RuntimeTargetMessage){
+    const kind=this.larkIngress?'lark':source.meta.chat_id==='owner'?'whatsapp':'telegram'
+    if(ownerTurn(kind,source))void this.onEvent({type:'pending',queued:this.pending>0},source)
     this.pending++
     const run=async()=>{
       const turnId=randomUUID(),threadId=this.registration.threadId
@@ -127,12 +133,14 @@ export class AntigravityTarget {
       try{
         if(!this.isAlive())throw Error('host offline')
         this.activeSource=source
+        if(this.supportsOriginals&&ownerTurn(kind,source))this.activeFiles=new TurnFiles(source,this.registration.cwd)
         const ownerReview=!!this.reviewForward&&source.meta.telegram_owner_dm==='true'
         let input
         try{input=await this.inputs(source)}catch(e){if(e instanceof AttachmentError)throw e;throw new AttachmentError('本地附件无法安全读取，未送入模型。')}
         // Telegram uses its owner-DM review signal. Only actual Lark ingress may
         // forward Lark's authenticated owner marker; never infer it from text.
         const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,
+          ...(this.activeFiles ? {acceptImages:true,replyRef:this.activeFiles.ref} : {}),
           captureLength:source.meta.source ? 0 : source.content.length,
           scheduledInput:source.meta.source==='cron',
           ...(source.meta.source==='cc' && source.meta.workshop_peer_verified==='true' ? {verifiedPeer:true,verifiedPeerName:source.meta.from_channel} : {}),
@@ -146,24 +154,36 @@ export class AntigravityTarget {
             try{choice=await this.reviewForward!(this.name,v.target,v.text,v.kind==='review-todo'?'todo':'forward')}catch{/* no grant */}
             try{(await callHost(this.socket,'/decision',this.generation,{id:v.id,allow:choice==='allow',expired:choice==='expired'})).resume()}catch{/* never replay an uncertain decision */}
           }
+          else if(started&&!done&&this.activeFiles&&v.kind==='image')this.activeFiles.inline(v.mimeType,v.data)
           else if(started&&!done&&v.kind==='delta'&&typeof v.text==='string')await this.onEvent({type:'text-delta',turnId,threadId,delta:v.text},source)
           else if(started&&!done&&(v.kind==='final'||v.kind==='error')){
             approval=approvalNotice(v.approval)||(v.kind==='error'&&typeof v.notice==='string'&&v.notice.length<=3000?v.notice:'')
             if(v.kind==='error'||typeof v.text!=='string'||!v.text.trim())throw Error('incomplete ACP turn')
-            done=true;await this.onEvent({type:'final',turnId,threadId,text:approval?v.text+'\n\n'+approval:v.text},source);return
+            if(v.interrupted===true){
+              this.activeFiles=undefined
+              done=true
+              await this.onEvent({type:'turn-completed',turnId,threadId,status:'interrupted',notice:v.text},source)
+              if(source.meta.source==='cron')throw new DeliveryFailure('incomplete')
+              return
+            }
+            const originals=await this.activeFiles?.finish(threadId)
+            this.activeFiles=undefined
+            done=true;await this.onEvent({type:'final',turnId,threadId,text:approval?v.text+'\n\n'+approval:v.text,
+              ...(originals && (originals.files.length||originals.rejected)?{originals}:{})},source);return
           }
           else throw Error('incomplete ACP turn')
         }throw Error('missing final')
       }catch(err){
         if(err instanceof DeliveryFailure)throw err
         if(err instanceof AttachmentError){
-          await this.onEvent({type:'error',threadId,turnId,error:err},source)
+          await this.onEvent({type:'error',threadId,turnId,error:err,notice:err.message},source)
           throw err
         }
-        await this.onEvent({type:'error',threadId,turnId,error:Error(approval?approval+'本轮未取得完整答复，未自动重试。':'Antigravity request incomplete; not retried')},source)
+        const notice=approval?approval+'本轮未取得完整答复，未自动重试。':'Antigravity request incomplete; not retried'
+        await this.onEvent({type:'error',threadId,turnId,error:Error(notice),notice},source)
         throw Error(approval?'Antigravity turn incomplete after local approval check; not retried':'Antigravity delivery unconfirmed')
       }
-      finally{this.activeSource=null;this.pending--}
+      finally{this.activeFiles=undefined;this.activeSource=null;this.pending--}
     }
     const result=this.tail.then(run);this.tail=result.catch(()=>{});return result
   }

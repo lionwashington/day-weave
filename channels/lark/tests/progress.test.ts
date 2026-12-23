@@ -27,6 +27,25 @@ initLark()
 const prefix = '**[#2-demo]**\n\n'
 const meta = { chat_id: 'owner', lark_verified_owner: 'true' }
 const ack = prefix + '已收到，正在处理。'
+test('webhook requires a top-level receipt and cannot expose error bodies or follow redirects',async t=>{
+  let response = '{"code":9,"detail":{"code":0},"msg":"fixture-private"}'
+  let options: RequestInit = {}
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>{
+    options=init
+    return new Response(response)
+  })
+  for(const body of [response,'{"code":0,"error":"fixture-private"}','invalid fixture-private','{"ok":true}']){
+    response=body
+    const result=await larkPlatform.send('owner','test')
+    assert.ok(result)
+    assert.doesNotMatch(result,/fixture-private/)
+  }
+  response='{ "code" : 0 }'
+  assert.equal(await larkPlatform.send('owner','test'),null)
+  assert.equal(options.redirect,'error')
+  assert.ok(options.signal instanceof AbortSignal)
+})
+
 function setup(t: TestContext, failure: 'create' | 'send' | 'update' | 'none',
   onPost?: (options: RequestInit, index: number) => Promise<void>) {
   process.env.LARK_MOCK_CARDKIT_FAIL = failure === 'create' ? '1' : '0'
@@ -100,6 +119,16 @@ test('no webhook progress when the card works or only its final update fails', a
   await larkPlatform.finishStream!(handle, 'done')
   await advance(300_000)
   assert.deepEqual(posts, ['done'])
+})
+
+test('a lost final card receipt must not resend the answer as a second message',async t=>{
+  const {posts,start,controller}=setup(t,'none')
+  const handle=await start()
+  controller.abort()
+  process.env.LARK_MOCK_CARDKIT_UPDATE_FAIL='lost'
+  const result=await larkPlatform.finishStream!(handle,'final')
+  assert.deepEqual(posts,[])
+  assert.match(result!,/unconfirmed/)
 })
 
 test('never notify for scheduled, peer, missing or mismatched owner metadata', async t => {

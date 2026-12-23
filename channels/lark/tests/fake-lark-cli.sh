@@ -10,6 +10,13 @@
 #     → write a small dummy file at <cwd>/<name> (cwd is the daemon's attachments/
 #       dir) and report {"ok":true,"data":{"saved_path":"<abs path>"}} like lark-cli.
 set -u
+if [ "${1:-}" = im ] && [ "${2:-}" = +messages-send ]; then
+  [[ "$3" = --as && "$4" = bot && "$5" = --chat-id && "$6" = oc_test &&
+     "$7" = --file && "$8" = ./* && -f "$8" ]] || exit 1
+  cp "$8" "$LARK_MOCK_DIR/received"
+  printf '{"ok":true,"data":{"chat_id":"oc_test","message_id":"om_fixture"}}'
+  exit 0
+fi
 sub=""
 chat=""
 output=""
@@ -44,6 +51,8 @@ if [ "$sub" = "api" ]; then
       exit 1
     fi
     printf '{"ok":true,"data":{"message_id":"om_test"}}'
+  elif [ "$method" = "PUT" ] && [ "${LARK_MOCK_CARDKIT_UPDATE_FAIL:-0}" = "lost" ]; then
+    exit 1
   elif [ "$method" = "PUT" ] && [ "${LARK_MOCK_CARDKIT_UPDATE_FAIL:-0}" = "1" ]; then
     printf '{"ok":false,"error":{"code":99991672,"message":"card update unavailable"}}' >&2
     exit 1

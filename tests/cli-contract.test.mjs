@@ -398,6 +398,9 @@ test('linked WhatsApp diagnostics distinguish self-chat from dedicated without e
     ok: true, transport: 'baileys', self_chat: true, connection: 'connected', inbound_health: 'healthy',
     channels_online: { main: 1 }, channel_alive: { main: true },
     self_inbound: { notify: 3, accepted: 1, echo_ignored: 1, identity_rejected: 1, extra: 'private-canary' },
+    files_accepted_total: 2, files_rejected_total: 1, files_unknown_total: 0,
+    last_delivery_timing: { ack_ms: 14, first_text_ms: null, queue_ms: 21, runtime_ms: 'private-canary', delivery_ms: 9 },
+    last_intake_timing: { queue_ms: 4, ready_ms: 6, media_ms: -5, extra: 'private-canary' },
     pending_messages: 0, delivery_failures_total: 0, private: 'private-canary'
   }
   const serve = () => put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")
@@ -408,6 +411,11 @@ test('linked WhatsApp diagnostics distinguish self-chat from dedicated without e
     const r = call(...args)
     assert.match(r.stdout, /baileys self-chat connection=connected pending=0 delivery_failures=0/)
     assert.match(r.stdout, /notify=3 accepted=1 identity_rejected=1 echo_ignored=1/)
+    if (args[0]==='channel') {
+      assert.match(r.stdout, /originals: files_accepted_total=2 files_rejected_total=1 files_unknown_total=0/)
+      assert.match(r.stdout, /last_intake_timing: queue_ms=4 ready_ms=6\n/)
+      assert.match(r.stdout, /last_delivery_timing: ack_ms=14 queue_ms=21 delivery_ms=9\n/)
+    }
     assert.doesNotMatch(r.stdout + r.stderr, /private-canary|last poll/)
   }
   Object.assign(body, { self_chat: false, connection: 'pairing_required', ok: false, inbound_health: 'degraded' })

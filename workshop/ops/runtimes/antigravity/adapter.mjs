@@ -64,6 +64,10 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
       if (u.sessionUpdate === 'config_option_update') options = u.configOptions
       if(active && onToolEvent && (u.sessionUpdate==='tool_call' || u.sessionUpdate==='tool_call_update'))onToolEvent(u)
       if (active && u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') active(u.content.text)
+      if (active && u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'image') {
+        lastActivity=Date.now()
+        active.image?.(u.content)
+      }
     },
   }), ndJsonStream(Writable.toWeb(proc.stdin), Readable.toWeb(proc.stdout)))
   async function rpc(fn,{turn=false}={}) {
@@ -117,11 +121,12 @@ export async function connect({ binary, args, permissions='review', cwd, home, d
         const s=await selectGeminiModel(options,value,p=>rpc(()=>conn.setSessionConfigOption({sessionId,...p})))
         options=s.options;selectedOption={id:geminiSelection(options).configId,value:s.model};return s.model
       },
-      async prompt(text, emit=()=>{}) {
+      async prompt(text, emit=()=>{}, image) {
         if (!sessionId || !selectedOption || !options.some(o=>o.id===selectedOption.id && o.currentValue===selectedOption.value)) throw fail('model_not_confirmed')
         if (active) throw fail('busy')
         let output=''
         active=t=>{output+=t;emit(t)};lastActivity=Date.now()
+        active.image=image
         try {
           const r = await rpc(()=>conn.prompt({sessionId,prompt:Array.isArray(text)?text:[{type:'text',text}]}),{turn:true})
           if (r.stopReason!=='end_turn') throw fail(r.stopReason==='cancelled'?'cancelled':'incomplete_turn')

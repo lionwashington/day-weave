@@ -197,6 +197,7 @@ for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '
   await bundle(root,'whatsapp',mode!=='agent')
   const a=config(join(root,'wa'),'whatsapp',{channel:9875,kb:7705},{},'101')
   if(mode!=='agent'){
+    a.env.CODEX_HOME=join(root,'codex-fixture')
     if(self)a.env.FIXTURE_SELF='1'
     put(join(a.cfg,'config.yaml'),self?stringify({channel_kind:'whatsapp',channels:{whatsapp:{self_chat:true}}}):'channel_kind: whatsapp\n')
     put(join(a.cfg,'secrets.yaml'),{channels:{whatsapp:self?{owner_number:'+12025550102'}:
@@ -210,7 +211,8 @@ for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '
   cleanup.unshift(async()=>{for(const s of servers)await s.close()})
   const {child}=await run(root,a,'channel',lab)
   const replies=[]
-  child.on('message',msg=>replies.push(msg))
+  const previews=[], originals=[]
+  child.on('message',msg=>msg.preview?previews.push(msg):msg.original?originals.push(msg.original):replies.push(msg))
   assert.equal((await raw(a,'channel','/api/status')).status,403)
   const call=(path,body)=>localFetch('channel',base(a,'channel')+path,body?{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
@@ -224,7 +226,10 @@ for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '
   for(const name of ['main','study']){
     const cwd=join(root,'work'), socketPath=join(paths(a.env).run,'c-'+servers.length+'.sock'),statePath=join(root,name+'.json')
     mkdirSync(cwd,{recursive:true})
-    put(statePath,{threads:{[name]:{id:name,ephemeral:false,path:join(root,name+'.jsonl'),cwd}}})
+    const imagePath=join(root,'codex-fixture','generated_images',name,'sample.png')
+    mkdirSync(dirname(imagePath),{recursive:true})
+    writeFileSync(imagePath,Buffer.from([137,80,78,71,0,255]),{mode:0o600})
+    put(statePath,{threads:{[name]:{id:name,ephemeral:false,path:join(root,name+'.jsonl'),cwd,imagePath}}})
     const server=createServer()
     const ws=new WebSocketServer({server})
     ws.on('connection',socket=>{
@@ -275,6 +280,12 @@ for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '
     await send('to missing',/not found: missing/)
     await send('still missing',/not found: missing/)
     dispatches+=5
+    if(mode!=='agent'){
+      await send('to main: generate-both',/1 个原件/)
+      dispatches++
+      assert.deepEqual(originals,[[137,80,78,71,0,255]])
+      assert.ok(replies.some(r=>r.edited))
+    }
   }
   if(scenario!=='agent'){
     await send('to main',/已切换到 main/)
@@ -292,14 +303,54 @@ for(const scenario of ['agent','agent-fanout','baileys','self'])test('WhatsApp '
   assert.equal(status.paired,true)
   assert.equal(status.inbound_health,'healthy')
   assert.equal(status.dispatches_total,dispatches)
+  if(mode!=='agent'){
+    // The dispatcher counts "all" once. Both addressed mates own a stream.
+    const starts=previews.filter(p=>!p.edited)
+    assert.equal(starts.length,dispatches+1)
+    assert.equal(starts.length,status.replies_total)
+    assert.equal(status.files_accepted_total,1)
+  }
   if(self){
     assert.equal(status.self_inbound.accepted,turns)
     assert.equal(status.self_inbound.append_ignored,turns)
     assert.equal(status.self_inbound.duplicate,turns)
     assert.equal(status.self_inbound.identity_rejected,3*turns)
-    assert.equal(status.self_inbound.echo_ignored,turns+replies.length)
+    assert.equal(status.self_inbound.echo_ignored,turns+replies.length+previews.length+originals.length)
     assert.equal(status.self_inbound.lid_ready,true)
     assert.doesNotMatch(JSON.stringify(status),/secret-canary|1202555|@lid/)
+    // Full owner → Baileys → Channel → host → broker → tools-only reply
+    // and back. No simulated local approval or direct file staging.
+    const cwd=join(root,'work'),fixture=join(root,'profile'),cli=join(root,'peer')
+    put(join(fixture,'.plan-attested'),{class:'Pro',source:'official CLI statusLine.plan_tier'})
+    put(join(fixture,'.gemini/antigravity-cli/settings.json'),{useG1Credits:false})
+    put(join(a.cfg,'antigravity-tools/artist.json'),{version:1,permissions:'codex',
+      daily:['todo_plan'],sources:[{type:'http',url:base(a,'channel')+'/mcp?name=artist&mode=tools',
+        read:['list_channels'],confirm:['reply']}]})
+    put(join(cwd,'memory/topics/todo.md'),'## 当前执行看板\n\n## 历史状态参考\n')
+    put(join(cwd,'report.pdf'),'synthetic-original')
+    put(join(cwd,'finish-turn'),'go')
+    put(cli,'#!/bin/sh\nexec "'+process.execPath+'" "'+join(repo,'labs/antigravity-acp/test/fake-acp.mjs')+'" overlap "$@"\n')
+    chmodSync(cli,0o700)
+    const agy=spawn(process.execPath,[join(repo,'workshop/ops/runtimes/antigravity/host.mjs'),'artist',cwd,'--model','gemini-b'],
+      {cwd,env:{...a.env,KA_AGY_BIN:cli,KA_AGY_PROFILE:fixture,KA_CHANNEL_PORT:String(a.ports.channel)},stdio:['pipe','pipe','pipe']})
+    const end=once(agy,'exit')
+    let approval=false
+    agy.stdout.on('data',b=>{if(b.toString().includes('Permission:'))approval=true})
+    agy.stderr.resume()
+    cleanup.unshift(async()=>{agy.kill();const hard=setTimeout(()=>agy.kill('SIGKILL'),3000);try{await end}finally{clearTimeout(hard)}})
+    await wait(async()=> (await (await call('/api/status')).json()).runtime_targets.some(t=>t.name==='artist'&&t.alive),'ACP registration')
+    await send('to artist: RETURN_FIXTURE INLINE_OUTPUT',/first:gemini-b/)
+    assert.equal(approval,false)
+    assert.equal(originals.length,3)
+    assert.deepEqual(originals[1],[...Buffer.from('synthetic-original')])
+    assert.equal(Buffer.from(originals[2]).subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+    await wait(async()=> (await (await call('/api/status')).json()).files_accepted_total===3,'originals not acknowledged')
+    const prior=await (await call('/api/status')).json()
+    await send('to artist: RETURN_FIXTURE INLINE_OUTPUT CANCEL_AFTER_STAGE',/模型未完成答复/)
+    assert.equal(originals.length,3,'interrupted turn published a file or image')
+    await wait(async()=> (await (await call('/api/status')).json()).replies_failed_total===prior.replies_failed_total+1,'missing interrupted outcome')
+    await send('to artist: next',/first:gemini-b/)
+    assert.equal(originals.length,3,'staged file leaked into next turn')
   }else assert.equal(status.self_inbound,undefined)
   assert.doesNotMatch(JSON.stringify(status),/user:101|synthetic|wamid\./)
 })

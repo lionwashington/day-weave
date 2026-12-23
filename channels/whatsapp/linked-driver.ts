@@ -2,6 +2,7 @@
 // Telegram/Lark or Agent API entry points.
 import type { Driver } from './linked-channel.ts'
 import { ownAddress } from './linked-channel.ts'
+import { Receipts } from './receipts.ts'
 
 export async function showQR(value: string) {
   const { default: qr } = await import('qrcode-terminal')
@@ -21,7 +22,7 @@ export function reconnect({statusCode, attempt, initiatedBy}: {
 
 export const driver: Driver = async ({file, login, selfChat, update, incoming}) => {
   const {default:makeSocket, useSqliteAuthState, downloadMediaMessage,
-    DEFAULT_CONNECTION_CONFIG} = await import('baileys')
+    DEFAULT_CONNECTION_CONFIG, generateMessageIDV2} = await import('baileys')
   const db = await useSqliteAuthState({dbPath:file,driver:'node:sqlite'})
   const logger = DEFAULT_CONNECTION_CONFIG.logger.child({})
   logger.level = 'silent'
@@ -37,6 +38,12 @@ export const driver: Driver = async ({file, login, selfChat, update, incoming}) 
       connectTimeoutMs:25_000, defaultQueryTimeoutMs:30_000,
       keepAliveIntervalMs:20_000,
     })
+    const receipts = new Receipts()
+    socket.ws.on('CB:ack,class:message', node => receipts.ack(node?.attrs,node?.content))
+    function confirmed(jid:string,content:Parameters<typeof socket.sendMessage>[1],ms:number) {
+      const messageId = generateMessageIDV2(socket.user?.id)
+      return receipts.confirm(jid,messageId,ms,()=>socket.sendMessage(jid,content,{messageId}))
+    }
     let failed = false
     const save = async () => {
       try { await db.saveCreds() }
@@ -46,6 +53,7 @@ export const driver: Driver = async ({file, login, selfChat, update, incoming}) 
     socket.ev.on('connection.update',event=>{
       if (event.qr) update(login ? {qr:event.qr} : {fatal:'pairing_required'})
       if (event.connection==='close') {
+        receipts.close()
         const reason=(event.lastDisconnect?.error as any)?.output?.statusCode
         update({closed:Number(reason)||0})
       }
@@ -60,6 +68,7 @@ export const driver: Driver = async ({file, login, selfChat, update, incoming}) 
       connect:()=>socket.connect(),
       online:()=>socket.status==='open' && socket.ws.isOpen,
       async close() {
+        receipts.close()
         try { await socket.destroy() }
         finally { db.close() }
       },
@@ -69,8 +78,19 @@ export const driver: Driver = async ({file, login, selfChat, update, incoming}) 
       },
       lookup:lid=>socket.signalRepository.lidMapping.getPNForLID(lid),
       async send(jid, text) {
-        const sent = await socket.sendMessage(jid,{text,linkPreview:null})
-        return !!sent?.key?.id
+        return !!await confirmed(jid,{text,linkPreview:null},29_000)
+      },
+      async preview(jid, text) {
+        return confirmed(jid,{text,linkPreview:null},3_900)
+      },
+      async edit(jid, key, text) {
+        return !!await confirmed(jid,{text,edit:key,linkPreview:null},5_900)
+      },
+      async document(jid, file, caption) {
+        const sent = await confirmed(jid,{
+          document:file.bytes, fileName:file.name, mimetype:'application/octet-stream', caption,
+        },59_000)
+        return sent?.id || ''
       },
       async typing(key) {
         await socket.readMessages([key])

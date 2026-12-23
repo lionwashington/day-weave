@@ -20,7 +20,7 @@ test('runtime bridge suppresses duplicate reply during its active delivery but p
   let activeTarget: string | undefined = 'owner'
   const platform: any = {
     name: 'test',
-    resolveReplyTarget: (value: string) => value,
+    resolveReplyTarget: (value: string) => value==='fixed-owner-alias'?'owner':value,
     isSelf: () => true,
     startInbound: () => {},
     send: async (target: string, text: string) => { sent.push({ target, text }); return null },
@@ -42,6 +42,8 @@ test('runtime bridge suppresses duplicate reply during its active delivery but p
     })
     assert.equal(sent.length, 0)
     assert.match(suppressed.content[0].text, /runtime bridge.*automatically/i)
+    await client.callTool({ name: 'reply', arguments: { chat_id: 'fixed-owner-alias', text: 'duplicate' } })
+    assert.equal(sent.length, 0, 'a different spelling of the fixed recipient must not send twice')
 
     await client.callTool({ name: 'reply', arguments: { chat_id: 'other', text: 'different target' } })
     assert.equal(sent.length, 1, 'a different target must not be suppressed by mate-wide activity')
@@ -245,6 +247,14 @@ describe('sanitizeChannelName', () => {
 describe('chunk', () => {
   test('short text returned as single chunk', () => {
     assert.deepEqual(chunk('hello', 4096, 'newline'), ['hello'])
+  })
+  test('emoji crossing a transport boundary survives per-message encoding',()=>{
+    const text='字'.repeat(4095)+'🚀结束'
+    for(const mode of ['length','newline'] as const){
+      const parts=chunk(text,4096,mode)
+      assert.equal(parts.map(s=>Buffer.from(s).toString()).join(''),text)
+      assert.ok(parts.every(s=>s.length<=4096))
+    }
   })
   test('length mode hard-splits at limit', () => {
     const parts = chunk('aaaabbbbcccc', 4, 'length')

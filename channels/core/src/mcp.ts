@@ -18,6 +18,7 @@ import { ccLoopGuard, deliverToTarget } from './dispatch.ts'
 import type { Platform } from './platform.ts'
 
 export interface ChannelMcpOptions {
+  stageFiles?: (chat: string, paths: string[], ref: string) => Promise<number>
   /** Codex gets inbound/final delivery from the runtime bridge, not MCP notifications. */
   runtimeBridge?: boolean
   /** Suppress a manual reply only while that bridge owns this reply target's inbound turn. */
@@ -28,7 +29,8 @@ export function createMcpServer(channelName: string, platform: Platform, options
   const runtimeBridgeInstructions = options.runtimeBridge
     ? '\nThis connection belongs to a Codex runtime bridge. For an owner message delivered by that bridge, ' +
       'return the answer normally and DO NOT call `reply`; the bridge streams and sends the final answer automatically. ' +
-      '`reply` remains available only for an explicit out-of-band message initiated outside a Channel-owned turn.'
+      '`reply` remains available for an explicit out-of-band message.' +
+      (options.stageFiles ? ' Exception: to return requested workspace originals use reply(chat_id="current",reply_ref=<current reference>,files=["report.pdf"]) without text, then answer normally. Current Codex image generations are delivered automatically. Never attach credentials.' : '')
     : ''
   const s = new Server(
     { name: `${platform.name}-channel`, version: '0.1.0' },
@@ -43,15 +45,18 @@ export function createMcpServer(channelName: string, platform: Platform, options
       {
         name: 'reply',
         description: platform.replyToolDescription + (options.runtimeBridge
-          ? ' During a Channel-owned Codex turn, return the answer normally instead; the runtime bridge delivers it automatically.'
+          ? ' During an owner turn return text normally. ' + (options.stageFiles ? 'To attach requested originals call reply with chat_id=current, reply_ref and files only. Generated Codex images are automatic.' : '')
           : ''),
         inputSchema: {
           type: 'object',
           properties: {
             chat_id: { type: 'string', description: 'chat_id to reply in (from the incoming channel tag).' },
             text: { type: 'string', description: 'Message text. Sent as plain text.' },
+            ...(options.stageFiles ? {reply_ref:{type:'string',description:'Required for files: copy the current Channel reply_ref. Never reuse a previous turn.'},
+              files: {type: 'array', minItems: 1, maxItems: 5, items: { type: 'string' },
+              description: 'Stage workspace-relative files or original Copyparty paths from this request. Up to 28 MiB total; omit text.'}} : {}),
           },
-          required: ['chat_id', 'text'],
+          required: options.stageFiles ? ['chat_id'] : ['chat_id', 'text'],
         },
       },
       {
@@ -85,19 +90,37 @@ export function createMcpServer(channelName: string, platform: Platform, options
   s.setRequestHandler(CallToolRequestSchema, async req => {
     // ── reply → owner via the platform ──────────────────────────────────────
     if (req.params.name === 'reply') {
+      const input = req.params.arguments
+      if (input && Object.hasOwn(input, 'files')) {
+        try {
+          if (!options.stageFiles || typeof input.chat_id !== 'string' || !Array.isArray(input.files) ||
+              typeof input.reply_ref !== 'string' || Object.keys(input).some(key => !['files','chat_id','reply_ref'].includes(key))) throw Error()
+          const count = await options.stageFiles(input.chat_id, input.files, input.reply_ref)
+          return { content: [{ type: 'text', text: count+' original(s) staged for this reply; not yet sent. Finish the turn normally.' }] }
+        } catch {
+          return { content: [{ type: 'text', text: 'No new files staged. Check active owner turn, scope, regular file, permissions and size.' }], isError: true }
+        }
+      }
       const args = (req.params.arguments ?? {}) as { chat_id?: string; text?: string }
       const chatId = args.chat_id ?? ''
       const text = args.text ?? ''
-      if (!chatId || !text) {
+      if (typeof chatId !== 'string' || !chatId || typeof text !== 'string' || !text.trim() ||
+          chatId === 'current' || (input && Object.hasOwn(input,'reply_ref'))) {
         return { content: [{ type: 'text', text: 'chat_id and text are required' }], isError: true }
+      }
+      // Telegram always maps to the owner. Resolve *before* de-duplication;
+      // distinct configured Lark groups remain distinct actual recipients.
+      const target = platform.resolveReplyTarget(chatId)
+      if (!target) {
+        return { content: [{ type: 'text', text: 'reply target not allowed' }], isError: true }
       }
       // A Codex Channel turn already has exactly one outbound owner: the runtime
       // bridge, which streams deltas and finalizes the same Telegram/Lark message.
       // If the model also calls reply (legacy MCP instructions encouraged this),
       // sending here creates a second answer. A TUI/out-of-band call is preserved
       // because suppressReply is true only for that Channel-owned delivery's target.
-      if (options.suppressReply?.(chatId)) {
-        log(`reply suppressed during runtime-owned delivery (ch=${channelName}, target=${chatId})`)
+      if (options.suppressReply?.(target)) {
+        log(`reply suppressed during runtime-owned delivery (ch=${channelName})`)
         return {
           content: [{ type: 'text', text: 'not sent separately: the active runtime bridge will deliver this turn final automatically' }],
         }
@@ -105,15 +128,6 @@ export function createMcpServer(channelName: string, platform: Platform, options
       // Prefix with the channel's STABLE number + name, e.g. **[#7-ka-dev2]** — lets
       // the owner identify the sender and route back by number (`to 7:`).
       const prefixed = `**[#${channelNumberOf(channelName)}-${channelName}]** ${text}`
-      // The platform owns the reply-target policy (telegram: fixed owner ignoring
-      // the passed id; lark: the passed group iff configured). null → rejected.
-      const target = platform.resolveReplyTarget(chatId)
-      if (!target) {
-        return { content: [{ type: 'text', text: `reply target not allowed: ${chatId}` }], isError: true }
-      }
-      if (String(chatId) !== target) {
-        log(`reply: chat_id=${chatId} → routed to ${target} (ch=${channelName})`)
-      }
       const err = await platform.send(target, prefixed)
       if (err) {
         log(`reply failed (ch=${channelName}): ${err}`)

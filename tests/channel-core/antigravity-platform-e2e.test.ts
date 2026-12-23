@@ -40,9 +40,11 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     writeFileSync(cli,'#!/bin/sh\nexec "'+process.execPath+'" "'+peer+'" overlap "$@"\n',{mode:0o700})
     vendor=kind==='telegram'?await tg.startMockTelegram():await lk.startMockWebhook()
     daemon=kind==='telegram'?await tg.startDaemon({apiRoot:vendor.url,stateDir:state}):await lk.startDaemon({webhookUrl:vendor.url,pollIntervalSeconds:0.05,cardKitFail:true,stateDir:state})
-    if(kind==='telegram'||normal){
+    const sample=Buffer.from([0,1,2,3,255])
+    writeFileSync(join(work,'report.pdf'),sample,{mode:0o600})
+    {
       const file=policyFile,p=JSON.parse(readFileSync(file,'utf8'))
-      p.sources=[{type:'http',url:daemon.baseUrl+'/mcp?name=fixture&mode=tools',read:['list_channels'],confirm:['send_to_channel']}]
+      p.sources=[{type:'http',url:daemon.baseUrl+'/mcp?name=fixture&mode=tools',read:['list_channels'],confirm:['send_to_channel','reply']}]
       writeFileSync(file,JSON.stringify(p))
     }
     const host=fileURLToPath(new URL('../../workshop/ops/runtimes/antigravity/host.mjs',import.meta.url))
@@ -55,12 +57,14 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     assert.equal((await status()).runtime_targets.find((t:any)=>t.name==='fixture')?.observed_model,'gemini-b',diagnostic)
     await fetch(daemon.baseUrl+'/api/runtimes/antigravity/fixture',{method:'DELETE',headers:{'content-type':'application/json'},body:'{"generation":"00000000-0000-0000-0000-000000000000"}'})
     if(normal){
-      const text='to fixture: SCENARIO:parity'
+      const text='to fixture: SCENARIO:parity RETURN_FIXTURE'
       let consoleText='';child.stdout!.on('data',(b:Buffer)=>{consoleText+=b.toString()})
       if(kind==='telegram')vendor.push({update_id:41,message:{message_id:41,date:1,from:{id:12345},chat:{id:12345,type:'private'},text}})
       else daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_parity',text,createTime:'2030-01-01 00:02'})])
       assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text.includes('PARITY_OK')),10000),'owner turn did not finish')
       assert.equal(readFileSync(join(work,'memory/native-parity-check'),'utf8'),'fixture')
+      for(let i=0;i<100 && !(await status()).files_accepted_total;i++)await new Promise(ok=>setTimeout(ok,50))
+      assert.equal((await status()).files_accepted_total,1)
       const after=readFileSync(board,'utf8');assert.match(after,/parity updated/)
       assert.doesNotMatch(consoleText,/Permission:/);assert.ok(!vendor.sent().some((m:any)=>m.reply_markup))
       const other=await tg.connectClient(daemon.baseUrl,'other-mate')
@@ -96,20 +100,42 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
       }
       return
     }
-    const text='to fixture: hello'
-    if(kind==='telegram')vendor.push({update_id:41,message:{message_id:41,date:Date.now()/1000|0,from:{id:12345},chat:{id:12345},text}})
+    let fileReview=''
+    child.stdout!.on('data',(b:Buffer)=>{fileReview+=b.toString()})
+    const text=kind==='telegram'?'to fixture: hello INLINE_OUTPUT RETURN_FIXTURE':'to fixture: hello RETURN_FIXTURE'
+    if(kind==='telegram')vendor.push({update_id:41,message:{message_id:41,date:Date.now()/1000|0,from:{id:12345},chat:{id:12345,type:'private'},text}})
     else daemon.pushMessages('oc_test',[lk.ownerMsg({mid:'om_acp',text,createTime:'2030-01-01 00:02'})])
+    const approval=()=>/Permission: Confirm reply \/allow ([a-f0-9-]{36})/.exec(fileReview)
+    assert.ok(await tg.waitFor(()=>!!approval(),10000))
+    child.stdin!.write('/review '+approval()![1]+'\n/allow '+approval()![1]+'\n')
     assert.ok(await tg.waitFor(()=>existsSync(join(work,'turn-active')),8000))
     const tools=await tg.connectClient(daemon.baseUrl,'fixture',true)
     const other=await tg.connectClient(daemon.baseUrl,'receiver')
     try{const r=await tools.client.callTool({name:'reply',arguments:{chat_id:kind==='telegram'?'12345':'oc_test',text:'SHOULD-NOT-SEND'}})
       assert.match(JSON.stringify(r.content),/not sent separately/);assert.ok(!vendor.sent().some((m:any)=>m.text.includes('SHOULD-NOT-SEND')))
+      const stage=(chat_id:string,files:string[])=>tools.client.callTool({name:'reply',arguments:{chat_id,files}})
+      assert.equal((await stage('other',['report.pdf'])).isError,true)
+      assert.equal((await stage('current',['../report.pdf'])).isError,true)
+      assert.equal((await stage('current',['report.pdf'])).isError,true)
+      const stale=await tools.client.callTool({name:'reply',arguments:{chat_id:'current',files:['report.pdf'],reply_ref:'stale'}})
+      assert.equal(stale.isError,true)
+      writeFileSync(join(work,'report.pdf'),'changed after staging')
       await tools.client.callTool({name:'send_to_channel',arguments:{target:'receiver',text:'sandbox peer message'}})
       assert.ok(await tg.waitFor(()=>other.received.some(m=>m.content.includes('sandbox peer message'))))
       assert.equal(other.received.filter(m=>m.content.includes('sandbox peer message')).length,1)
     }finally{await other.close();await tools.close();writeFileSync(join(work,'finish-turn'),'1')}
     const finals=()=>vendor.sent().filter((m:any)=>m.text.includes('first:gemini-b'))
     assert.equal(await tg.waitFor(()=>finals().length>0,10000),true)
+    // The text can already be visible in an edit while multipart uploads run.
+    for(let i=0;i<100 && !(await status()).replies_total;i++)await new Promise(ok=>setTimeout(ok,50))
+    assert.equal((await status()).replies_failed_total,0)
+    if(kind==='telegram'){
+      assert.equal(vendor.documents.length,2)
+      assert.equal(vendor.documents[1].subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+    }
+    const received=kind==='telegram'?vendor.documents[0]:readFileSync(join(daemon.mockDir,'received'))
+    assert.deepEqual(received,Buffer.from([0,1,2,3,255]))
+    assert.equal((await status()).files_accepted_total,kind==='telegram'?2:1)
     if(process.env.KA_TEST_TURN_ROOT){
       const raw=join(work,'memory/raw')
       assert.ok(await tg.waitFor(()=>existsSync(raw)&&readdirSync(raw).some(n=>n.endsWith('.md')),5000))

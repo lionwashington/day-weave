@@ -2,14 +2,15 @@ import { AppServerClient } from './app-server-client.ts'
 import { CodexChannelTarget, type CodexChannelEvent } from './channel-target.ts'
 import { SwitchBuffer } from './switch-buffer.ts'
 import { BindingStore, type ChannelPlatform } from '../bindings.ts'
-import { DeliveryFailure, registerRuntimeTarget, unregisterRuntimeTarget, targetCount } from '../targets.ts'
+import { DeliveryFailure, registerRuntimeTarget, runtimeFailureReason, unregisterRuntimeTarget, targetCount } from '../targets.ts'
 import { channelNumberOf } from '../sessions.ts'
 import type { Platform } from '../platform.ts'
 import { log } from '../log.ts'
 import { counters } from '../counters.ts'
+import { sendOriginals } from '../outbound.ts'
 import { mkdirSync, writeFileSync, renameSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { AntigravityTarget, callHost } from '../antigravity-target.ts'
 
@@ -34,6 +35,7 @@ export interface CodexRuntimeConfig {
 type ManagedTarget = { target: CodexChannelTarget; client: AppServerClient; registration: CodexRuntimeRegistration }
 
 interface ActiveStream {
+  timing: { received: number; started?: number; first?: number; ack?: number }
   preview: AbortController
   target: string
   prefix: string
@@ -43,6 +45,7 @@ interface ActiveStream {
   timer?: NodeJS.Timeout
   update?: Promise<void>
   startFailed?: boolean
+  progress?: string
 }
 
 export class CodexRuntimeManager {
@@ -51,6 +54,8 @@ export class CodexRuntimeManager {
   private readonly bindings: BindingStore
   private readonly targets = new Map<string, ManagedTarget>()
   private readonly streams = new Map<string, ActiveStream>()
+  private readonly waiting = new WeakMap<object, {id:string; queued:boolean}>()
+  lastDelivery?: {ack_ms: number|null; queue_ms: number|null; runtime_ms: number|null; first_text_ms: number|null; delivery_ms: number}
   private readonly registrationQueues = new Map<string, Promise<unknown>>()
   private readonly connectingClients = new Map<string, AppServerClient>()
   private readonly generations = new Map<string, number>()
@@ -85,7 +90,8 @@ export class CodexRuntimeManager {
       const a=new AntigravityTarget(name,socket,generation,{threadId:s.id,cwd:s.cwd,model:s.model},join(dirname(this.config.bindingsPath),'attachments'),
         (event,src)=>this.onEvent(name,event,src.meta.chat_id||this.config.externalChatId,src.meta),
         this.platform.reviewForward?.bind(this.platform),
-        this.config.platform==='telegram' || this.config.platform==='whatsapp',this.config.platform==='lark')
+        this.config.platform==='telegram' || this.config.platform==='whatsapp',this.config.platform==='lark',
+        !!this.platform.sendOriginal)
       if(!this.switches.has(name))registerRuntimeTarget(a)
       this.agy.set(name,a)
       this.resumeHandoff(name)
@@ -279,6 +285,7 @@ export class CodexRuntimeManager {
       canonicalThreadPath: item.threadPath,
       allowUnpersistedThread: item.allowUnpersistedThread,
       platform: this.config.platform,
+      supportsOriginals: !!this.platform.sendOriginal,
       externalChatId: this.config.externalChatId,
       client,
       bindings: this.bindings,
@@ -296,7 +303,7 @@ export class CodexRuntimeManager {
       if (!this.switches.has(item.name)) registerRuntimeTarget(target)
       this.targets.set(item.name, { target, client, registration: { ...item } })
       this.resumeHandoff(item.name)
-      log(`codex target registered: ${item.name} (${item.endpoint ?? item.socketPath})`)
+      log(`codex target registered: ${item.name}`)
     } catch (error) {
       target.shutdown()
       await client.stop()
@@ -344,6 +351,12 @@ export class CodexRuntimeManager {
       ...Array.from(this.agy,([name,a])=>({name,alive:a.isAlive(),...a.modelStatus()}))]
   }
 
+  async stageFiles(name: string, chat: string, paths: string[], ref: string) {
+    const target = this.targets.get(name)?.target ?? this.agy.get(name)
+    if (!target?.activeFiles || !target.isAlive()) throw Error('no active owner')
+    return target.activeFiles.stage(chat, paths, ref)
+  }
+
   hasActiveDelivery(name: string, replyTarget: string): boolean {
     return !!(this.targets.get(name)?.target.hasActiveDelivery(replyTarget) ||
       this.agy.get(name)?.hasActiveDelivery(replyTarget,this.config.externalChatId))
@@ -355,7 +368,7 @@ export class CodexRuntimeManager {
     try {
       await this.deliverEvent(name, event, replyTarget, meta)
     } catch (error) {
-      counters.repliesFailed++
+      if (event.type !== 'error') counters.repliesFailed++
       log(`channel delivery failed for ${name} (event=${event.type}, kind=${deliveryFailureKind(error)}); model status unchanged`)
       if (event.type === 'final') {
         try {
@@ -374,45 +387,100 @@ export class CodexRuntimeManager {
         }
       }
       if (event.type === 'final' || event.type === 'turn-completed' || event.type === 'activity') {
-        throw new DeliveryFailure('unconfirmed')
+        throw error instanceof DeliveryFailure ? error : new DeliveryFailure('unconfirmed')
       }
     }
   }
 
   private async deliverEvent(name: string, event: CodexChannelEvent, replyTarget: string, meta: Record<string, string>): Promise<void> {
-    if (event.type === 'turn-started' && this.platform.startStream) {
-      if (this.stopped || this.streams.has(event.turnId)) return
+    // Key by the in-process request, not a chat id (many concurrent turns).
+    // An early ACK must not produce a second placeholder on turn/started.
+    // Runtime IDs are scoped to a peer: two sessions can use the same turn ID.
+    let streamId = 'turnId' in event && event.turnId ? JSON.stringify([name, replyTarget, event.turnId]) : ''
+    const wait = this.waiting.get(meta)
+    if (wait && event.type !== 'pending' && 'turnId' in event &&
+        ['turn-started','error','final','turn-completed'].includes(event.type)) {
+      this.waiting.delete(meta)
+      const stream = this.streams.get(wait.id)
+      if (stream) {
+        this.streams.delete(wait.id)
+        streamId ||= wait.id
+        this.streams.set(streamId, stream)
+        if (event.type==='turn-started') stream.timing.started=performance.now()
+        if (event.type === 'turn-started' && wait.queued) {
+          stream.progress = '正在处理…'
+          this.scheduleStreamUpdate(streamId, stream)
+        }
+      }
+    }
+    if ((event.type === 'turn-started' || event.type === 'pending') && this.platform.startStream) {
+      const id = event.type === 'pending' ? randomUUID() : streamId
+      if (this.stopped || this.streams.has(id)) return
       const target = this.platform.resolveReplyTarget(replyTarget)
       if (target) {
+        if (event.type === 'pending') this.waiting.set(meta,{id,queued:event.queued})
+        const state = event.type === 'pending' && event.queued ? '已排队，等待前一项完成…' : '…'
         const prefix = `**[#${channelNumberOf(name)}-${name}]**\n\n`
         const preview = new AbortController()
-        const stream: ActiveStream = { target, prefix, preview, text: '', handle: Promise.resolve(null), lastUpdate: 0 }
+        const now=performance.now()
+        const stream: ActiveStream = { target, prefix, preview, text: '', handle: Promise.resolve(null), lastUpdate: 0,
+          timing: {received:now,started:event.type==='turn-started'?now:undefined} }
         // Attach the rejection handler immediately, even before the first delta.
-        stream.handle = Promise.resolve().then(() => this.platform.startStream!(target, `${prefix}…`, {
+        stream.handle = Promise.resolve().then(() => this.platform.startStream!(target, prefix + state, {
           signal: preview.signal, prefix, meta,
-        })).catch(error => {
+        })).then(handle => {
+          if (handle) stream.timing.ack=performance.now()
+          return handle
+        }).catch(error => {
           stream.startFailed = true
           log(`channel stream placeholder failed for ${name} (kind=${deliveryFailureKind(error)}); preview suspended; final body will be attempted`)
           return null
         })
-        this.streams.set(event.turnId, stream)
+        this.streams.set(id, stream)
       }
+    } else if (event.type === 'progress') {
+      const stream = this.streams.get(streamId)
+      if (stream) { stream.progress = event.text; this.scheduleStreamUpdate(streamId, stream) }
     } else if (event.type === 'text-delta') {
-      const stream = this.streams.get(event.turnId)
-      if (stream) { stream.text += event.delta; this.scheduleStreamUpdate(event.turnId, stream) }
+      const stream = this.streams.get(streamId)
+      if (stream) stream.timing.first ??= performance.now()
+      if (stream) { stream.progress = ''; stream.text += event.delta; this.scheduleStreamUpdate(streamId, stream) }
     } else if (event.type === 'final') {
-      const stream = this.streams.get(event.turnId)
-      if (stream && this.platform.finishStream) {
-        const error = await this.finishStream(event.turnId, stream, event.text)
-        if (error) throw new Error(error)
-        counters.replies++
-        log(`runtime target ${name} replied (turn=${event.turnId})`)
-        return
+      const finished = performance.now()
+      const stream = this.streams.get(streamId)
+      const target = stream?.target ?? this.platform.resolveReplyTarget(replyTarget)
+      if (!target) throw new Error('no authorized reply target')
+      let body = event.text
+      let incomplete = false
+      if (event.originals) {
+        if (stream) { stream.progress = '正在发送原件…'; this.scheduleStreamUpdate(streamId, stream) }
+        const {accepted, rejected, unknown} = await sendOriginals(this.platform, target, event.originals)
+        incomplete = rejected + unknown > 0
+        if (incomplete && !this.platform.sendOriginal) {
+          body += '\n\n⚠️ 当前通道仅支持文本，未发送附件。'
+        } else if (incomplete) {
+          body += '\n\n⚠️ 附件未全部确认：已发送 ' + accepted + '，未发送 ' + rejected +
+            '，结果未知 ' + unknown + '。请先核对再补发。'
+        } else if (!body.trim()) body = '已发送 ' + accepted + ' 个原件。'
       }
-      const target = this.platform.resolveReplyTarget(replyTarget)
-      if (!target) throw new Error(`reply target not allowed: ${replyTarget}`)
-      const error = await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${event.text}`)
-      if (error) throw new Error(error)
+      if (stream && this.platform.finishStream) {
+        const error = await this.finishStream(streamId, stream, body)
+        if (error) throw new Error(error)
+      } else {
+        const error = await this.platform.send(target, `**[#${channelNumberOf(name)}-${name}]**\n\n${body}`)
+        if (error) throw new Error(error)
+      }
+      if (incomplete) throw new DeliveryFailure('incomplete')
+      if (stream) {
+        const {received,started,first,ack}=stream.timing
+        this.lastDelivery={
+          ack_ms:ack ? Math.round(ack-received) : null,
+          queue_ms:started ? Math.round(started-received) : null,
+          runtime_ms:started ? Math.round(finished-started) : null,
+          first_text_ms:first ? Math.round(first-received) : null,
+          delivery_ms:Math.round(performance.now()-finished),
+        }
+      }
       counters.replies++
       log(`runtime target ${name} replied (turn=${event.turnId})`)
     } else if (event.type === 'activity') {
@@ -428,12 +496,14 @@ export class CodexRuntimeManager {
       }
     } else if (event.type === 'error') {
       const engine=this.agy.has(name)?'Antigravity':'Codex'
-      log(`${engine} target ${name} failed: ${event.error.message}`)
+      const reason = runtimeFailureReason(event.error)
+      const notice = event.notice || reason
+      log(`${engine} target ${name} failed: ${reason}`)
       counters.repliesFailed++
-      const stream = event.turnId ? this.streams.get(event.turnId) : undefined
+      const stream = streamId ? this.streams.get(streamId) : undefined
       if (stream && this.platform.finishStream) {
-        const suffix = stream.text ? `\n\n⚠️ ${engine} turn failed: ${event.error.message}` : `⚠️ ${engine} turn failed: ${event.error.message}`
-        const streamError = await this.finishStream(event.turnId!, stream, `${stream.text}${suffix}`)
+        const suffix = (stream.text ? '\n\n' : '') + `⚠️ ${engine} turn failed: ${notice}`
+        const streamError = await this.finishStream(streamId, stream, `${stream.text}${suffix}`)
           .catch(error => error?.message ?? String(error))
         if (!streamError) return
         // finishStream may already have sent a body after placeholder failure.
@@ -441,18 +511,27 @@ export class CodexRuntimeManager {
         throw new Error('channel error response delivery failed')
       }
       const target = this.platform.resolveReplyTarget(replyTarget)
-      if (target) await this.platform.send(target, `⚠️ ${name}: ${engine} turn failed: ${event.error.message}`)
+      if (!target || await this.platform.send(target, `⚠️ ${name}: ${engine} turn failed: ${notice}`)) {
+        throw new Error('channel error response delivery failed')
+      }
     } else if (event.type === 'turn-completed') {
       // A completed/interrupted/failed turn is not guaranteed to contain an
       // agent-message delta. Close any placeholder stream so Lark never leaves
       // a permanent "Generating response…" card behind.
-      const stream = this.streams.get(event.turnId)
+      const stream = this.streams.get(streamId)
+      const failed = event.status !== 'completed'
+      const notice = event.notice || completionNotice(event.status)
       if (stream && this.platform.finishStream) {
-        const text = stream.text || completionNotice(event.status)
-        const error = await this.finishStream(event.turnId, stream, text)
+        const text = failed ? notice : stream.text || notice
+        const error = await this.finishStream(streamId, stream, text)
         if (error) throw new Error(error)
-        counters.replies++
+        if (failed) counters.repliesFailed++
+        else counters.replies++
         log(`codex target ${name} closed empty stream (turn=${event.turnId}, status=${event.status})`)
+      } else if (failed) {
+        const target = this.platform.resolveReplyTarget(replyTarget)
+        if (!target || await this.platform.send(target, notice)) throw Error('status delivery failed')
+        counters.repliesFailed++
       }
     }
   }
@@ -483,7 +562,8 @@ export class CodexRuntimeManager {
       current.update = (async () => {
         const handle = await current.handle
         if (current.startFailed) return
-        const error = await this.platform.updateStream!(handle, `${current.prefix}${current.text}`)
+        const error = await this.platform.updateStream!(handle, current.prefix + current.text +
+          (current.progress ? '\n' + current.progress : ''))
         current.lastUpdate = Date.now()
         if (error) log('channel stream preview update failed; final delivery will still be attempted')
       })().catch(() => {

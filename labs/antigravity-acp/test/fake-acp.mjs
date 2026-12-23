@@ -135,6 +135,12 @@ async function handle(msg){
     const r=await rpc('tools/call',{name:'todo_plan',arguments:{date:'2031-04-03'}},3)
     const plan=JSON.parse(r.result.content[0].text);if(plan.user_actions.length!==0||plan.mode!=='review_only')throw Error('wrong fixture')
     const report=()=>rpc('tools/call',{name:'send_to_channel',arguments:{target:'other-mate',text:'Synthetic review report'}},20)
+    if(p.prompt.at(-1).text.includes('RETURN_FIXTURE')){
+      const ref=p.prompt[0].text.match(/reply_ref="([a-f0-9-]{36})"/)?.[1]
+      if(!ref||!list.result.tools.some(t=>t.name==='reply'&&t.inputSchema.properties.reply_ref))throw Error('missing scoped tool')
+      const send=await rpc('tools/call',{name:'reply',arguments:{chat_id:'current',reply_ref:ref,files:['report.pdf','report.pdf']}},35)
+      if(send.result.isError||!send.result.content[0].text.includes('not yet sent'))throw Error('file staging failed')
+    }
     if(p.prompt.at(-1).text.includes('SCENARIO:spoof-return')){
       const res=await report()
       if(!res.result.isError)throw Error('unverified peer got reply privilege')
@@ -221,6 +227,15 @@ async function handle(msg){
       permit=msg.id;approvalCase=scenario
       send({id:778,method:'session/request_permission',params:{sessionId:id,toolCall:{toolCallId:'call_fixture',kind:'execute',title:'PRIVATE-FIXTURE-ARG'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]}})
       return
+    }
+    if (p.prompt.at(-1)?.text?.includes('INLINE_OUTPUT')) {
+      const content={type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+J0oqAAAAAElFTkSuQmCC'}
+      send({method:'session/update',params:{sessionId:id,update:{sessionUpdate:'agent_thought_chunk',content:{...content,data:'invalid'}}}})
+      for(const sessionUpdate of ['agent_message_chunk','agent_message_chunk'])
+        send({method:'session/update',params:{sessionId:id,update:{sessionUpdate,content}}})
+      if(p.prompt.at(-1).text.includes('CANCEL_AFTER_STAGE')){
+        result(msg.id,{stopReason:'cancelled'});return
+      }
     }
     await writeFile(join(work,'turn-active'),'1');let released=false
     for(let i=0;i<160;i++){try{await readFile(join(work,'finish-turn'));released=true;break}catch{await new Promise(ok=>setTimeout(ok,50))}}if(!released)throw Error('missing release')}

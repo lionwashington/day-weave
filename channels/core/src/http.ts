@@ -27,7 +27,7 @@ import {
 import { createMcpServer } from './mcp.ts'
 import type { Platform } from './platform.ts'
 import type { CodexRuntimeManager } from './codex/runtime-manager.ts'
-import { DeliveryFailure, runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
+import { DeliveryFailure, runtimeFailureReason, runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
 import { SwitchBuffer } from './codex/switch-buffer.ts'
 import { inboxHealth } from './copyparty.ts'
 
@@ -142,6 +142,8 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     }
     const server = createMcpServer(channelName, platform, {
       runtimeBridge: toolsOnly,
+      stageFiles: toolsOnly && runtimeManager && platform.sendOriginal
+        ? (chat, paths, ref) => runtimeManager.stageFiles(channelName, chat, paths, ref) : undefined,
       suppressReply: replyTarget => toolsOnly && (runtimeManager?.hasActiveDelivery(channelName, replyTarget) ?? false),
     })
     await server.connect(transport)
@@ -210,6 +212,10 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       dispatches_total: counters.dispatches,
       replies_total: counters.replies,
       replies_failed_total: counters.repliesFailed,
+      files_accepted_total: counters.filesAccepted,
+      files_rejected_total: counters.filesRejected,
+      files_unknown_total: counters.filesUnknown,
+      last_delivery_timing: runtimeManager?.lastDelivery,
       probe_evicted_total: probeEvictedTotal,
       probe_reconnect_triggered_total: probeReconnectTriggeredTotal,  // M6 self-heals fired
       probes_sent_total: probesSentTotal,
@@ -314,7 +320,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
         res.status(502).json({ ok: false, name, delivery: error.delivery, automatic_replay: false })
         return
       }
-      res.status(502).json({ ok: false, error: error?.message ?? String(error) })
+      res.status(502).json({ ok: false, error: runtimeFailureReason(error), automatic_replay: false })
     }
   })
 

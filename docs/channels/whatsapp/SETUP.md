@@ -123,9 +123,16 @@ No numbers, text or message IDs are included in these diagnostic counters.
 - Incoming image, audio, video, sticker and document originals go through KA's
   attachment pipeline (Copyparty or private staging). The linked adapter caps
   files at 32 MiB and checks length and SHA-256. Use document mode to avoid
-  phone-side image compression. Replies are text, not file uploads.
+  phone-side image compression. Linked devices deliver requested originals
+  as documents, not re-encoded previews. See [outbound files and status](../outbound.md).
+- A routed turn posts a framed placeholder immediately, including in self-chat.
+  Short replies edit it in place. Long-running turns renew the preview with
+  increasing intervals, capped at one renewal per hour. Progress is best effort; long or multipart
+  replies may finish in new messages. After long waits check `ka channel status`
+  for intake vs runtime timing. A selector alone never opens a preview.
 - Recent IDs are reserved before tool execution. If the process dies during
-  dispatch, check the result before resubmitting. A send acknowledgement is
+  dispatch, check the result before resubmitting. A local ID alone is not
+  success; the driver checks the matching server acknowledgement. This is
   not a read receipt. Unknown send outcomes are not automatically retried.
 - `reconnecting`: allow backoff. `session_replaced`: stop competing clients.
   `access_denied`: check the service account. `pairing_required`: stop Channel,
@@ -147,6 +154,8 @@ If you already have one, explicitly select `transport: agent` and provide
 numbers. Only the agent creator can chat. This adapter uses outbound long
 polling, not QR login. Agent chats are not end-to-end encrypted. Never run
 two pollers with one key. Protect the daemon's private `state.json`.
+This legacy adapter keeps its existing read/typing and text-only behavior.
+An automatic file attempt reports incomplete delivery; no transport switch.
 
 ## Offline verification
 

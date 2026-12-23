@@ -113,6 +113,14 @@ runtime = {x.get("name"): x.get("runtime") for x in (d.get("runtime_targets", []
 print(f"  pid {d.get('pid', '?')} · uptime {h}h{m}m · {len(on)} channel(s) online")
 if 'attachments' in d:
     print("  attachments:", json.dumps(d['attachments'], separators=(',', ':')))
+def numeric(fields, keys):
+    return " ".join(f"{k}={fields[k]}" for k in keys if type(fields.get(k)) is int and 0 <= fields[k] < 2**53)
+if 'files_accepted_total' in d:
+    print("  originals:", numeric(d, ('files_accepted_total','files_rejected_total','files_unknown_total')))
+for field, keys in [('last_intake_timing', ('queue_ms','ready_ms','media_ms')),
+                    ('last_delivery_timing', ('ack_ms','queue_ms','first_text_ms','runtime_ms','delivery_ms'))]:
+    if isinstance(d.get(field), dict):
+        print("  " + field + ":", numeric(d[field],keys))
 if d.get('transport') == 'baileys':
     print(f"  inbound {os.environ['INBOUND']} · event-driven")
 elif 'inbound_health' in d:

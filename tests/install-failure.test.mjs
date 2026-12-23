@@ -31,6 +31,27 @@ test('actual KB deployment keeps both legacy entries when native dependency inst
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test('installed Telegram bundle polls the mock API and sends the exact original', {timeout: 90000}, t => {
+  // A syntactically valid bundle can still break grammY: node-fetch v2
+  // checks AbortSignal by constructor name, which esbuild may rename.
+  const root = mkdtempSync(join(tmpdir(), 'ka-telegram-bundle-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const repo = fileURLToPath(new URL('..', import.meta.url))
+  const runtime = join(root,'runtime')
+  const env = {PATH:process.env.PATH, HOME:process.env.HOME, KA_HOME:runtime, CODEX_HOME:join(root,'mock-codex')}
+  const install = spawnSync('bash', ['install.sh','--only','telegram-daemon','--channel-kind','telegram'], {
+    cwd:repo, env, encoding:'utf8', timeout:30000,
+  })
+  assert.equal(install.status,0,install.stderr)
+  const bundle = join(runtime,'channels','telegram-daemon','current','daemon.mjs')
+  const run = spawnSync(process.execPath, ['--experimental-strip-types','--test','--test-reporter=tap',
+    '--test-name-pattern=^Telegram posts one original per owner turn', 'channels/telegram/tests/codex-e2e.test.ts'], {
+    cwd:repo, env:{...env, KA_TEST_TELEGRAM_BUNDLE:bundle}, encoding:'utf8', timeout:50000,
+  })
+  assert.equal(run.status,0,run.stdout+run.stderr)
+  assert.match(run.stdout,/^# pass 1$/m,'The installed-bundle test must actually run')
+})
+
 test('reported component failure makes install fail and skips activation', () => {
   const root = mkdtempSync(join(tmpdir(), 'ka-install-failure-'))
   try {

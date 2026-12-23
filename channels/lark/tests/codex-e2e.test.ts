@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs'
+import { larkOriginal } from '../original.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,10 +10,10 @@ import { startFakeSocketServer } from '../../../tests/codex-app-server/fake-sock
 
 const fake = fileURLToPath(new URL('../../../tests/codex-app-server/fake-app-server.mjs', import.meta.url))
 
-async function registerFake(daemon: { baseUrl: string }, workspace: string, name: string) {
+async function registerFake(daemon: { baseUrl: string }, workspace: string, name: string, imagePath?:string) {
   const socketPath = join(workspace, 'app-server.sock')
   const statePath = join(workspace, 'fake-state.json')
-  writeFileSync(statePath, JSON.stringify({ threads: { 'thread-1': { id: 'thread-1', ephemeral: false, path: '/tmp/thread-1.jsonl', cwd: workspace } } }))
+  writeFileSync(statePath, JSON.stringify({ threads: { 'thread-1': { id: 'thread-1', ephemeral: false, path: '/tmp/thread-1.jsonl', cwd: workspace, imagePath } } }))
   const server = await startFakeSocketServer({ socketPath, fakePath: fake, statePath })
   const response = await fetch(`${daemon.baseUrl}/api/runtimes/codex`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -34,6 +35,49 @@ async function waitForReady(baseUrl: string): Promise<boolean> {
   }
   return false
 }
+
+test('Lark uploads the snapshot even when shell startup changes directory', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'lark-upload-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const name='example.pdf', bytes=Buffer.from('expected snapshot')
+  writeFileSync(join(dir,name),'unrelated file')
+  const startup=join(dir,'startup')
+  writeFileSync(startup,'if [[ "$0" == ka-lark ]]; then cd -- "$LARK_MOCK_DIR"; fi\n')
+  const prior=[process.env.BASH_ENV,process.env.LARK_MOCK_DIR]
+  process.env.BASH_ENV=startup
+  process.env.LARK_MOCK_DIR=dir
+  try{
+    const bin=fileURLToPath(new URL('./fake-lark-cli.sh',import.meta.url))
+    assert.equal(await larkOriginal(bin,'oc_test',{name,bytes}),'accepted')
+    assert.deepEqual(readFileSync(join(dir,'received')),bytes)
+  }finally{
+    for(const [i,k] of ['BASH_ENV','LARK_MOCK_DIR'].entries()){
+      if(prior[i]===undefined)delete process.env[k]
+      else process.env[k]=prior[i]
+    }
+  }
+})
+
+test('Lark bot receives the image-only original when CardKit is unavailable', async t => {
+  const webhook = await startMockWebhook()
+  t.after(()=>webhook.close())
+  const daemon = await startDaemon({webhookUrl:webhook.url, cardKitFail:true})
+  t.after(()=>daemon.stop())
+  const folder=join(daemon.dataDir,'codex-fixture/generated_images/thread-1')
+  mkdirSync(folder,{recursive:true})
+  const path=join(folder,"binary sample.png")
+  const bytes=Buffer.from([137,80,78,71,0,255])
+  writeFileSync(path,bytes,{mode:0o600})
+  const server=await registerFake(daemon,daemon.dataDir,'codex-reviewer',path)
+  t.after(()=>server.close())
+  assert.ok(await waitForReady(daemon.baseUrl))
+  daemon.pushMessages('oc_test',[ownerMsg({mid:'om_gen',text:'to codex-reviewer: generate-final',createTime:'2030-01-01 00:02'})])
+  const result=join(daemon.mockDir,'received')
+  assert.ok(await waitFor(()=>existsSync(result) && webhook.sent().some(m=>m.text.includes('1 个原件')),12_000))
+  assert.deepEqual(readFileSync(result),bytes)
+  const status=await fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
+  assert.equal(status.files_accepted_total,1)
+})
 
 test('Lark routes a configured group through the shared Codex runtime bridge', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'ka-lark-codex-'))

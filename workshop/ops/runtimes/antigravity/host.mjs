@@ -45,7 +45,7 @@ try {
     const ui=paneConsole()
     let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
     const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
-    let reportApproval, remoteReview, peerReply=null, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
+    let reportApproval, remoteReview, peerReply=null, fileReplyRef, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
       if(closing||!busy||!turnKey){resolve(false);return}
       if(pending){reportApproval?.({outcome:'overlap',operation});resolve(false);return}
@@ -90,6 +90,13 @@ try {
         if(todo&&preview.outcome)return refuse(preview.outcome)
         // Turn provenance, not prompt content, controls owner authority.
         // Argument/schema checks, optimistic concurrency and no replay still apply.
+        // A verified file return is not a blanket grant to send messages,
+        // run commands or change the destination. Keep review mode intact.
+        if(tool==='reply' && (args?.files!==undefined || args?.reply_ref!==undefined)){
+          if(!fileReplyRef || args.reply_ref!==fileReplyRef || args.chat_id!=='current' ||
+             !Array.isArray(args.files) || Object.keys(args).some(k=>!['files','chat_id','reply_ref'].includes(k)))return refuse('invalid')
+          if(permissions==='codex')return true
+        }
         if(ownerTurn)return true
         const claimed=peerReply?.claim(tool,args)
         if(claimed===true)return true
@@ -159,7 +166,7 @@ try {
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
       launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
-    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0,scheduledInput=false) {
+    async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0,scheduledInput=false,outputImage,replyRef) {
       if(frozen||closing||busy)abort('busy')
       const workflow=beginWorkflow(input,{scheduled:source==='local-cron'||scheduledInput===true,trusted:permissions==='codex'&&verified===true,broker:true})
       busy=true;cancelled=false;activeSource=source;started=Date.now();tool='';lastToolId='';turnKey=randomUUID()
@@ -172,14 +179,20 @@ try {
       unattendedBrief=!!workflow?.unattended
       declinedShell=false;composeOnly=false
       const replyGuide=peerReply?' When the delegating mate requests a report, send it once via send_to_channel to '+peerReply.target+' (maximum 3000 characters). Do not send unsolicited acknowledgements or repeat a send.':''
-      const payload=policy||workflow?[{type:'text',text:guide+replyGuide+(workflow?'\n'+workflow.guide:'')},...(workflow?[{type:'text',text:workflow.prompt}]:Array.isArray(input)?input:[{type:'text',text:input}])]:input
+      fileReplyRef=!workflow&&source==='channel'&&outputImage&&allowedNames.has('reply')&&
+        typeof replyRef==='string'&&/^[a-f0-9-]{36}$/.test(replyRef)?replyRef:undefined
+      const fileGuide=fileReplyRef?' For requested workspace originals only, call reply(chat_id="current",reply_ref="'+fileReplyRef+'",files=[...]) without text, then finish normally. Never repeat this reference.':''
+      const payload=policy||workflow?[{type:'text',text:guide+replyGuide+fileGuide+(workflow?'\n'+workflow.guide:'')},...(workflow?[{type:'text',text:workflow.prompt}]:Array.isArray(input)?input:[{type:'text',text:input}])]:input
       const rec=receipts();let body=''
+      let hasImage=false
       reportApproval=({operation,outcome})=>rec.add(operation,outcome);remoteReview=review
       function finish(interrupted=false){
-        const r=rec.final(workflow?workflow.finish(body):body,interrupted)
+        const r=rec.final(workflow?workflow.finish(body):!interrupted&&hasImage&&!body.trim()?'图片生成结果':body,interrupted)
         ui.end();if(r.suffix&&ui.show())ui.write(r.suffix)
         ui.write((r.partial?'[partial] ':'[done] ')+brief().elapsed_s+'s')
-        return r.text
+        // A provider can stop after emitting an image or staging files.
+        // Preserve the notice, but never let a partial turn commit its outbox.
+        return {text:r.text,...(interrupted?{interrupted:true}:{})}
       }
       try {
         await ready();if(cancelled||closing)abort('cancelled')
@@ -188,7 +201,9 @@ try {
           const path=store(),baseline=path?await nativeSteps(path): -1,since=Date.now()
           let problem
           const filter=privateLinkFilter(t=>{body+=t;ui.delta(t);if(!workflow)emit(t)})
-          try{await peer.prompt(input,filter.write)}catch(err){problem=err}finally{filter.end()}
+          try{await peer.prompt(input,filter.write,!workflow && outputImage ? image=>{
+            hasImage=true;outputImage(image)
+          }:undefined)}catch(err){problem=err}finally{filter.end()}
           const suspect=looksLikeChallenge(body)
           if(!cancelled&&!closing&&(suspect||problem)){
             const hit=await lookupChallenge(store,baseline,suspect?{since}:{since,until:0})
@@ -236,7 +251,7 @@ try {
         if(rec.notice){err.receipt=[err.receipt,rec.notice].filter(Boolean).join('\n');if(ui.show())ui.write(err.receipt)}
         ui.end();ui.write('[turn ended] '+(cancelled?'cancelled':['runtime_exited','runtime_recovering'].includes(err.code)?err.code:'incomplete')+'; not replayed');throw err
       }
-      finally {activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;peerReply=null;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
+      finally {fileReplyRef=undefined;activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;peerReply=null;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }
     function schedule(source,fn,first=false){
       if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
@@ -307,7 +322,7 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,scheduledInput,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength}=JSON.parse(s)
+        const {content,scheduledInput,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength,acceptImages,replyRef}=JSON.parse(s)
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -326,12 +341,30 @@ try {
         // Do not cancel or retry if the caller disappears after submitting.
         res.once('close',()=>{if(remoteReview===review&&review){remoteReview=undefined;if(pending?.remote)pending.finish(false,'disconnected')}})
         const review=ownerReview===true?(event=>emit(event)):undefined
+        // Explicit opt-in keeps older Channel readers compatible. Only ACP
+        // assistant image blocks; never thoughts, tool output or file URIs.
+        let remaining=28*1024*1024, count=0
+        const sentImages=new Set()
+        const imageOutput=acceptImages===true&&!scheduled&&!scheduledInput&&!verifiedPeer?({data,mimeType})=>{
+          if(typeof data==='string'&&data.length<=Math.ceil(28*1024*1024/3)*4&&['image/png','image/jpeg','image/webp'].includes(mimeType)){
+            const key=createHash('sha256').update(mimeType).update(data).digest('hex')
+            if(sentImages.has(key))return
+            if(count<5)sentImages.add(key)
+          }
+          if(++count>6)return
+          if(count>5||typeof data!=='string'||data.length>Math.ceil(remaining/3)*4||
+             !['image/png','image/jpeg','image/webp'].includes(mimeType)){
+            emit({kind:'image'});return
+          }
+          remaining-=Buffer.byteLength(data,'base64')
+          emit({kind:'image',mimeType,data})
+        }:undefined
         if(review)review.todo=canReviewTodo===true
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
-          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength,scheduledInput)
+          return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength,scheduledInput,imageOutput,replyRef)
         })
-        return finish(200,{kind:'final',text:answer})
+        return finish(200,{kind:'final',...answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}
     })
     // withMate holds the exclusive identity lock. Only its owner may replace a stale socket.

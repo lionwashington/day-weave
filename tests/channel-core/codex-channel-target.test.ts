@@ -114,6 +114,31 @@ test('polls thread state when a multi-client App Server omits turn/completed', a
   assert.equal(state.requests.some((request: any) => request.method === 'thread/read'), true)
 })
 
+test('a start queued behind turn/start response during the fallback read cannot strand that same turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ka-start-notice-'))
+  const app = client(join(dir, 'state.json'), { FAKE_SUPPRESS_TURN_COMPLETED: '1' })
+  const runtime = target(dir, app, [], undefined, 15, 5)
+  const emit = app.emit.bind(app)
+  let delayed: any
+  app.emit = ((name: string, ...args: any[]) => {
+    if (name === 'notification' && args[0]?.method === 'turn/started') { delayed = args[0]; return true }
+    return emit(name, ...args)
+  }) as typeof app.emit
+  const request = app.request.bind(app)
+  app.request = async (method, params: any, timeout) => {
+    const result = await request(method, params, timeout)
+    if (method === 'thread/read' && delayed && result.thread.turns[0]?.status === 'completed') {
+      emit('notification', delayed)
+      delayed = undefined
+    }
+    return result
+  }
+  try {
+    await runtime.deliver({content:'ordered',meta:{}})
+    assert.equal(runtime.isBusy(), false)
+  } finally { runtime.shutdown(); await app.stop() }
+})
+
 test('late poll and old completion cannot release a newer TUI turn; missing idle recovers without full history', {timeout:5000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ka-busy-race-'))
   const app = client(join(dir, 'state.json'), { FAKE_SUPPRESS_TURN_COMPLETED: '1' })

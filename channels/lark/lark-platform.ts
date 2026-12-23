@@ -20,6 +20,7 @@
  */
 import {downloadOriginal, useInbox} from '../core/src/copyparty.ts'
 import { spawn } from 'child_process'
+import { larkOriginal } from './original.ts'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
@@ -169,9 +170,13 @@ function runLarkCli(bin: string, args: string[]): Promise<{ ok: boolean; data: a
     child.stdout.on('data', d => (stdout += d.toString()))
     child.stderr.on('data', d => (stderr += d.toString()))
     const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ ok: false, data: null, raw: 'timeout' }) }, LARK_CLI_TIMEOUT_MS)
-    child.on('close', () => {
+    child.on('close', code => {
       clearTimeout(timer)
-      try { const data = JSON.parse(stdout); resolve({ ok: !!data?.ok, data, raw: stdout }) }
+      try {
+        const data = JSON.parse(stdout)
+        const ok = code===0 && data?.ok===true && !data.error && (data.code ?? 0)===0
+        resolve({ok,data,raw:stdout})
+      }
       catch { resolve({ ok: false, data: null, raw: stdout || stderr }) }
     })
     child.on('error', () => { clearTimeout(timer); resolve({ ok: false, data: null, raw: stderr }) })
@@ -226,21 +231,24 @@ export function rememberMsgId(recent: Record<string, string[]>, chatId: string, 
 // chatId; we look up its webhook_url. Returns null on success, else an error string.
 // (No chunking: Lark webhook accepts long text, unlike Telegram's 4096 cap.)
 async function postToLarkWebhook(target: string, text: string, signal?: AbortSignal): Promise<string | null> {
+  if (!Object.hasOwn(cfg.groups,target)) return 'unknown lark group'
   const group = cfg.groups[target]
-  if (!group) return `unknown lark group: ${target}`
   try {
     const resp = await fetch(group.webhook_url, {
-      signal,
+      signal:signal ?? globalThis.AbortSignal.timeout(15_000),
+      redirect:'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ msg_type: 'text', content: { text } }),
     })
-    const body = await resp.text()
-    // Lark returns {"code":0,...} on success.
-    if (!resp.ok || !body.includes('"code":0')) return `webhook ${resp.status}: ${body.slice(0, 200)}`
+    // Only a top-level success is a receipt. Never log upstream bodies or
+    // transport exceptions: either can contain the webhook URL or private text.
+    const body = await resp.json()
+    if (!resp.ok || body?.code !== 0 || body.error || body.ok===false ||
+        (body.StatusCode !== undefined && body.StatusCode !== 0)) return 'Lark webhook did not confirm delivery'
     return null
-  } catch (e: any) {
-    return e?.message ?? String(e)
+  } catch {
+    return 'Lark webhook delivery unknown'
   }
 }
 
@@ -333,13 +341,22 @@ function cardFailure(raw: string): string {
   return code ? `code=${code}` : 'unknown error'
 }
 
-async function callLarkApi(method: string, path: string, data: unknown, params?: unknown): Promise<{ ok: boolean; data: any; error?: string }> {
+async function callLarkApi(method: string, path: string, data: unknown, params?: unknown) {
   const args = ['api', method, path, '--as', 'bot', '--format', 'json']
   if (params !== undefined) args.push('--params', JSON.stringify(params))
   args.push('--data', JSON.stringify(data))
   const response = await runLarkCli(cfg.lark_cli_bin, args)
+  // A killed CLI or malformed receipt is not a platform rejection. Only
+  // switch transports for a terminal edit after an explicit API refusal.
+  let envelope = response.data
+  if (!envelope) {
+    try { envelope=JSON.parse(response.raw) } catch { /* uncertain */ }
+  }
+  const code = envelope?.error?.code ?? envelope?.code
   return {
     ok: response.ok,
+    refused: envelope?.ok===false && Number.isSafeInteger(code) &&
+      ((code>=400 && code<500) || code>=10000),
     data: response.data?.data,
     error: response.ok ? undefined : cardFailure(response.raw),
   }
@@ -369,7 +386,7 @@ async function startCardStream(target: string, initialText: string, context?: St
     msg_type: 'interactive',
     content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
   }, { receive_id_type: 'chat_id' })
-  if (!sent.ok) {
+  if (!sent.ok || !sent.data?.message_id) {
     log(`CardKit send failed; using webhook delivery: ${sent.error}`)
     startFallbackProgress(handle)
     return handle
@@ -390,6 +407,7 @@ function enqueueCardUpdate(handle: LarkStreamHandle, text: string, finish: boole
       `/open-apis/cardkit/v1/cards/${encodeURIComponent(handle.cardId)}/elements/content/content`,
       { content: formatLarkCardMarkdown(text) || ' ', sequence: handle.sequence, uuid: `ka-${handle.cardId}-${handle.sequence}` })
     if (!updated.ok) {
+      if (finish && !updated.refused) return 'Lark final card update unconfirmed'
       // A card can be created and sent successfully, then lose update access or
       // hit a transient CardKit failure. Stop trying to edit that card and make
       // sure the completed answer still reaches the group through its webhook.
@@ -673,13 +691,17 @@ function startPollScheduler(): void {
 export const larkPlatform: Platform = {
   name: 'lark',
   send: (target, text) => postToLarkWebhook(target, text),
+  async sendOriginal(target, file) {
+    if (!Object.hasOwn(cfg.groups, target)) return 'rejected'
+    return larkOriginal(cfg.lark_cli_bin, target, file)
+  },
   startStream: startCardStream,
   updateStream: (rawHandle, text) => enqueueCardUpdate(rawHandle as LarkStreamHandle, text, false),
   finishStream: (rawHandle, text) => enqueueCardUpdate(rawHandle as LarkStreamHandle, text, true),
   // Multi-group policy: reply goes to the group the message came from, IFF it's a
   // configured group (only pre-configured groups are reachable). null → rejected.
   resolveReplyTarget(passedChatId: string): string | null {
-    return cfg.groups[passedChatId] ? passedChatId : null
+    return Object.hasOwn(cfg.groups,passedChatId) ? passedChatId : null
   },
   replyToolDescription: 'Send a text message back to the Lark group it came from (pass the chat_id from the incoming tag).',
   instructions(channelName: string, channelNumber: number): string {

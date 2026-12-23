@@ -17,6 +17,9 @@ const PKG_DIR = dirname(fileURLToPath(import.meta.url)).replace(/\/tests$/, '')
 export type TgUpdate = Record<string, any>
 
 export interface MockTelegram {
+  textReceipts: {send:unknown[]; edit:unknown[]}
+  documents: Buffer[]
+  documentResponses: number[]
   failNextSends(n: number, accepted?: boolean): void
   sendAttempts(): number
   url: string
@@ -41,6 +44,25 @@ export interface MockTelegram {
 
 export async function startMockTelegram(): Promise<MockTelegram> {
   const app = express()
+  const documents: Buffer[] = []
+  const documentResponses: number[] = []
+  const textReceipts:MockTelegram['textReceipts']={send:[],edit:[]}
+  app.post('/bot:token/sendDocument', express.raw({type:'multipart/form-data', limit:'30mb'}), async (req, res) => {
+    // Grammy's multipart writer uses an unquoted filename. Split its
+    // synthetic wire request on the actual boundary without UTF-8 decoding.
+    const boundary=req.headers['content-type']!.split('boundary=')[1]
+    const parts=req.body.toString('latin1').split('--'+boundary)
+    const chat=parts.find((p:string)=>p.includes('name="chat_id"'))?.split('\r\n\r\n')[1].trim()
+    const part=parts.find((p:string)=>p.includes(';filename='))
+    if (!chat || !part) {res.status(400).end();return}
+    documents.push(Buffer.from(part.slice(part.indexOf('\r\n\r\n')+4,-2),'latin1'))
+    const error = documentResponses.shift()
+    if (error) {
+      res.status(error).json({ok:false, error_code:error, description:'rejected',parameters:{retry_after:0}})
+      return
+    }
+    res.json({ok:true,result:{message_id:documents.length,chat:{id:Number(chat)},document:{file_id:'fixture'}}})
+  })
   app.use(express.json())
   const pending: TgUpdate[] = []
   const sentMsgs: Array<{ chat_id: string; text: string; reply_markup?:any }> = []
@@ -78,6 +100,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
       return
     }
     sentMsgs.push({ chat_id: String(req.body?.chat_id ?? ''), text: String(req.body?.text ?? ''),...(req.body?.reply_markup?{reply_markup:req.body.reply_markup}:{}) })
+    if(textReceipts.send.length)return void res.json({ok:true,result:textReceipts.send.shift()})
     res.json({ ok: true, result: { message_id: sentMsgs.length, date: Math.floor(Date.now() / 1000), chat: { id: req.body?.chat_id }, text: req.body?.text } })
   })
   app.post('/bot:token/editMessageText', (req, res) => {
@@ -86,6 +109,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
       sentMsgs[index].text = String(req.body?.text ?? '')
       if(req.body?.reply_markup)sentMsgs[index].reply_markup=req.body.reply_markup
     }
+    if(textReceipts.edit.length)return void res.json({ok:true,result:textReceipts.edit.shift()})
     res.json({ ok: true, result: { message_id: Number(req.body?.message_id), chat: { id: req.body?.chat_id }, text: req.body?.text } })
   })
   app.post('/bot:token/sendChatAction', (req, res) => {
@@ -119,6 +143,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   const port = (http.address() as AddressInfo).port
   return {
     url: `http://127.0.0.1:${port}`,
+    documents, documentResponses, textReceipts,
     port,
     failNextSends: (n, accepted = false) => { sendFailures = n; acceptFailedSend = accepted },
     sendAttempts: () => sendAttempts,
@@ -194,6 +219,7 @@ export async function startDaemon(opts: {
     KA_STATE_DIR: opts.stateDir || join(opts.inboxConfig && process.env.KA_HOME || dataDir, 'state'),
     KA_CONFIG: join(dataDir, 'config.yaml'),
     KA_DAEMON_DATA_DIR: dataDir,
+    CODEX_HOME: join(dataDir,'codex-fixture'),
     KA_CONFIG_DIR: dataDir,
   }
   if (opts.captureFixture) {
