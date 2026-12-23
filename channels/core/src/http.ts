@@ -143,7 +143,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     const server = createMcpServer(channelName, platform, {
       runtimeBridge: toolsOnly,
       stageFiles: toolsOnly && runtimeManager && platform.sendOriginal
-        ? (chat, paths, ref) => runtimeManager.stageFiles(channelName, chat, paths, ref) : undefined,
+        ? (chat, paths, ref, codexOnly) => runtimeManager.stageFiles(channelName, chat, paths, ref, codexOnly) : undefined,
       suppressReply: replyTarget => toolsOnly && (runtimeManager?.hasActiveDelivery(channelName, replyTarget) ?? false),
     })
     await server.connect(transport)

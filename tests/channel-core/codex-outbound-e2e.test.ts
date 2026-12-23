@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync,writeFileSync} from 'node:fs'
+import {mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {connectClient,startDaemon,startMockTelegram,waitFor} from '../../channels/telegram/tests/harness.ts'
@@ -24,7 +24,14 @@ test('tools-only file returns expire across consecutive Codex owner turns on the
   const stage=(reply_ref:string)=>tools.client.callTool({name:'reply',arguments:{chat_id:'current',reply_ref,files:['fixture.pdf']}})
   try{
     assert.ok(await waitFor(()=>tg.getUpdatesCount()>0,5000))
-    for(const n of [1,2]){
+    const images=join(realpathSync(cwd),'codex-fixture','generated_images','fixture')
+    mkdirSync(images,{recursive:true})
+    const file=join(images,'image.png')
+    const png=Buffer.from('89504e470d0a1a0a010203','hex')
+    writeFileSync(file,png,{mode:0o600})
+    const oldReply=(args:object,chat_id='current')=>tools.client.callTool({
+      name:'reply',arguments:{chat_id,text:'@files:'+JSON.stringify(args)}})
+    for(const n of [1,2,3]){
       const content='fixture-'+n
       writeFileSync(join(cwd,'fixture.pdf'),content,{mode:0o600})
       // Hold the fake peer at a deterministic barrier until staging finishes.
@@ -34,12 +41,27 @@ test('tools-only file returns expire across consecutive Codex owner turns on the
       const ref=/Channel reply_ref=([a-f0-9-]{36})/.exec(input.at(-1).text)?.[1]
       assert.ok(ref && ref!==prior)
       assert.equal((await stage(prior||'expired')).isError,true)
-      assert.ok(!(await stage(ref)).isError)
+      if(n===1)assert.ok(!(await stage(ref)).isError)
+      else if(n===2){
+        const req={reply_ref:ref,files:[file]}
+        assert.ok((await oldReply({...req,reply_ref:prior})).isError)
+        assert.ok((await oldReply({...req,text:'must not send'})).isError)
+        assert.ok((await oldReply({...req,chat_id:'other'})).isError)
+        assert.ok((await oldReply(req,'12345')).isError)
+        assert.ok(!(await oldReply(req)).isError)
+        // The old and new API share the same turn, byte snapshot and quota.
+        assert.ok(!(await tools.client.callTool({name:'reply',arguments:{chat_id:'current',...req}})).isError)
+      }else{
+        assert.ok(!(await tools.client.callTool({name:'reply',arguments:{chat_id:'current',reply_ref:ref,
+          files:[join(realpathSync(cwd),'fixture.pdf')]}})).isError)
+      }
       writeFileSync(join(cwd,'fixture.pdf'),'changed')
       send('/approve '+n)
       assert.ok(await waitFor(()=>tg.documents.length===n,8000))
-      assert.equal(tg.documents[n-1].toString(),content)
+      assert.deepEqual(tg.documents[n-1],n===2?png:Buffer.from(content))
+      assert.ok(!tg.sent().some(m=>m.text.includes('@files:')||m.text.includes(ref)))
       assert.equal((await stage(ref)).isError,true)
+      assert.ok((await oldReply({reply_ref:ref,files:[file]})).isError)
       prior=ref
     }
   }finally{await tools.close()}

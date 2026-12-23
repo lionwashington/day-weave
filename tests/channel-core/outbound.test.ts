@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, writeFileSync, symlinkSync, linkSync, rmSync, truncateSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, symlinkSync, linkSync, rmSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TurnFiles, ownerTurn, sendOriginals } from '../../channels/core/src/outbound.ts'
@@ -51,18 +51,49 @@ test('atomic, bounded, sender-scoped snapshots with no path escapes', async t=>{
   symlinkSync('.',join(cwd,'dir'))
   linkSync(join(cwd,'draft'),join(cwd,'alias'))
   const box=new TurnFiles(source,cwd)
-  for (const name of ['.env','id_ed25519','secrets.yaml','../draft','alias','dir/demo.pdf','link','huge',join(cwd,'demo.pdf')])
+  for (const name of ['.env','id_ed25519','secrets.yaml','../draft','alias','dir/demo.pdf','link','huge',
+    join(cwd,'.env'),join(cwd,'link'),cwd+'/draft/../demo.pdf',cwd+'-other/demo.pdf'])
     await assert.rejects(box.stage('owner',['demo.pdf',name],box.ref))
   await assert.rejects(box.stage('elsewhere',['demo.pdf'],box.ref))
   assert.equal((await box.finish('fixture')).files.length,0)
   await assert.rejects(box.stage('current',['demo.pdf'],box.ref))
   const copy=new TurnFiles(source,cwd)
-  assert.equal(await copy.stage('current',['demo.pdf','demo.pdf'],copy.ref),1)
+  assert.equal(await copy.stage('current',['demo.pdf',join(cwd,'demo.pdf')],copy.ref),1)
   const batch=await copy.finish('fixture',[join(cwd,'demo.pdf')])
   assert.equal(batch.rejected,1)
   assert.equal(batch.files.length,1)
   const receipt=await sendOriginals({sendOriginal:async()=>{throw Error('uncertain')}} as any,'owner',batch)
   assert.deepEqual(receipt,{accepted:0,unknown:1,rejected:1})
+})
+
+test('resend an explicit image only from the bound Codex thread, not a sibling or a symlink',async t=>{
+  const cwd=mkdtempSync(join(realpathSync(tmpdir()),'history-'))
+  const previous=process.env.CODEX_HOME
+  process.env.CODEX_HOME=cwd
+  t.after(()=>{
+    if(previous===undefined)delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME=previous
+    rmSync(cwd,{recursive:true,force:true})
+  })
+  const root=join(cwd,'generated_images')
+  const png=Buffer.from('89504e470d0a1a0a00','hex')
+  for(const thread of ['current','other']){
+    mkdirSync(join(root,thread),{recursive:true})
+    writeFileSync(join(root,thread,'test.png'),png,{mode:0o600})
+  }
+  const good=join(root,'current','test.png')
+  const other=join(root,'other','test.png')
+  writeFileSync(join(root,'current','bad.png'),'not an image',{mode:0o600})
+  symlinkSync(other,join(root,'current','link.png'))
+  const plain=new TurnFiles(source,cwd)
+  await assert.rejects(plain.stage('current',[good],plain.ref))
+  assert.equal((await plain.finish('current')).rejected,1)
+  const turn=new TurnFiles(source,cwd,'current')
+  for(const path of [other,'generated_images/other/test.png',root+'/other/../current/test.png',
+    join(root,'current','link.png'),join(root,'current','bad.png')])
+    await assert.rejects(turn.stage('current',[path],turn.ref))
+  assert.equal(await turn.stage('current',[good],turn.ref),1)
+  assert.deepEqual(await turn.finish('current',[good]),{files:[{name:'test.png',bytes:png}],rejected:0})
 })
 
 test('WhatsApp preview failure cannot consume a final, uncertain final edits cannot double send',async()=>{

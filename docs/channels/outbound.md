@@ -47,6 +47,11 @@ exclude our own placeholders, text edits, file captions and chunked replies.
 Only completed turns publish staged originals. A cancelled or interrupted
 turn may return a notice, but never passes its files to a subsequent turn.
 Codex final-answer items supersede commentary even without a final delta.
+If a completed turn has only commentary, an empty answer or a UI preview
+and no deliverable original, report incomplete delivery instead of counting
+the preview as a successful reply. A failed staging batch is also reported
+unless corrected before the turn ends. Transport ambiguity never triggers
+automatic retransmission.
 
 ## Using the bridge
 
@@ -66,8 +71,9 @@ recipient needs no additional review. Review mode still prompts locally.
 The response confirms **staging only**. Finish the turn normally. Do not set
 `text` in that call or claim delivery before the transport receipt. Regular
 files must be owned by this OS user and not group/world writable. Use a
-workspace-relative path without dot components, or the exact Copyparty path
-projected into this turn. Up to five distinct originals and 28 MiB combined
+relative path or an absolute path inside the canonical workspace (same
+restrictions on sensitive names, links and dot components), or the exact
+Copyparty path projected into this turn. Up to five distinct originals and 28 MiB combined
 per turn. No automatic upload of markdown links, tool results, URI references,
 past turns, arbitrary absolute paths or shell output. The file checks are not
 a content classifier: never request or stage sensitive material.
@@ -77,6 +83,21 @@ A terminal failure/cancellation revokes a previously seen generated image.
 A completed item without a path may reuse the earlier path for that same
 item in that same turn. A text-only adapter gets no file-staging instructions.
 For a provider that only returns a path, explicitly stage the requested file.
+To resend an earlier Codex image, explicitly pass the absolute path of a
+PNG, JPEG or WebP directly inside the bound thread's `generated_images`
+subdirectory. The extension and signature must match. Showing a tool preview
+with `generatedImage()` is not a channel upload. Never enumerate other threads.
+
+After Channel replacement the Codex bridge uses a single best-effort
+`list_channels` read on the first eligible owner turn to reconnect the old
+tools session before staging. No global MCP reload or model switch is needed.
+If a persistent Codex thread still exposes only `chat_id` and `text`, the
+reserved compatibility form is `chat_id="current"` and `text` equal to
+`"@files:" + JSON.stringify({reply_ref, files})`. This is accepted only by
+the Codex owner bridge, never posted as text, and shares the same checks,
+staged bytes, quota and deduplication as the normal call.
+Use structured arguments whenever available.
+
 Antigravity broker rules still apply. Legacy consumers without a tools-only
 runtime connection retain their prior capabilities.
 

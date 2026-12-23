@@ -18,7 +18,7 @@ import { ccLoopGuard, deliverToTarget } from './dispatch.ts'
 import type { Platform } from './platform.ts'
 
 export interface ChannelMcpOptions {
-  stageFiles?: (chat: string, paths: string[], ref: string) => Promise<number>
+  stageFiles?: (chat: string, paths: string[], ref: string, codexOnly: boolean) => Promise<number>
   /** Codex gets inbound/final delivery from the runtime bridge, not MCP notifications. */
   runtimeBridge?: boolean
   /** Suppress a manual reply only while that bridge owns this reply target's inbound turn. */
@@ -54,7 +54,7 @@ export function createMcpServer(channelName: string, platform: Platform, options
             text: { type: 'string', description: 'Message text. Sent as plain text.' },
             ...(options.stageFiles ? {reply_ref:{type:'string',description:'Required for files: copy the current Channel reply_ref. Never reuse a previous turn.'},
               files: {type: 'array', minItems: 1, maxItems: 5, items: { type: 'string' },
-              description: 'Stage workspace-relative files or original Copyparty paths from this request. Up to 28 MiB total; omit text.'}} : {}),
+              description: 'Stage workspace files (relative or absolute), current request Copyparty originals or a previous generated image from this Codex thread (absolute). Up to 28 MiB total; omit text.'}} : {}),
           },
           required: options.stageFiles ? ['chat_id'] : ['chat_id', 'text'],
         },
@@ -91,11 +91,23 @@ export function createMcpServer(channelName: string, platform: Platform, options
     // ── reply → owner via the platform ──────────────────────────────────────
     if (req.params.name === 'reply') {
       const input = req.params.arguments
-      if (input && Object.hasOwn(input, 'files')) {
+      // Older Codex threads can retain the pre-files schema across a daemon
+      // upgrade. Reserve this envelope for staging; never deliver it as text.
+      const legacy = typeof input?.text === 'string' && input.text.startsWith('@files:')
+      if (input && (Object.hasOwn(input, 'files') || legacy)) {
         try {
-          if (!options.stageFiles || typeof input.chat_id !== 'string' || !Array.isArray(input.files) ||
-              typeof input.reply_ref !== 'string' || Object.keys(input).some(key => !['files','chat_id','reply_ref'].includes(key))) throw Error()
-          const count = await options.stageFiles(input.chat_id, input.files, input.reply_ref)
+          if (!options.stageFiles || typeof input.chat_id !== 'string') throw Error()
+          let args = input
+          if (legacy) {
+            if (input.chat_id !== 'current' || Object.keys(input).length !== 2 ||
+                typeof input.text !== 'string' || input.text.length > 32768) throw Error()
+            const payload = JSON.parse(input.text.slice('@files:'.length))
+            if (!payload || Object.keys(payload).some(key => !['reply_ref','files'].includes(key))) throw Error()
+            args = {chat_id:'current', ...payload}
+          }
+          if (!Array.isArray(args.files) || typeof args.reply_ref !== 'string' ||
+              Object.keys(args).some(key => !['files','chat_id','reply_ref'].includes(key))) throw Error()
+          const count = await options.stageFiles(input.chat_id, args.files, args.reply_ref, legacy)
           return { content: [{ type: 'text', text: count+' original(s) staged for this reply; not yet sent. Finish the turn normally.' }] }
         } catch {
           return { content: [{ type: 'text', text: 'No new files staged. Check active owner turn, scope, regular file, permissions and size.' }], isError: true }

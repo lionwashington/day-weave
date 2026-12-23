@@ -43,6 +43,42 @@ for (const via of ['item','turn','image-only']) {
   })
 }
 
+test('read-only MCP reconnect precedes first file turn only; progress and empty finals cannot count as replies',async t=>{
+  const cwd=mkdtempSync(join(realpathSync(tmpdir()),'empty-final-'))
+  const client:any=new EventEmitter(), events:any[]=[], calls:string[]=[]
+  const draft={type:'agentMessage',id:'first',phase:'commentary',text:'working'}
+  client.running=true
+  let order=0
+  client.request=async(method:string,params:any)=>{
+    calls.push(method)
+    if(method==='thread/start')return {thread:{id:'fixture'}}
+    if(method==='mcpServer/tool/call'){
+      calls.push([params.threadId,params.server,params.tool,Object.keys(params.arguments).length].join(':'))
+      throw Error('older server')
+    }
+    assert.equal(method,'turn/start')
+    const id=String(++order)
+    const items:any[]=[draft]
+    if(order===2)items.push({type:'agentMessage',id:'empty',phase:'final_answer',text:'  '})
+    if(order===3)items.push({type:'agentMessage',id:'ok',phase:'final_answer',text:'answer'})
+    client.emit('notification',{method:'turn/completed',params:{threadId:'fixture',turnId:id,turn:{id,status:'completed',items}}})
+    return {turn:{id}}
+  }
+  const target=new CodexChannelTarget({client,name:'fixture',cwd,platform:'whatsapp',externalChatId:'owner',
+    supportsOriginals:true,bindings:{find(){},put(){}} as any,onEvent:e=>{events.push(e)}})
+  t.after(()=>{target.shutdown();rmSync(cwd,{recursive:true,force:true})})
+  for(let i=0;i<2;i++){
+    await assert.rejects(target.deliver(source),{delivery:'incomplete'})
+    assert.equal(events.at(-1).status,'incomplete')
+    assert.match(events.at(-1).notice,/未收到/)
+    assert.equal(target.activeFiles,undefined)
+  }
+  await target.deliver(source)
+  assert.deepEqual(events.filter(e=>e.type==='final').map(e=>e.text),['answer'])
+  assert.deepEqual(calls,['thread/start','mcpServer/tool/call','fixture:whatsapp-channel:list_channels:0',
+    'turn/start','turn/start','turn/start'])
+})
+
 for (const scenario of ['revoked','text-only','sparse']) {
   test('generated image lifecycle: '+scenario,async t=>{
     const cwd=mkdtempSync(join(realpathSync(tmpdir()),'outbound-images-'))

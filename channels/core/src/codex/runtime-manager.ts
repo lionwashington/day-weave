@@ -351,8 +351,8 @@ export class CodexRuntimeManager {
       ...Array.from(this.agy,([name,a])=>({name,alive:a.isAlive(),...a.modelStatus()}))]
   }
 
-  async stageFiles(name: string, chat: string, paths: string[], ref: string) {
-    const target = this.targets.get(name)?.target ?? this.agy.get(name)
+  async stageFiles(name: string, chat: string, paths: string[], ref: string, codexOnly = false) {
+    const target = this.targets.get(name)?.target ?? (codexOnly ? undefined : this.agy.get(name))
     if (!target?.activeFiles || !target.isAlive()) throw Error('no active owner')
     return target.activeFiles.stage(chat, paths, ref)
   }

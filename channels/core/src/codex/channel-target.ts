@@ -105,6 +105,7 @@ export class CodexChannelTarget implements RuntimeTarget {
   private activeSource?: RuntimeTargetMessage
   activeFiles?: TurnFiles
   private connected = false
+  private primedThread?: string
   private nextApprovalId = 1
   private threadBusy = false
   private busyTurnId?: string
@@ -306,9 +307,23 @@ export class CodexChannelTarget implements RuntimeTarget {
         const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind||'file'}]:[]
         if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
       }
-      this.activeSource = source
       const owner = ownerTurn(this.options.platform, source)
-      if (owner && this.options.supportsOriginals !== false) this.activeFiles = new TurnFiles(source, binding.cwd)
+      if (owner && this.options.supportsOriginals === true && this.primedThread !== binding.runtimeSessionId) {
+        // A surviving stdio relay can still hold a dead HTTP session after a
+        // Channel replacement. Let a safe read renegotiate it before any write.
+        // Never reload other servers, replay a message or gate model access.
+        try {
+          await this.options.client.request('mcpServer/tool/call', {
+            threadId:binding.runtimeSessionId, server:this.options.platform + '-channel',
+            tool:'list_channels', arguments:{},
+          }, 1000)
+        } catch { /* optional on older app servers */ }
+        this.primedThread = binding.runtimeSessionId
+        // A console turn may have started while the read was in flight.
+        await this.waitUntilThreadIdle()
+      }
+      this.activeSource = source
+      if (owner && this.options.supportsOriginals !== false) this.activeFiles = new TurnFiles(source, binding.cwd, binding.runtimeSessionId)
       const images = new Map<string, string | null>()
       const remember = (item: any) => {
         if (!owner || item?.type !== 'imageGeneration' || typeof item.id !== 'string') return
@@ -326,7 +341,8 @@ export class CodexChannelTarget implements RuntimeTarget {
       let lastAgentMessageItemId = ''
       let completedMessage: {text: string; phase?: string} | undefined
       const rememberMessage = (item: any) => {
-        if (item?.type !== 'agentMessage' || typeof item.text !== 'string' || !item.text.trim()) return
+        if (item?.type !== 'agentMessage' || typeof item.text !== 'string' ||
+            (!item.text.trim() && item.phase !== 'final_answer')) return
         if (completedMessage?.phase !== 'final_answer' || item.phase === 'final_answer')
           completedMessage = {text:item.text, phase:item.phase}
       }
@@ -488,9 +504,9 @@ export class CodexChannelTarget implements RuntimeTarget {
       // Preserve paragraph boundaries for older, unphased streams.
       const streamed: string = result.text || ''
       const message = completedMessage
-      const finalText = workflow ? workflow.finish(message?.text || streamed) :
+      const finalText = workflow ? workflow.finish(message?.phase === 'commentary' ? '' : message?.text ?? streamed) :
         message?.phase === 'final_answer' ? message.text :
-        message?.phase === 'commentary' && images.size ? '' :
+        message?.phase === 'commentary' ? '' :
         message && !streamed.endsWith(message.text) ? message.text : streamed
       // An App Server final may have no Stop hook. Both observers use the
       // native turn id; a missing/failed optional KB never retries delivery.
@@ -512,7 +528,13 @@ export class CodexChannelTarget implements RuntimeTarget {
         originals = {files: [], rejected: images.size}
       }
       this.activeFiles = undefined
-      if (finalText || originals) await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId,
+      if (!finalText.trim() && !originals) {
+        // A preview in the Codex UI is not an attachment in the channel.
+        await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId, turnId,
+          status:'incomplete', notice:'Codex completed without a text response. 本轮未收到可发送的正文或附件。'},source)
+        throw new DeliveryFailure('incomplete')
+      }
+      await this.options.onEvent({ type: 'final', threadId: binding.runtimeSessionId,
         turnId, text: finalText, ...(originals ? {originals} : {}) }, source)
       await this.options.onEvent({ type: 'turn-completed', threadId: binding.runtimeSessionId, turnId, status: result.turn.status }, source)
       if (source.meta.source === 'cron' && (result.turn.status !== 'completed' || !finalText.trim())) {

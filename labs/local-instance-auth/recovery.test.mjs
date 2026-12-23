@@ -36,6 +36,31 @@ test('reinitializing does not abort a concurrent expired-session response',async
   await relay.close()
 })
 
+test('a Channel warm-up repairs expired tools sessions before the first attachment write',async()=>{
+  const sent=[]
+  let generations=0
+  const relay=sessionRelay('channel',()=>{
+    const generation=++generations
+    return {
+      sessionId:String(generation),async start(){},async close(){},async terminateSession(){},
+      async send(m){
+        if(m.method==='initialize')this.onmessage({id:m.id,result:{}})
+        if(m.method!=='tools/call')return
+        sent.push([generation,m.params.name])
+        if(generation===1)throw new SessionGone()
+      },
+    }
+  },()=>{})
+  try{
+    await relay.start()
+    await relay.send({jsonrpc:'2.0',id:1,method:'initialize'})
+    await relay.send({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'list_channels',arguments:{}}})
+    await relay.send({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'reply',
+      arguments:{chat_id:'current',reply_ref:'synthetic',files:['example.pdf']}}})
+    assert.deepEqual(sent,[[1,'list_channels'],[2,'list_channels'],[2,'reply']])
+  }finally{await relay.close()}
+})
+
 test('inbox reconnect is abortable and never retries permission failures',async()=>{
   const ac=new AbortController()
   let calls=0

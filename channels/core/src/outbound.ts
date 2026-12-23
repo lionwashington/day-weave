@@ -18,6 +18,16 @@ function requireSafe(ok: unknown): asserts ok {
   if (!ok) throw Error('attachment rejected')
 }
 
+function imageRoot() {
+  return resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'generated_images')
+}
+
+function imageFormat(bytes: Buffer) {
+  if (bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a') return 'png'
+  if (bytes.subarray(0,3).toString('hex') === 'ffd8ff') return 'jpg'
+  if (bytes.toString('latin1',0,4)==='RIFF' && bytes.toString('latin1',8,12)==='WEBP') return 'webp'
+}
+
 // No implicit path extraction from assistant text. Snapshot a bounded regular
 // file using one fd; a symlink, device, hard link or moving file is not input.
 async function snapshot(path: string, budget: number): Promise<Original> {
@@ -64,14 +74,18 @@ export class TurnFiles {
   private pending = 0
   private sealed = false
   private invalidImages = 0
+  private failedBatch = 0
+  private readonly codexThread?: string
 
-  constructor(source: RuntimeTargetMessage, cwd: string) {
+  constructor(source: RuntimeTargetMessage, cwd: string, codexThread?: string) {
     this.source = source
     this.cwd = cwd
+    this.codexThread = codexThread
   }
 
   guide() {
-    return 'Channel reply_ref=' + this.ref + '. For requested files only, use reply(chat_id="current",reply_ref=<this value>,files=[...]) without text. Never echo the reference. Generated images are automatic.'
+    return 'Channel reply_ref=' + this.ref + '. For requested files only, use reply(chat_id="current",reply_ref=<this value>,files=[...]) without text. Never echo the reference. Use workspace paths.' +
+      (this.codexThread ? ' New imageGeneration items are automatic. For resends call reply with the original absolute generated_images path from this thread; generatedImage() alone is not delivery. If reply lacks files use chat_id="current", text="@files:"+JSON.stringify({reply_ref,files}).' : '')
   }
 
   private async add(path: string) {
@@ -94,10 +108,8 @@ export class TurnFiles {
         data.length <= Math.ceil(limit/3)*4)
       const bytes = Buffer.from(data,'base64')
       requireSafe(bytes.toString('base64') === data)
-      const ext = mime === 'image/png' && bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a' ? 'png' :
-        mime === 'image/jpeg' && bytes.subarray(0,3).toString('hex') === 'ffd8ff' ? 'jpg' :
-        mime === 'image/webp' && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP' ? 'webp' : null
-      requireSafe(ext)
+      const ext = imageFormat(bytes)
+      requireSafe(ext && mime === 'image/' + (ext === 'jpg' ? 'jpeg' : ext))
       this.include({name:'image-'+(this.seen.size+1)+'.'+ext,bytes})
     } catch { this.invalidImages++ }
   }
@@ -108,7 +120,13 @@ export class TurnFiles {
     requireSafe(Array.isArray(paths) && paths.length && paths.length <= maxFiles)
     this.pending++
     const batch = paths.slice()
-    const work = this.tail.then(() => this.snapshotBatch(batch)).finally(() => { this.pending-- })
+    const work = this.tail.then(() => this.snapshotBatch(batch)).then(count => {
+      this.failedBatch = 0
+      return count
+    }, err => {
+      this.failedBatch = batch.length
+      throw err
+    }).finally(() => { this.pending-- })
     this.tail = work.catch(() => {})
     return work
   }
@@ -124,11 +142,18 @@ export class TurnFiles {
       requireSafe(typeof p === 'string' && p.length && p.length <= 4096)
       const inbox = this.source.attachments?.find(f => f.path === p)
       const projected = inbox && previewPath(inbox)
-      if (!projected) {
-        requireSafe(!isAbsolute(p) && !p.split('/').some(part => !part || part.startsWith('.') ||
+      const path = isAbsolute(p) ? p : root + '/' + p
+      const generated = !projected && path.startsWith(imageRoot() + '/')
+      if (generated) {
+        // Never discover files from prose or by scanning other sessions.
+        requireSafe(this.codexThread && /^[\w-]+$/.test(this.codexThread) &&
+          path === join(imageRoot(), this.codexThread, basename(path)) && /\.(png|jpe?g|webp)$/i.test(path))
+      } else if (!projected) {
+        requireSafe(path.startsWith(root + '/') && !path.slice(root.length + 1).split('/').some(part => !part || part.startsWith('.') ||
           /^(?:private|config-backup|node_modules|local-auth|secrets?|credentials?)(?:$|[-_.])/i.test(part)))
       }
-      const file = await snapshot(projected || join(root, p), limit)
+      const file = await snapshot(projected || path, limit)
+      if (generated) requireSafe(imageFormat(file.bytes) === file.name.split('.').at(-1)?.toLowerCase().replace('jpeg','jpg'))
       const hash = createHash('sha256').update(file.bytes).digest('hex')
       if (this.seen.has(hash) || next.has(hash)) continue
       size += file.bytes.length
@@ -149,8 +174,8 @@ export class TurnFiles {
     requireSafe(!this.sealed)
     this.sealed = true
     await this.tail
-    let rejected = this.invalidImages
-    const root = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'generated_images', thread)
+    let rejected = this.invalidImages + this.failedBatch
+    const root = resolve(imageRoot(), thread)
     // Missing/revoked paths are separate failures, not a shared file.
     const paths = new Set<string>()
     for (const path of generated) {
@@ -158,7 +183,7 @@ export class TurnFiles {
       if (paths.has(path)) continue
       paths.add(path)
       try {
-        requireSafe(/^[\w-]+$/.test(thread) && path && dirname(path) === root &&
+        requireSafe((!this.codexThread || thread === this.codexThread) && /^[\w-]+$/.test(thread) && path && dirname(path) === root &&
           /\.(?:png|jpe?g|webp)$/i.test(path))
         await this.add(path)
       } catch { rejected++ }
