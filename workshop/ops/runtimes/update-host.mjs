@@ -211,6 +211,32 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
     if (state.held && !state.draining) throw failure || Error('handoff_failed')
     input(p,true)
   }
+  // Only an explicit operator recovery can reconcile a recreated Codex pane.
+  // Do not rewrite the journal or adopt a different thread, hold or executable.
+  async function recoverReplacement(p,live,target) {
+    if (!p.holdId || !/^%\d+$/.test(p.id) || !/^[1-9]\d*$/.test(p.pid) ||
+        live.id===env.TMUX_PANE || live.state!=='running' || !enabled('codex') ||
+        live.pinned!==target || version(p)!==target ||
+        tmux('list-panes','-a','-F','#{pane_id}').split('\n').includes(p.id))
+      throw Error('identity_changed')
+    try { process.kill(Number(p.pid),0); throw Error('identity_changed') }
+    catch (error) { if (error.code!=='ESRCH') throw Error('identity_changed') }
+    const next={...p,id:live.id}
+    await current(next,target,live.pid)
+    await holding(next)
+    input(next,false)
+    let releasing=false
+    try {
+      // Same readiness, pinned process, input and two Channel reads as a
+      // normal verified retry. No install, respawn or automatic rebind.
+      await verify(next,target,{retry:{pid:live.pid}})
+      releasing=true
+      await release(next)
+    } finally {
+      if (!releasing && live.disabled==='0' &&
+          tmux('display-message','-p','-t',next.id,'#{pane_pid}')===live.pid) input(next,true)
+    }
+  }
   async function recover(p,phase,target,installer) {
     const live=panes().find(item=>item.name===p.name && item.channel===p.channel && item.runtime===p.runtime)
     if (!live) throw Error('identity_changed')
@@ -224,6 +250,8 @@ function workshop(session,port,tmuxBin,binary,rows,execute) {
       catch (e) {if (e.code!=='ESRCH') throw Error('installer_running')}
     }
     if (!['hold','install','reload','verify','release'].includes(phase)) throw Error('invalid_state')
+    if (phase==='verify' && p.runtime==='codex' && live.id!==p.id)
+      return recoverReplacement(p,live,target)
     if (phase==='reload' && adapter(p).reconcile) {
       const s=await api(p,'status')
       if (!p.holdId || !s.owned || !s.held || s.draining || switching(p)) throw Error('hold_lost')

@@ -138,7 +138,7 @@ function peerRequest(f,route='/status',generation='') {
 }
 
 for (const scenario of ['mixed serial rollout','release failure','ACP restart failure','lost hold receipt',
-  'verification outage','changed hold after outage','preflight disconnect','preflight outage']) {
+  'verification outage','recreated pane outage','changed hold after outage','preflight disconnect','preflight outage']) {
   const failRelease=scenario==='release failure'
   const outage=scenario.endsWith('outage')
   const preflight=scenario.startsWith('preflight')
@@ -278,6 +278,33 @@ for (const scenario of ['mixed serial rollout','release failure','ACP restart fa
       assert.ok(!events.includes('begin:third'))
       assert.match(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout,/^main:1$/m)
       await assert.rejects(ka('upgrade','--runtime','antigravity','--execute'),e=>e.stderr.includes('recovery_required'))
+      if (scenario==='recreated pane outage') {
+        // Simulate an explicit restart after the failed verification. Both the
+        // pane and PID are new. Timers cannot adopt the replacement.
+        const path=join(f.env.KA_STATE_DIR,'workshop-updates','pending.json')
+        const pending=JSON.parse(readFileSync(path))
+        await ka('stop','test-mate')
+        await assert.rejects(ka('upgrade','--recover','--execute'),e=>e.stderr.includes('identity_changed'))
+        writeFileSync(f.env.KA_CODEX_THREAD_SELECTOR,"console.log(JSON.stringify({id:'main-thread',path:'synthetic-rollout'}))")
+        await ka('start','test-mate','--skip-daemon')
+        assert.notEqual(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_id}').stdout
+          .split('\n').find(line=>line.startsWith('main:')), 'main:'+pending.pane.id)
+        await assert.rejects(worker(),e=>e.stderr.includes('recovery_required'))
+        const recover=()=>ka('upgrade','--runtime','codex','--recover','--execute')
+        const owner=owners.get('main'), reg=registrations.get('main')
+        owners.set('main','foreign')
+        await assert.rejects(recover(),e=>e.stderr.includes('ambiguous_hold'))
+        owners.set('main',owner)
+        reg.thread_id='unrelated'
+        await assert.rejects(recover(),e=>e.stderr.includes('identity_changed'))
+        reg.thread_id=pending.pane.threadId
+        assert.ok(held.has('main') && existsSync(path) && !events.includes('release:main'))
+        assert.deepEqual(JSON.parse(await recover()),{recovered:true})
+        assert.equal(events.filter(x=>x==='release:main').length,1)
+        assert.ok(!held.has('main') && !existsSync(path) && !events.includes('begin:third'))
+        assert.match(f.realTmux('list-panes','-s','-F','#{@ka_channel}:#{pane_input_off}').stdout,/^main:0$/m)
+        return
+      }
       if (scenario==='changed hold after outage') {
         owners.set('main','not-our-operation')
         await assert.rejects(cron('update'),e=>e.stdout.includes('ambiguous_hold') && e.stdout.includes('"retry_scheduled":false'))
