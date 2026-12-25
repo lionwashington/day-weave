@@ -167,7 +167,17 @@ This only reconciles the interrupted mate. A missing ACP child can be rebound
 once on its original, frozen host. Recovery never runs the installer, continues
 to other mates or manually resends messages. A failed identity check, ambiguous
 hold, live installer or live controller requires operator inspection; do not
-delete a pending record or force-release a queue. Subsequent scheduled passes
+delete a pending record or force-release a queue.
+
+For a Codex failure at **verify** only, after manually restoring the original
+thread in a new pane, the same explicit recovery can verify the replacement.
+Both the previous pane and original PID must be gone. It requires the same
+enabled runtime, executable, target version, channel, directory, exact thread
+and owned hold. It checks the new PID, readiness and disabled input before
+handoff. A timer never performs this reconciliation. If any check fails,
+inspect the binding rather than editing the journal.
+
+Subsequent scheduled passes
 may proceed only after successful recovery. Before disabling, stop the jobs,
 wait for in-flight work, reconcile any failure, then remove the corresponding
 private marker. Running processes keep their current versions.
