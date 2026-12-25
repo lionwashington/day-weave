@@ -81,7 +81,10 @@ class Agent(unittest.TestCase):
             thread.join(3)
         return response
 
-    def lab(self):
+    def lab(self, backend="systemd"):
+        if backend != self.p.backend:
+            self.use_backend(backend)
+            self.policy = broker.Policy(backend, self.id, str(self.uid), ["channel=" + self.pin])
         self.before = self.publish("old")
         self.initial = describe(self.p)
         self.d.publish(self.initial)
@@ -90,15 +93,20 @@ class Agent(unittest.TestCase):
         def identify(role,action="status"):
             if role != "channel":
                 raise ValueError("not enrolled")
-            return self.p.unit(role), None, self.pid
+            name = self.p.unit(role) if self.policy.linux else "system/" + self.p.label(role)
+            return name, None, self.pid
         self.stack.enter_context(patch.object(self.policy, "identity", side_effect=identify))
         def native(*cmd):
             self.ops.append(cmd)
-            self.assertEqual(cmd, ("/usr/bin/systemctl", "--system", "--no-ask-password", "restart", self.p.unit("channel")))
+            if self.policy.linux:
+                self.assertEqual(cmd, ("/usr/bin/systemctl", "--system", "--no-ask-password", "restart", self.p.unit("channel")))
+            else:
+                self.assertEqual(cmd, ("/bin/launchctl", "kickstart", "-k", "system/" + self.p.label("channel")))
             self.pid += 1
             return ""
         self.native.side_effect = native
         def rpc(backend, instance, action, role, pid=0):
+            self.assertEqual(backend, self.p.backend)
             self.assertEqual(instance, self.id)
             result = self.wire(action, role, pid)
             if action == "status":
@@ -112,7 +120,7 @@ class Agent(unittest.TestCase):
 
     def apply(self, execute=True):
         with ExitStack() as stack:
-            return client.operate("systemd", "apply", "channel", None, execute, stack)
+            return client.operate(self.p.backend, "apply", "channel", None, execute, stack)
 
     def test_release(self):
         self.lab()
@@ -318,7 +326,8 @@ class Agent(unittest.TestCase):
     def test_waiter_defers_and_only_uses_approved_candidate(self):
         import runpy
         worker = runpy.run_path(str(OPS / "service-agent-worker.py"))["work"]
-        self.lab()
+        # The waiter chooses its native manager; give it a matching receipt.
+        self.lab({"darwin": "launchd", "linux": "systemd"}[sys.platform])
         with patch.object(client, "queue_activation") as fake:
             # Exercise scheduling separately from activation; never launch a
             # background process in a synthetic host.
@@ -465,9 +474,12 @@ class Agent(unittest.TestCase):
         w = plistlib.loads(worker.read_bytes())
         self.assertEqual(w["UserName"],p.user)
         self.assertEqual(w["ProgramArguments"][-2:],[self.id,str(self.uid+1)])
-        self.assertEqual(w["Sockets"]["Release"],dict(SockPathMode=0o600, SockPathOwner=self.uid+1,
+        self.assertEqual(w["Sockets"]["Release-" + self.id],dict(SockPathMode=0o600, SockPathOwner=self.uid+1,
                          SockPathName=str(rel.address(self.id,"launchd")), SockPassive=True,SockType="stream"))
-        self.assertTrue(str(rel.address(self.id,"launchd")).startswith("/private/var/run/"))
+        private = Path("/Library/DayWeave")
+        self.assertEqual(Path(meta["executable"]).parent, private)
+        self.assertEqual(broker.endpoint("launchd",self.id),private / f"day-weave.{self.id}.sock")
+        self.assertEqual(rel.address(self.id,"launchd"),private / f"day-weave.{self.id}.release.sock")
         self.assertTrue(str(rel.address(self.id,"systemd")).startswith("/run/"))
         self.assertNotIn("KeepAlive",w)
         self.assertNotIn("RunAtLoad",w)
@@ -860,20 +872,48 @@ class Agent(unittest.TestCase):
         lib = mock.Mock()
         fds = (c.c_int * 1)(os.dup(server.fileno()))
         def activate(label,out,length):
-            self.assertEqual(label,b"Release")
+            self.assertEqual(label,("Release-" + self.id).encode())
             c.cast(out,c.POINTER(c.POINTER(c.c_int)))[0] = c.cast(fds,c.POINTER(c.c_int))
             c.cast(length,c.POINTER(c.c_size_t))[0] = 1
             return 0
         lib.launch_activate_socket.side_effect = activate
         with patch.object(c,"CDLL",return_value=lib):
-            with worker["launch_listener"]() as listener:
+            with worker["launch_listener"](self.id) as listener:
                 self.assertEqual(listener.getsockname(),server.getsockname())
             lib.free.assert_called_once()
             lib.launch_activate_socket.side_effect = None
             lib.launch_activate_socket.return_value = 2
-            self.assertRaises(ValueError,worker["launch_listener"])
-        with patch.dict(worker["connection"].__globals__, launch_listener=server.dup):
+            self.assertRaises(ValueError,worker["launch_listener"],self.id)
+        with patch.dict(worker["connection"].__globals__, launch_listener=lambda _:server.dup()):
             self.assertRaises(ValueError,worker["connection"],self.id,"launchd")
+
+    def test_activation_address_is_instance_specific(self):
+        valid = runpy.run_path(str(OPS/"service-release-worker.py"))["launch_address"]
+        path = "/var/run/com.apple.launchd.AaBb09/Release-" + self.id
+        with patch.object(sys, "platform", "darwin"):
+            self.assertTrue(valid(path, self.id))
+            for other in (path + ".other", path.replace("/var/run", "/tmp"),
+                          path.split("/Release-")[0] + "/Release", path + "/../Release-" + self.id):
+                self.assertFalse(valid(other, self.id))
+            self.assertFalse(valid(path, "u123.000000000000"))
+        with patch.object(sys, "platform", "linux"):
+            self.assertFalse(valid(path, self.id))
+
+    def test_launchd_release_rejects_nonlistener_and_timeout(self):
+        connection = runpy.run_path(str(OPS/"service-release-worker.py"))["connection"]
+        path = self.root / "not-listening.sock"
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(path))
+            with patch.dict(connection.__globals__, launch_listener=lambda _:sock.dup(), address=lambda *_:path):
+                # Readability alone is insufficient: even with the right address
+                # and socket type a descriptor must actually accept a connection.
+                with patch("select.select", return_value=([sock], [], [])):
+                    with self.assertRaisesRegex(ValueError, "invalid release listener"):
+                        connection(self.id, "launchd")
+                sock.listen(1)
+                with patch("select.select", return_value=([], [], [])):
+                    with self.assertRaisesRegex(ValueError, "not ready"):
+                        connection(self.id, "launchd")
 
     def test_launchd_release_real_unix_socket(self):
         # Exercise the release entry point and client against a real stream.
@@ -892,7 +932,7 @@ class Agent(unittest.TestCase):
         server.listen(2)
         self.stack.enter_context(patch.object(rel,"address",side_effect=address))
         self.stack.enter_context(patch.object(rel,"host_uid",return_value=self.uid))
-        self.stack.enter_context(patch.dict(serve.__globals__,launch_listener=server.dup,address=address))
+        self.stack.enter_context(patch.dict(serve.__globals__,launch_listener=lambda _:server.dup(),address=address))
         self.stack.enter_context(patch.object(os,"getppid",return_value=1))
         def request(action,execute=True):
             errors = []
@@ -901,6 +941,9 @@ class Agent(unittest.TestCase):
                     serve(self.id,str(self.uid),"launchd")
                 except Exception as err:
                     errors.append(err)
+                    # A rejected duplicated listener must not strand the test
+                    # client in the launchd backlog for the full RPC timeout.
+                    server.close()
             thread = threading.Thread(target=accept)
             thread.start()
             try:

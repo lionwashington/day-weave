@@ -40,6 +40,11 @@ def address(instance, backend="systemd"):
     return endpoint(backend, instance).with_suffix(".release.sock")
 
 
+def activation_key(instance):
+    check(INSTANCE.fullmatch(instance))
+    return "Release-" + instance
+
+
 def export_units(plan, directory, instance, operator, agent):
     # PID 1 holds the release listener. No root worker or permanent helper.
     worker = plan.label("release")
@@ -50,7 +55,7 @@ def export_units(plan, directory, instance, operator, agent):
                    EnvironmentVariables=env, ThrottleInterval=1, ExitTimeOut=30,
                    ProgramArguments=[sys.executable, "-IB", str(plan.ops / "service-release-worker.py"),
                                      instance, str(operator)],
-                   Sockets={"Release": dict(SockType="stream", SockPassive=True,
+                   Sockets={activation_key(instance): dict(SockType="stream", SockPassive=True,
                                             SockPathName=str(address(instance, "launchd")),
                                             SockPathOwner=operator, SockPathMode=0o600)})
         atomic(directory / name, plistlib.dumps(job).decode())

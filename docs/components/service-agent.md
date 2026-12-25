@@ -63,7 +63,11 @@ operates separately under the target account and cannot change the catalog.
    using `launchctl bootstrap system PLIST_PATH`. The agent runs as root;
    the release job uses the target's Python, UID and service PATH. The latter
    must be a working non-root interpreter for the installed KA runtime.
-   launchd listens at `/private/var/run/day-weave.INSTANCE.release.sock`
+   Keep `/Library/DayWeave` root-owned, mode 0755. Both endpoints use that
+   directory, not the potentially group-writable Darwin runtime directory.
+   Re-export and re-enroll any earlier macOS grant before using the new CLI;
+   do not change system directory permissions or link the old socket names.
+   launchd listens at `/Library/DayWeave/day-weave.INSTANCE.release.sock`
    (operator UID, mode 0600). One request activates an unprivileged worker;
    it retrieves the listener with `launch_activate_socket`, accepts once,
    verifies the connecting UID and exits after the transaction. An idle

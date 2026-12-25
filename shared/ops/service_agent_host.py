@@ -88,7 +88,9 @@ def peer_uid(conn):
 
 def endpoint(backend, instance):
     require(INSTANCE.fullmatch(instance))
-    return Path("/run" if backend == "systemd" else "/private/var/run") / ("day-weave." + instance + ".sock")
+    # Darwin's /private/var/run may be group-writable. Keep both launchd
+    # endpoints in the same administrator-owned directory as the pinned broker.
+    return Path("/run" if backend == "systemd" else "/Library/DayWeave") / ("day-weave." + instance + ".sock")
 
 
 def trusted(path):
