@@ -11,7 +11,7 @@ point a test at a running installation.
 
 ## Ownership and path contract
 
-1. Telegram and Lark download **original bytes** into a fresh private staging
+1. Telegram, Lark and WhatsApp download **original bytes** into a fresh private staging
    directory per file. Filenames are sanitized and given opaque unique prefixes.
    The daemon accepts only files it staged itself; it never imports a caller's
    arbitrary path. Platform download errors retain the text/partial-batch notice.
@@ -43,6 +43,31 @@ point a test at a running installation.
    boundary against hostile processes running as the same OS user. Do not
    use this as multi-tenant isolation. External MCP clients outside the pane
    namespace cannot resolve these paths. Keep owner checks in place.
+
+During a session switch, the private Channel queue holds references, not a
+second copy. At release it checks the original mate, canonical view names,
+live mount and files, including after a daemon restart. Old queues require
+matching indexed paths in addition to their original file array; a path in
+message metadata alone never grants inbox access. An unavailable batch is
+not fed to a document converter or replayed as text. The Channel attempts
+a resend notice to the verified source chat and continues with later entries.
+
+## Returning an original
+
+Copyparty owns inbound storage, quotas and retention. Returning files does
+not create an outbox or re-import generated files into that volume.
+All three adapters use the [same turn-bound sender](../../channels/core/src/outbound.ts).
+It can read a named attachment from the current turn through the daemon's
+inbox view, an allowed workspace file, or a verified image from the bound
+Codex thread. It snapshots bytes and deduplicates identical content within
+the turn, then asks the platform for an explicit receipt. This is not a
+second persistent file store or cross-turn deduplication.
+
+Telegram and linked-device WhatsApp (Baileys) can send bytes. The separate
+WhatsApp Agent API adapter has no original sender. Lark's CLI needs a relative path:
+the adapter writes a mode-0600 file in a fresh private temporary directory,
+then attempts cleanup even on failure. An abrupt process kill can interrupt
+cleanup. An unknown receipt is not a safe reason to retry automatically.
 
 ## Standard Linux deployment
 

@@ -63,6 +63,7 @@ async function getFreePort(): Promise<number> {
 export async function startDaemon(opts: {
   stateDir?: string
   inboxConfig?:string
+  inboxRoot?:string
   webhookUrl: string
   selfOpenId?: string
   chatId?: string
@@ -99,8 +100,8 @@ export async function startDaemon(opts: {
   const env: Record<string, string> = {
     ...process.env as Record<string, string>,
     // A private host's socket marker must not change the mock HTTP transport.
-    KA_HOME: opts.inboxConfig && process.env.KA_HOME || dataDir,
-    KA_STATE_DIR: opts.stateDir || join(opts.inboxConfig && process.env.KA_HOME || dataDir, 'state'),
+    KA_HOME: opts.inboxRoot || dataDir,
+    KA_STATE_DIR: opts.stateDir || join(opts.inboxRoot || dataDir, 'state'),
     KA_CONFIG: join(dataDir, 'config.yaml'),
     KA_DAEMON_DATA_DIR: dataDir,
     CODEX_HOME: join(dataDir,'codex-fixture'),
@@ -175,10 +176,10 @@ export function ownerMsg(opts: { mid: string; text: string; createTime: string; 
   }
 }
 
-export async function waitFor(pred: () => boolean, ms = 5000, step = 50): Promise<boolean> {
+export async function waitFor(pred: () => boolean|Promise<boolean>, ms = 5000, step = 50): Promise<boolean> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
-    if (pred()) return true
+    if (await pred()) return true
     await new Promise(r => setTimeout(r, step))
   }
   return pred()

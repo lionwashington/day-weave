@@ -10,6 +10,10 @@
 #     → write a small dummy file at <cwd>/<name> (cwd is the daemon's attachments/
 #       dir) and report {"ok":true,"data":{"saved_path":"<abs path>"}} like lark-cli.
 set -u
+if [ "${2:-}" = +chat-messages-list ]; then
+  [[ "$3" = --as && "$4" = user ]] || exit 1
+  if IFS= read -r -t 1 unexpected; then exit 1; fi
+fi
 if [ "${1:-}" = im ] && [ "${2:-}" = +messages-send ]; then
   [[ "$3" = --as && "$4" = bot && "$5" = --chat-id && "$6" = oc_test &&
      "$7" = --file && "$8" = ./* && -f "$8" ]] || exit 1
@@ -63,13 +67,17 @@ if [ "$sub" = "api" ]; then
 fi
 
 if [ "$sub" = "download" ]; then
+  if [ -f "$LARK_MOCK_DIR/delay-download" ]; then sleep 2; fi
   name="${output:-att.bin}"
   if [ -f "${LARK_MOCK_DIR}/resource.bin" ]; then
     cp "${LARK_MOCK_DIR}/resource.bin" "$name" || exit 1
   else
     printf 'fake attachment bytes' > "$name" 2>/dev/null || true
   fi
-  printf '{"ok":true,"data":{"saved_path":"%s/%s"}}' "$PWD" "$name"
+  saved="$PWD/$name"
+  if [ -f "$LARK_MOCK_DIR/relative-result" ]; then saved="./$name"; fi
+  if [ -f "$LARK_MOCK_DIR/unrelated-result" ]; then saved="$LARK_MOCK_DIR/resource.bin"; fi
+  printf '{"ok":true,"data":{"saved_path":"%s"}}' "$saved"
   exit 0
 fi
 

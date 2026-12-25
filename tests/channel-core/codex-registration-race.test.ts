@@ -1,9 +1,10 @@
+import './fixtures/isolated-channel.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CodexRuntimeManager } from '../../channels/core/src/codex/runtime-manager.ts'
@@ -175,6 +176,22 @@ test('HTTP upgrade handoff survives Channel restart and only continues pending w
     assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','delivered'])
     assert.equal(snapshot().upgrade, undefined)
   } finally { await restored.stop() }
+})
+
+test('ACP releases the original generation if a switch cannot create a durable queue',async t=>{
+  const {manager,dir}=await fixture(t)
+  const name='synthetic-agy',id='original'
+  t.mock.method(AntigravityTarget,'discover',async()=>({id,cwd:dir,model:'gemini-test'}))
+  let frozen=false
+  t.mock.method(AntigravityTarget.prototype,'freeze',async()=>{frozen=true})
+  t.mock.method(AntigravityTarget.prototype,'unfreeze',async()=>{frozen=false})
+  await manager.registerAgy(name,'first')
+  const original=runtimeTargetOf(name)
+  writeFileSync(join(dir,'session-switches'),'not a directory')
+  await assert.rejects(manager.sessionSwitch(name,'begin',id,dir,'codex'))
+  assert.equal(frozen,false)
+  assert.equal(runtimeTargetOf(name),original)
+  assert.equal((await manager.sessionSwitch(name,'status') as any).held,false)
 })
 
 test('ACP heartbeat restores an interrupted handoff without replaying a stale turn', async t => {

@@ -440,6 +440,10 @@ for (const kind of ['telegram', 'lark', 'whatsapp']) test(kind + ' single main a
   runningMain(put)
   for (const health of ['healthy', 'stale', 'starting']) {
     const body = { ok: true, inbound_health: health, channels_online: { main: 1 }, channel_alive: { main: true } }
+    if (kind === 'lark') Object.assign(body,{
+      lark_groups_checked: 1, lark_groups_total: 2, lark_last_card_start:'fallback',
+      lark_last_file:'private-canary', lark_poll_issues:['authentication','storage','private-canary'],
+    })
     put('bin/curl', "#!/bin/sh\necho '" + JSON.stringify(body) + "'\n")
     const channel = call('channel', 'status', '--json')
     assert.deepEqual(JSON.parse(channel.stdout), body)
@@ -451,6 +455,12 @@ for (const kind of ['telegram', 'lark', 'whatsapp']) test(kind + ' single main a
     assert.match(status.stdout, new RegExp('inbound ' + health))
     const doctor = call('doctor')
     assert.match(doctor.stdout, new RegExp('inbound ' + health))
+    if (kind==='lark') for (const output of [doctor, status, call('channel','status')]) {
+      assert.match(output.stdout,/Lark: user polls=1\/2 last_card_start=fallback last_file=unknown/)
+      assert.match(output.stdout,/authentication: check user login/)
+      assert.match(output.stdout,/storage: check Lark state directory permissions and free space/)
+      assert.doesNotMatch(output.stdout,/private-canary/)
+    }
     assert.doesNotMatch(doctor.stdout, /private-canary|not running: first|ensures the daemon/)
   }
 })

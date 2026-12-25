@@ -30,6 +30,7 @@ import type { CodexRuntimeManager } from './codex/runtime-manager.ts'
 import { DeliveryFailure, runtimeFailureReason, runtimeTargetEntries, runtimeTargetOf, targetNames } from './targets.ts'
 import { SwitchBuffer } from './codex/switch-buffer.ts'
 import { inboxHealth } from './copyparty.ts'
+import { transfers } from './transfer.ts'
 
 export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeManager) {
   const app = express()
@@ -169,6 +170,20 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     await transport.handleRequest(req as any, res as any, req.body)
   })
 
+  const pausable = !!app.locals.privateSocket && ['telegram', 'lark'].includes(platform.name)
+  // Private transport only. No await between checking activity and fencing the
+  // next page. The PID prevents a delayed request from pausing the replacement.
+  if (pausable) app.post('/api/prepare-restart', (req, res) => {
+    const fields = platform.statusFields?.() ?? {}
+    const busy = runtimeTargetEntries().some(([,t]) =>
+      t.isBusy?.() !== false || ('state' in t && (t.state as any)?.held === true))
+    if (req.body?.pid !== process.pid || fields.pending_attachment_batches !== 0 ||
+        fields.pending_messages || busy || !transfers.pause()) {
+      res.status(409).json({ok: false})
+      return
+    }
+    res.json({ok: true, pid: process.pid})
+  })
   app.get('/api/status', async (_req, res) => {
     const attachments = await inboxHealth(targetNames())
     const sessionList = Array.from(sessionsById.values()).map(s => ({
@@ -216,6 +231,9 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       files_accepted_total: counters.filesAccepted,
       files_rejected_total: counters.filesRejected,
       files_unknown_total: counters.filesUnknown,
+      transfers_in_flight: transfers.count,
+      restart_guard: pausable,
+      intake_paused: transfers.paused,
       last_delivery_timing: runtimeManager?.lastDelivery,
       probe_evicted_total: probeEvictedTotal,
       probe_reconnect_triggered_total: probeReconnectTriggeredTotal,  // M6 self-heals fired
@@ -248,6 +266,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   })
 
   app.post('/api/runtimes/codex', async (req, res) => {
+    if (transfers.paused) { res.status(503).json({ok:false,error:'restart pending'}); return }
     if (!runtimeManager) { res.status(503).json({ ok: false, error: 'Codex runtime routing is unavailable' }); return }
     const rawName = String(req.body?.name ?? '')
     const name = sanitizeChannelName(rawName)
@@ -266,7 +285,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     try {
       const generation=req.body?.generation
       if(generation!==undefined&&(typeof generation!=='string'||!/^[a-f0-9-]{36}$/.test(generation))){res.status(400).json({ok:false});return}
-      await runtimeManager.register({ name, generation, cwd, endpoint: validEndpoint ? endpoint : undefined, socketPath: socketPath || undefined, threadId, threadPath: threadPath || undefined, allowUnpersistedThread })
+      await transfers.track(() => runtimeManager.register({ name, generation, cwd, endpoint: validEndpoint ? endpoint : undefined, socketPath: socketPath || undefined, threadId, threadPath: threadPath || undefined, allowUnpersistedThread }))
       res.json({ ok: true, name })
     } catch (error: any) {
       log(`Codex runtime registration failed (${name}): ${error?.message ?? error}`)
@@ -275,10 +294,13 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   })
 
   app.all('/api/runtimes/antigravity/:name', async(req,res)=>{
+    // Registration can resume a handoff or emit a verification button.
+    // The host retries automatically. Unregistration is still permitted.
+    if(req.method==='POST' && transfers.paused){res.status(503).json({ok:false,error:'restart pending'});return}
     const name=req.params.name,generation=req.body?.generation
     if(!runtimeManager||!/^[a-z0-9_-]{1,64}$/.test(name)||typeof generation!=='string'||!/^[a-f0-9-]{36}$/.test(generation)){res.status(400).json({ok:false});return}
     try{
-      if(req.method==='POST')await runtimeManager.registerAgy(name,generation)
+      if(req.method==='POST')await transfers.track(() => runtimeManager.registerAgy(name,generation))
       else if(req.method==='DELETE')await runtimeManager.unregisterAgy(name,generation)
       else {res.sendStatus(405);return}
       res.json({ok:true})
@@ -286,8 +308,11 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   })
   app.post(['/api/runtimes/codex/:name/session-switch','/api/runtimes/active/:name/session-switch'], async (req, res) => {
     if (!runtimeManager) { res.status(503).json({ ok: false }); return }
+    const action = String(req.body?.action ?? '')
+    if (action !== 'status' && transfers.paused) { res.status(503).json({ok:false,error:'restart pending'}); return }
     try {
-      const result = await runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), String(req.body?.action ?? ''), req.body?.thread_id, req.body?.cwd,req.body?.next_runtime,req.body?.hold_id)
+      const run = () => runtimeManager.sessionSwitch(sanitizeChannelName(req.params.name), action, req.body?.thread_id, req.body?.cwd,req.body?.next_runtime,req.body?.hold_id)
+      const result = await (action === 'status' ? run() : transfers.track(run))
       res.json({ ok: true, result })
     } catch (error: any) { res.status(409).json({ ok: false, error: error.message }) }
   })
@@ -302,6 +327,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   // Channel-owned turn, so the normal runtime event path sends the final answer
   // to Telegram/Lark. It is scoped to an already registered Codex target.
   app.post(['/api/runtimes/codex/:name/deliver','/api/runtimes/active/:name/deliver'], async (req, res) => {
+    if (transfers.paused) { res.status(503).json({ok:false,error:'restart pending'}); return }
     const name = sanitizeChannelName(req.params.name)
     const content = String(req.body?.content ?? '')
     const target = runtimeTargetOf(name)
@@ -310,7 +336,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       res.status(404).json({ ok: false, error: `Codex runtime target is not online: ${name}` }); return
     }
     try {
-      await target.deliver({ content, meta: { channel_name: name, routed_target: name, source: 'cron' } })
+      await transfers.track(() => target.deliver({ content, meta: { channel_name: name, routed_target: name, source: 'cron' } }))
       if (target instanceof SwitchBuffer) {
         res.status(202).json({ ok: false, name, delivery: 'queued', automatic_replay: false })
         return
@@ -333,6 +359,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
   // send (telegram bot / lark webhook) — the caller never picks a platform. Loopback-only
   // by virtue of the daemon binding 127.0.0.1 (same as /api/shutdown). NO LLM involved.
   app.post('/api/send', async (req, res) => {
+    if (transfers.paused) { res.status(503).json({ok:false,error:'restart pending'}); return }
     const { channel, target, text } = (req.body ?? {}) as { channel?: string; target?: string; text?: string }
     const ch = sanitizeChannelName(channel)
     const chatId = String(target ?? '')
@@ -341,7 +368,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
     const resolved = platform.resolveReplyTarget(chatId)
     if (!resolved) { res.status(403).json({ ok: false, error: `reply target not allowed: ${chatId}` }); return }
     const prefixed = `**[#${channelNumberOf(ch)}-${ch}]** ${body}`
-    const err = await platform.send(resolved, prefixed)
+    const err = await transfers.track(() => platform.send(resolved, prefixed)).catch(() => 'delivery unconfirmed')
     if (err) {
       counters.repliesFailed++
       log(`/api/send FAILED (ch=${ch} → ${resolved}): ${err}`)

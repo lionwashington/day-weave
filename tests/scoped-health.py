@@ -46,7 +46,8 @@ class Health(unittest.TestCase):
         self.addCleanup(t.join)
         self.addCleanup(server.shutdown)
         self.pids = dict(serve=101, mount=102, channel=103)
-        self.plan = SimpleNamespace(state=root, ops=root, env={}, backend="systemd",
+        self.plan = SimpleNamespace(root=root, config=root/"config", state=root, ops=root,
+                                    env={}, backend="systemd", kind="lark",
                                     jobs=dict.fromkeys(self.pids), port=lambda _: server.server_port,
                                     load_schedules=Mock())
         self.manager = Mock()
@@ -134,6 +135,16 @@ class Health(unittest.TestCase):
         self.assertEqual(self.report()[0], 0)
         self.manager.command.return_value = "start-two"
         self.assertNotEqual(self.report()[0], 0)
+
+    def test_user_poll_denial_is_not_a_wedged_channel(self):
+        self.data.update(ok=False, inbound_health="degraded", lark_poll_issues=["authentication"])
+        for _ in range(4):
+            with patch.object(runtime.sp, "run", self.run):
+                runtime.probe(self.plan, self.manager)
+            self.assertEqual(json.loads(self.file.read_text())["health"]["channel"],"lark-authentication")
+        self.manager.signal.assert_not_called()
+        self.data.update(ok=True, inbound_health="healthy", lark_poll_issues=[])
+        self.assertEqual(runtime.status(self.plan,"channel",103),"ready")
 
     def test_channel_generation_race(self):
         self.manager.pid.side_effect = [103, 104]

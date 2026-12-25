@@ -26,7 +26,7 @@ particular mate. All processes running as that identity can use it. Treat
 the service account as trusted to select its own **unprivileged** binaries.
 Release manifests check integrity, not the publisher's identity.
 
-## Full catalog grant (systemd only)
+## Full catalog grant (systemd and system LaunchDaemons)
 
 Choose this **instead** of the restricted grant below. This is a high-trust
 operator: every process under that UID can manage the target's installed KA
@@ -42,21 +42,38 @@ operates separately under the target account and cannot change the catalog.
    `ka services agent export ./review all OPERATOR_UID`. Save the instance
    identifier. No roles are inferred later: changes to the catalog, hashes or
    operator require another review. Only pre-existing v2 jobs are eligible.
-2. Have the administrator review and pin the script, service, two sockets and
-   release service template as in the limited enrollment below. Check command
+2. Have the administrator review and pin the script and all exported files
+   as in the limited enrollment below. Check command
    paths, environment, user, hashes, absence of overrides, names and owner.
    Compare against trusted source **outside** the target account. The agent
    must be root; the release service must be the non-root target. Do not
    execute a user-supplied unit as root without independent host review.
-3. Stop the prior broker and verify no active transaction, listeners or
-   release workers. Retain the old grant for rollback. Install reviewed
-   root-owned files in the same Linux directories as below. Verify with
+3. Stop the prior broker **and release endpoint** after verifying no active
+   transaction or workers. Retain the old grant for rollback. Install reviewed
+   root-owned files in the platform directories below. A limited grant stays
+   limited until explicitly replaced. Do not mix a new broker and old worker.
+4. **Linux:** install the service, both sockets and release template. Verify with
    `systemd-analyze verify`, reload systemd and enable/start the exact
    `.agent.socket` and `.release.socket` units. No need to enable the
    release template. No application or timer restart required for enrollment.
-   Use both accounts' status previews and verify no reverse grant. To revoke,
-   stop and disable the sockets and broker, wait for in-flight work, remove
-   only the verified new files, reload and restore any prior enrollment.
+5. **macOS:** install the hash-named broker under `/Library/DayWeave` and
+   both `INSTANCE.agent.plist` and `INSTANCE.release.plist` (keep the complete
+   exported filenames) under `/Library/LaunchDaemons`. Validate both with
+   `plutil -lint` and compare hashes to the reviewed export. Bootstrap each
+   using `launchctl bootstrap system PLIST_PATH`. The agent runs as root;
+   the release job uses the target's Python, UID and service PATH. The latter
+   must be a working non-root interpreter for the installed KA runtime.
+   launchd listens at `/private/var/run/day-weave.INSTANCE.release.sock`
+   (operator UID, mode 0600). One request activates an unprivileged worker;
+   it retrieves the listener with `launch_activate_socket`, accepts once,
+   verifies the connecting UID and exits after the transaction. An idle
+   release job with no PID is normal. Missing socket, wrong ownership, wrong
+   peer or unsupported activation fails closed; no TCP, sudo or login fallback.
+6. Use both accounts' previews and verify no reverse grant. To revoke, drain
+   active transactions, disable both sockets and the broker on systemd or
+   `launchctl bootout system/LABEL` for **both** release and agent on macOS.
+   Verify both listeners are gone before removing those exact definitions.
+   Reload where required and restore the retained prior enrollment if needed.
 
 Examples (preview only; append `--execute` to change state):
 
@@ -78,9 +95,17 @@ ka services agent upgrade channel --when-idle
   Restore storage before Workshop. Never count a PID as business success.
 - Jobs: probe, recover, job.NAME. Start submits a single invocation without
   waiting for completion. Inspect job history. Stop targets a running PID.
-  Never restart a job implicitly. Prefix with `timer.` to control scheduling
-  without terminating an invocation. Timers are not disabled across reboots.
-  Both the timer and the triggered service must match the enrollment.
+  Never restart a job implicitly. Prefix with `timer.` to control scheduling.
+  A stop is not a persistent boot disable. On Linux both unit digests must
+  match; `reset-failed` is systemd-only.
+- On macOS a logical timer and its invocation pin **the same** plist.
+  Timer status means loaded, task status means a live verified PID. Start
+  an invocation with plain kickstart (no kill); stop sends SIGTERM without
+  removing the schedule. A paused timer must be explicitly started before
+  manual invocation. Timer stop uses bootout only when idle, timer start
+  uses bootstrap, and timer restart is rejected. Avoid the trigger instant:
+  launchd does not offer atomic check-and-unload. Calendar jobs do not run
+  on bootstrap; maintenance probe/recover retain their RunAtLoad semantics.
 - Upgrades: run from a trusted, clean local main containing fetched origin/main
   with locked dependencies installed. No periodic Git pull. Only Channel and
   KB are versioned. Build into a private temporary home. Only the manifest
@@ -89,8 +114,13 @@ ka services agent upgrade channel --when-idle
   Target verifies its own deployment, old manifest and entrypoints. It needs
   idle Channel telemetry for Channel upgrades. Use `--when-idle` for your
   own Channel; a queued operation is not a completed release. Target state
-  is recorded under `state/service-deployment/release-ROLE.json`; rollback
-  selects the retained prior generation. Failed readiness after a confirmed
+  is recorded under `$KA_STATE_DIR/service-deployment/release-ROLE.json`. The
+  installer's separate checkout receipt, when present, stays at
+  `$KA_HOME/state/production-source.json` even with a custom state directory. Rollback
+  selects the retained prior generation. A subsequent verified targeted
+  `agent apply` also advances existing fleet history after readiness, keeping
+  the previously active generation as the rollback target. A mismatch blocks
+  activation; do not overwrite history manually. Failed readiness after a confirmed
   switch attempts one recovery. A lost reply or unconfirmed switch leaves
   `pending.json` for reconciliation, never an automatic destructive retry.
   Do not interleave the legacy installer with a fleet transaction.
@@ -173,8 +203,42 @@ Channel names must return. Verify an actual message separately.
 
 `--when-idle` starts a single unprivileged waiter for the selected generation,
 not a permanent timer. It waits up to ten minutes for two idle observations
-then acquires the deployment lock and rechecks. No forced interrupt, atomic
-exclusion of new incoming turns or guaranteed delivery of a queued action.
+then acquires the deployment lock and rechecks. The agent checks pending
+attachment batches, queued messages, active transfers, busy and held mates.
+On updated private Telegram and Lark daemons a final PID-bound check also
+pauses consumption of new poll results before cursor advancement for up to
+30 seconds, until process replacement or expiry. While held, Channel rejects
+new automation deliveries, hook repair sends, runtime registrations, mutating session switches,
+MCP `reply` (including file staging) and `send_to_channel`. Status and roster
+queries still work. In-flight calls and detached runtime turns block the
+reservation. Registrars retry; unregistering remains possible. An abandoned
+reservation expires automatically. With updated components, slow handoffs
+are refused before submitting a stop/restart: the worker, operator's pin
+lookup and broker's native identity check each have an 8-second budget.
+This is not a deadline on service startup or an atomic OS-wide lock. A stall
+after the journal was written requires reconciliation. This does not
+pause remote senders, other tools or the WhatsApp event stream. Legacy installations
+use available activity counters only. This is not exactly-once delivery.
+Direct other-account lifecycle controls remain native-only; full catalog
+upgrades run the checks under the target UID. Drain manually for host actions.
+
+For Lark, the first user poll runs immediately even with a long configured
+interval. A known user authorization failure blocks a fleet upgrade before
+switching; `ka doctor` distinguishes user polling from bot card/file attempts.
+The watchdog does not kill a responsive process for a provider denial.
+An explicit fleet `rollback channel` may recover a responsive `stale` or
+`degraded` poller. The current PID, pinned unit, retained generation, idle
+telemetry and reservation (where supported) are still required. This exception
+does not cover known Lark authentication/permission denials, an unresponsive
+or foreign service, a new upgrade, or KB. Success still requires readiness
+and the original live roster after rollback.
+If a new build fails readiness, the agent attempts at most one rollback;
+it will not knowingly restart a busy responding replacement. A rollback
+is not verified until the prior build is healthy and the roster returns.
+After confirmed recovery from a failed fleet upgrade, only that worker's
+freshly received candidate is returned to temporary storage for cleanup.
+Explicit rollback never consumes a retained generation. Unconfirmed recovery
+keeps the candidate and journal for inspection.
 Check deferred status and timestamp; queued is not activated. In particular
 a reboot can terminate the waiter. A crash or ambiguous receipt during
 activation leaves `state/service-deployment/pending.json`: inspect the native

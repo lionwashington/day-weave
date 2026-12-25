@@ -4,6 +4,7 @@
 import {useInbox,publish,releaseDownloads} from './copyparty.ts'
 import { log } from './log.ts'
 import { counters } from './counters.ts'
+import { transfers } from './transfer.ts'
 import { type Session, sessionsOf, allSessions, resolveTargetToName } from './sessions.ts'
 import { resolveTargetList } from './routing.ts'
 import type { Platform } from './platform.ts'
@@ -74,7 +75,7 @@ export async function dispatch(
 
   log(`dispatch → "${targetName}" [${targets.length} sess] (${content.length} chars)`)
   counters.dispatches++
-  await fanout(targets, content, metaBase, targetName)
+  if (!await fanout(targets, content, metaBase, targetName)) return
 
   // Lightweight delivery ACK (platform-optional, fire-and-forget): the message
   // reached ≥1 live session. Only on the inbound path (this fn); CC↔CC calls
@@ -119,8 +120,7 @@ async function route(platform:Platform,rawTargets:string[],content:string,metaBa
         return
       }
     }
-    await deliverToTarget(name,content,attachmentMeta(metaBase,files),routed,files)
-    sent.push(name)
+    if (await deliverToTarget(name,content,attachmentMeta(metaBase,files),routed,files)) sent.push(name)
   }
   // Sticky-routing escape hatch: a bare owner message with no remembered target
   // (first ever, or after the last target went away) arrives as an EMPTY list.
@@ -207,9 +207,10 @@ export async function deliverToTarget(
   metaBase: Record<string, unknown>,
   routedTarget: string,
   attachments: RuntimeAttachment[] = [],
-): Promise<void> {
+): Promise<boolean> {
   const sessions = sessionsOf(name)
   const runtime = runtimeTargetOf(name)
+  let submitted = false
   const normalizedMeta = Object.fromEntries(
     Object.entries({ ...metaBase, channel_name: name, routed_target: routedTarget })
       .map(([key, value]) => [key, String(value)]),
@@ -218,10 +219,20 @@ export async function deliverToTarget(
     const message = attachments.length
       ? { content, meta: normalizedMeta, attachments }
       : { content, meta: normalizedMeta }
-    void runtime.deliver(message)
-      .catch(error => log(`runtime delivery failed for ${name}: ${runtimeFailureReason(error)}`))
+    // Dispatch does not await the model turn. Keep the reservation guard
+    // active until the runtime finishes even if its busy flag lags.
+    void transfers.track(async () => {
+      const work = runtime.deliver(message)
+      submitted = true
+      try { await work }
+      catch (error) { submitted = false; throw error }
+    }).catch(error => log(`runtime delivery failed for ${name}: ${runtimeFailureReason(error)}`))
+    // Observe an immediate rejection (e.g. a failed switch-buffer write).
+    // A queued turn can run for hours and is NOT a completion receipt.
+    await Promise.resolve()
   }
-  if (sessions.length) await fanout(sessions, content, metaBase, routedTarget)
+  if (sessions.length && await fanout(sessions, content, metaBase, routedTarget)) return true
+  return submitted
 }
 
 // Deliver one notification to every session in `targets`, in PARALLEL with a
@@ -235,8 +246,9 @@ export async function fanout(
   content: string,
   metaBase: Record<string, unknown>,
   targetName: string,
-): Promise<void> {
-  await Promise.allSettled(targets.map(async sess => {
+): Promise<boolean> {
+  const results = await Promise.all(targets.map(async sess => {
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
         sess.server.notification({
@@ -249,11 +261,17 @@ export async function fanout(
             ),
           },
         }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('notify timeout 5s')), 5000)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('notify timeout 5s')), 5000)
+        }),
       ])
-    } catch (e: any) {
-      log(`notification failed for ${sess.name} (probe loop will reap): ${e?.message ?? e}`)
+      return true
+    } catch {
+      log(`notification unconfirmed for ${sess.name} (probe loop will reap)`)
+      return false
+    } finally {
+      clearTimeout(timer)
     }
   }))
+  return results.some(Boolean)
 }

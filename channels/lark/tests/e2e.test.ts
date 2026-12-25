@@ -5,7 +5,7 @@
 // Run: node --experimental-strip-types --test tests/e2e.test.ts
 import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   startMockWebhook, startDaemon, connectClient, ownerMsg, waitFor,
@@ -52,13 +52,33 @@ test('status exposes the pending attachment batch count', async () => {
   const status: any = await fetch(`${daemon.baseUrl}/api/status`).then(response => response.json())
   assert.equal(status.ok, true)
   assert.equal(status.pending_attachment_batches, 0)
+  assert.equal(status.restart_guard, false)
+  assert.equal((await fetch(daemon.baseUrl+'/api/prepare-restart',{method:'POST'})).status,404)
+})
+
+test('slow group schedules make a first noninteractive user poll immediately', async () => {
+  const probe = await startDaemon({webhookUrl:webhook.url,chatId:CHAT,pollIntervalSeconds:180})
+  try {
+    for (let n=0; n<60; n++) {
+      const d:any = await (await fetch(probe.baseUrl+'/api/status')).json()
+      if (d.inbound_health==='healthy') {
+        assert.equal(d.lark_groups_checked,1)
+        assert.equal(d.lark_last_card_start,'untested')
+        assert.equal(d.lark_last_file,'untested')
+        return
+      }
+      await new Promise(r=>setTimeout(r,100))
+    }
+    assert.fail('first poll blocked on configured interval')
+  } finally { await probe.stop() }
 })
 
 test('CLI errors are not successful polls; a later valid empty page recovers', async () => {
   const probe = await startDaemon({ webhookUrl: webhook.url, chatId: CHAT, pollIntervalSeconds: 1 })
   try {
     const read = async () => (await fetch(probe.baseUrl + '/api/status')).json() as Promise<any>
-    writeFileSync(join(probe.mockDir, CHAT+'.json'), '{"ok":false}')
+    const page = join(probe.mockDir, CHAT+'.json')
+    writeFileSync(page,'{"ok":false}')
     const until = async (health: string) => {
       const deadline = Date.now()+15000
       while (Date.now()<deadline) {
@@ -71,9 +91,18 @@ test('CLI errors are not successful polls; a later valid empty page recovers', a
     const bad = await until('degraded')
     assert.equal(bad.ok,false)
     assert.ok(bad.poll_errors_total>=3)
+    assert.deepEqual(bad.lark_poll_issues,['poll_failed'])
+    writeFileSync(page,'{"ok":false,"error":{"message":"keychain locked fixture-private"}}')
+    for(let i=0;i<80 && (await read()).lark_poll_issues[0]!=='authentication';i++) {
+      await new Promise(r=>setTimeout(r,100))
+    }
+    const denied = await read()
+    assert.deepEqual(denied.lark_poll_issues,['authentication'])
+    assert.doesNotMatch(JSON.stringify(denied),/fixture-private/)
     probe.pushMessages(CHAT,[])
     const recovered = await until('healthy')
     assert.equal(recovered.ok,true)
+    assert.deepEqual(recovered.lark_poll_issues,[])
     assert.notEqual(recovered.last_poll_at,bad.last_poll_at)
   } finally { await probe.stop() }
 })
@@ -145,11 +174,23 @@ describe('inbound attachments', () => {
     // establish it with an explicit `to main:` text first.
     daemon.pushMessages(CHAT, [ownerMsg({ mid: 'm-img-pre', text: 'to main: pics incoming', createTime: nextTime(), selfOpenId: SELF })])
     await waitFor(() => main.received.some(r => r.content === 'pics incoming'), 5000)
+    const delay = join(daemon.mockDir,'delay-download')
+    writeFileSync(delay,'')
     daemon.pushMessages(CHAT, [{
       message_id: 'm-img', create_time: nextTime(),
       sender: { id: SELF, sender_type: 'user', name: 'Owner' },
       msg_type: 'image', content: '[Image: img_test_abc123]',
     }])
+    const seen = new Set<string>()
+    try {
+      for(let n=0;n<100 && !seen.has('download');n++) {
+        const status:any = await (await fetch(daemon.baseUrl+'/api/status')).json()
+        if(status.pending_attachment_batches===1 && !status.transfers_in_flight) seen.add('batch')
+        if(seen.has('batch') && status.transfers_in_flight===1 && status.pending_attachment_batches===1) seen.add('download')
+        await new Promise(r=>setTimeout(r,100))
+      }
+      assert.deepEqual([...seen],['batch','download'])
+    } finally { unlinkSync(delay) }
     const ok = await waitFor(() => main.received.some(r => r.meta.attachment_path), ATTACHMENT_WAIT_MS)
     assert.ok(ok, 'main should receive a message carrying meta.attachment_path')
     const got = main.received.find(r => r.meta.attachment_path)!
@@ -201,6 +242,28 @@ describe('inbound attachments', () => {
     assert.ok(await waitFor(() => main.received.filter(r => r.meta.message_id?.startsWith('m-scope-')).length === 2, ATTACHMENT_WAIT_MS))
     assert.equal(main.received.some(r => r.meta.batch_id?.includes('m-scope-')), false)
   })
+})
+
+test('a cross-page album over the inbox limit gives one actionable notice and preserves the following text', async()=>{
+  const hook=await startMockWebhook()
+  const d=await startDaemon({webhookUrl:hook.url,inboxConfig:'{}',pollIntervalSeconds:1,
+    initialState:{last_target_by_chat:{[CHAT]:'main'}}})
+  let client: ChannelClient|undefined
+  try{
+    client=await connectClient(d.baseUrl,'main')
+    const time=nextTime()
+    const image=(pos:number)=>({message_id:'over-'+pos,create_time:time,message_position:String(pos),
+      sender:{id:SELF,sender_type:'user',name:'Owner'},msg_type:'image',content:'[Image: img_over_'+pos+']'})
+    d.pushMessages(CHAT,Array.from({length:20},(_,i)=>image(i+1)))
+    const status=()=>fetch(d.baseUrl+'/api/status').then(r=>r.json())
+    assert.ok(await waitFor(async()=>(await status()).pending_attachment_batches===1))
+    d.pushMessages(CHAT,[image(21),{...ownerMsg({mid:'next',text:'after limit',createTime:time}),message_position:'22'}])
+    assert.ok(await waitFor(()=>client!.received.some(n=>n.meta.message_id==='next')))
+    assert.deepEqual(client.received.map(r=>r.meta.message_id),['next'])
+    assert.equal(hook.sent().length,1)
+    assert.match(hook.sent()[0].text,/21.*20/)
+    assert.equal((await status()).pending_attachment_batches,0)
+  }finally{await client?.close();await d.stop();await hook.close()}
 })
 
 test('persisted Lark image burst survives restart and waits for a target', async () => {

@@ -31,7 +31,10 @@ def work(candidate, fd):
             pid = lookup(plan.backend, preview["instance"], "channel")
             check(pid == preview["pid"])
             try:
-                roster(plan, pid)
+                if preview["action"] == "rollback":
+                    roster(plan, pid, recovering=True)
+                else:
+                    roster(plan, pid)
             except DeploymentError:
                 samples = 0
                 continue

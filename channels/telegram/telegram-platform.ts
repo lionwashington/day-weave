@@ -15,12 +15,13 @@
  * they only send/receive via MCP. The entry point (channel-core/main.ts) wires
  * this platform into runChannelDaemon().
  */
-import {downloadOriginal} from '../core/src/copyparty.ts'
+import {downloadOriginal, releaseDownloads} from '../core/src/copyparty.ts'
+import { transfers } from '../core/src/transfer.ts'
 import { Bot, InputFile } from 'grammy'
 import {verificationUrl} from '../../workshop/ops/runtimes/antigravity/verification-url.mjs'
 import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'fs'
 import { open, rename, unlink, lstat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { join, dirname } from 'path'
@@ -108,20 +109,41 @@ function loadConfig(): Config {
 
 function loadState(): State {
   const empty: State = { offset: 0, channel_numbers: {}, next_channel_number: 1 }
-  if (!existsSync(STATE_PATH)) return empty
   try {
     const s = JSON.parse(readFileSync(STATE_PATH, 'utf-8')) as State
-    if (typeof s.offset !== 'number') s.offset = 0
-    if (!s.channel_numbers) s.channel_numbers = {}
-    if (!s.next_channel_number) s.next_channel_number = 1
-    return s
-  } catch { return empty }
+    if (!Number.isSafeInteger(s?.offset) || s.offset < 0 ||
+        (s.last_target !== undefined && typeof s.last_target !== 'string') ||
+        (s.pending_media_groups !== undefined && (!s.pending_media_groups ||
+         typeof s.pending_media_groups !== 'object' || Array.isArray(s.pending_media_groups)))) throw Error()
+    const seen = new Set<number>()
+    for (const [key, group] of Object.entries(s.pending_media_groups ?? {})) {
+      if (!Array.isArray(group?.updates) || !group.updates.length) throw Error()
+      for (const u of group.updates) {
+        const msg = u?.message
+        const album = String(msg?.media_group_id ?? '')
+        if (!Number.isSafeInteger(u?.update_id) || u.update_id < 0 || u.update_id >= s.offset ||
+            seen.has(u.update_id) || !album || msg?.from?.id !== Number(cfg.owner_chat_id) ||
+            key !== String(msg.chat?.id ?? cfg.owner_chat_id)+':'+album ||
+            (group.mediaGroupId !== undefined && group.mediaGroupId !== album) || !extractAttachment(msg)) throw Error()
+        seen.add(u.update_id)
+      }
+    }
+    return { ...empty, ...s }
+  } catch (err:any) {
+    if (err?.code === 'ENOENT') return empty
+    throw Error('Cannot verify Telegram state; inspect the existing cursor and pending albums before restarting.')
+  }
 }
 
 function saveState(state: State): void {
-  const temporary = `${STATE_PATH}.tmp-${process.pid}`
-  writeFileSync(temporary, JSON.stringify(state, null, 2), { mode: 0o600 })
-  renameSync(temporary, STATE_PATH)
+  const temporary = STATE_PATH+'.tmp-'+randomUUID()
+  try {
+    writeFileSync(temporary, JSON.stringify(state, null, 2), { mode: 0o600, flag:'wx' })
+    renameSync(temporary, STATE_PATH)
+  } catch (err:any) {
+    if (err?.code !== 'EEXIST') try { unlinkSync(temporary) } catch {}
+    throw err
+  }
 }
 
 // Do not acknowledge an update to Telegram if the durable offset write failed.
@@ -148,7 +170,7 @@ let lastProgress = Date.now()
 function inboundHealth() {
   const staleMs = Math.max(30_000, cfg.poll_timeout * 1000, cfg.poll_hard_timeout_ms) + 15_000
   if (Date.now() - lastProgress > staleMs) return 'stale'
-  if (inboundFailed) return 'degraded'
+  if (inboundFailed || failedGroups.size) return 'degraded'
   return lastPollAt ? 'healthy' : 'starting'
 }
 let running = true
@@ -156,6 +178,10 @@ let running = true
 let inboundDispatch: InboundDispatch
 const mediaGroupTimers = new Map<string, NodeJS.Timeout>()
 const mediaGroupFlushes = new Map<string, Promise<void>>()
+// If final cursor persistence fails, retry that write without resubmitting
+// an already dispatched snapshot. New members may join the same group meanwhile.
+const completedGroups = new Map<string, Set<number>>()
+const failedGroups = new Set<string>()
 const MEDIA_GROUP_SETTLE_MS = 1000
 
 // ─────────────────────────── outbound: Telegram sendMessage (B2) ────────────────
@@ -343,10 +369,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
 }
 
-// Handle a single Telegram update. Returns 'stop' when delivery must be deferred
-// for replay (owner message but no MCP session) — the caller breaks the batch
-// WITHOUT advancing the offset, so the message is re-fetched on reconnect.
-async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Promise<void> {
+class AlbumRouteSaveError extends Error {}
+
+// False means a durable album is still waiting for a consumer. Never infer
+// that dispatch is safe to replay from an arbitrary downstream error.
+async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Promise<boolean> {
   const orderedUpdates = [...updates].sort((a, b) => Number(a.update_id) - Number(b.update_id))
   const messages = orderedUpdates.map(u => u.message)
   const routingMessage = messages.find(msg => msg?.text || msg?.caption) ?? messages[0]
@@ -360,7 +387,8 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
     commitUpdate(orderedUpdates[0].update_id, { last_target: sticky.lastTarget })
   } else if (sticky.lastTarget !== state.last_target) {
     const next = { ...state, last_target: sticky.lastTarget }
-    saveState(next)
+    try { saveState(next) }
+    catch { throw new AlbumRouteSaveError('Telegram album route write failed') }
     state = next
   }
 
@@ -377,6 +405,10 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
     return path ? { path, kind: attachment.kind, messageId: String(u.message?.message_id ?? '') } : null
   }))
   const attachments = downloaded.filter((item): item is NonNullable<typeof item> => item !== null)
+  if (mediaGroupId && totalTargetCount() === 0) {
+    await releaseDownloads(attachments)
+    return false
+  }
   const failed = refs.length - attachments.length
   if (!content && refs.length) content = refs.length > 1
     ? `[${refs.every(r=>r.attachment.kind==='photo')?'images':'attachments'}: ${refs.length}]`
@@ -394,6 +426,7 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
     ts: first.date,
     ...(mediaGroupId ? { media_group_id: mediaGroupId, batch_id: `telegram:${first.chat?.id}:${mediaGroupId}` } : {}),
   }, attachments)
+  return true
 }
 
 function flushMediaGroup(groupKey: string): Promise<void> {
@@ -408,21 +441,34 @@ function flushMediaGroup(groupKey: string): Promise<void> {
   // Snapshot the members accepted by this flush. A later getUpdates response can
   // append another member with the same media_group_id while attachment downloads
   // are in flight; removing the whole group on completion would silently lose it.
-  const snapshot = [...pending.updates]
-  const deliveredIds = new Set(snapshot.map(update => update.update_id))
-  log(`media group flush: ${snapshot.length} item(s)`)
-  const flush = deliverTelegramGroup(snapshot, mediaGroupId).then(() => {
-    const current = state.pending_media_groups?.[groupKey]
-    if (!current) return
-    current.updates = current.updates.filter(update => !deliveredIds.has(update.update_id))
-    if (current.updates.length === 0) {
-      delete state.pending_media_groups?.[groupKey]
-    } else {
-      // The late members could not join a turn that has already started, but
-      // they remain durable and are flushed as the next ordered delivery.
-      scheduleMediaGroup(groupKey)
+  const flush = transfers.track(async () => {
+    let deliveredIds = completedGroups.get(groupKey)
+    if (!deliveredIds) {
+      const snapshot = [...pending.updates]
+      log(`media group flush: ${snapshot.length} item(s)`)
+      if (!await deliverTelegramGroup(snapshot, mediaGroupId)) {
+        failedGroups.delete(groupKey)
+        scheduleMediaGroup(groupKey)
+        return
+      }
+      deliveredIds = new Set<number>(snapshot.map(update => update.update_id))
+      completedGroups.set(groupKey, deliveredIds)
     }
-    saveState(state)
+    const groups = { ...state.pending_media_groups }
+    const current = groups[groupKey]
+    const remaining = current.updates.filter(update => !deliveredIds.has(update.update_id))
+    if (remaining.length) groups[groupKey] = { ...current, updates: remaining }
+    else delete groups[groupKey]
+    const next = { ...state, pending_media_groups: groups }
+    saveState(next)
+    state = next
+    completedGroups.delete(groupKey)
+    failedGroups.delete(groupKey)
+    if (remaining.length) scheduleMediaGroup(groupKey)
+  }).catch(error => {
+    failedGroups.add(groupKey)
+    if (completedGroups.has(groupKey) || error instanceof AlbumRouteSaveError) scheduleMediaGroup(groupKey)
+    throw error
   }).finally(() => mediaGroupFlushes.delete(groupKey))
   mediaGroupFlushes.set(groupKey, flush)
   return flush
@@ -436,7 +482,7 @@ function scheduleMediaGroup(groupKey: string): void {
     if (!state.pending_media_groups?.[groupKey]) return
     // A restored batch may be scheduled before the runtime target reconnects.
     // Keep it durable instead of consuming it into the core's no-target prompt.
-    if (totalTargetCount() === 0) {
+    if (transfers.paused || (!completedGroups.has(groupKey) && totalTargetCount() === 0)) {
       scheduleMediaGroup(groupKey)
       return
     }
@@ -483,7 +529,12 @@ async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
   // older groups first so the debounce timer cannot reorder the owner's input.
   for (const pendingKey of Object.keys(state.pending_media_groups ?? {})) {
     if (pendingKey === groupKey) continue
-    await flushMediaGroup(pendingKey)
+    // Waiting for an in-flight snapshot need not drain the group. A late
+    // member must still use the OLD sticky route before processing this update.
+    while (state.pending_media_groups?.[pendingKey]) {
+      if (totalTargetCount() === 0) return 'stop'
+      await flushMediaGroup(pendingKey)
+    }
   }
 
   // B4 dedup truth: advance + persist the offset BEFORE delivery, so a crash or
@@ -530,7 +581,9 @@ async function pollLoop(): Promise<void> {
       if (updates.length > 0) log(`getUpdates: ${updates.length} update(s); next offset=${state.offset}`)
       let deferred = false
       for (const u of updates) {
-        const r = await handleUpdate(u)
+        // Leave the update unacknowledged for this or the replacement poller.
+        if (transfers.paused) { deferred = true; break }
+        const r = await transfers.track(() => handleUpdate(u))
         lastProgress = Date.now()
         if (r === 'stop') { deferred = true; break }
       }
@@ -680,6 +733,7 @@ export const telegramPlatform: Platform = {
       last_poll_at: lastPollAt,
       offset: state.offset,
       pending_attachment_batches: Object.keys(state.pending_media_groups ?? {}).length,
+      failed_attachment_batches: failedGroups.size,
     }
   },
   isSelf(msg: any): boolean {
@@ -738,9 +792,9 @@ export function initTelegram() {
       numbers: state.channel_numbers ?? {},
       next: state.next_channel_number ?? 1,
       persist: (numbers: Record<string, number>, next: number) => {
-        state.channel_numbers = numbers
-        state.next_channel_number = next
-        saveState(state)
+        const updated = { ...state, channel_numbers:numbers, next_channel_number:next }
+        saveState(updated)
+        state = updated
       },
     },
     codex: {

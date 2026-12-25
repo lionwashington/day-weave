@@ -19,8 +19,8 @@ channels:
     port: 9875                  # local legacy transport, not a public webhook
   lark:
     port: 9876
-    poll_interval_seconds: 1    # base poll tick (seconds)
-    page_size: 10               # lark-cli chat-messages-list page size
+    poll_interval_seconds: 1    # default for groups without an override (seconds)
+    page_size: 10               # lark-cli chat-messages-list page size (1–100)
     lark_cli_bin: lark-cli      # lark-cli binary (path or $PATH name)
 
 # Runtime state is shared by components; KB enablement stays in the host profile.

@@ -1,9 +1,31 @@
+import './fixtures/isolated-channel.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SwitchBuffer } from '../../channels/core/src/codex/switch-buffer.ts'
+test('journal write errors cannot resurrect a rejected message or release an uncommitted hold',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'switch-writes-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const buffer=new SwitchBuffer('mate',join(dir,'mate.json'))
+  const save=buffer.save.bind(buffer)
+  buffer.save=()=>{throw Error('disk full')}
+  await assert.rejects(buffer.deliver({content:'rejected',meta:{}}),/disk full/)
+  buffer.save=save
+  await buffer.deliver({content:'accepted',meta:{}})
+  const seen:string[]=[]
+  const target={name:'mate',runtime:'codex',deliver:async(m:any)=>{seen.push(m.content)}}
+  buffer.save=()=>{throw Error('disk full')}
+  await assert.rejects(buffer.drain(target),/disk full/)
+  assert.equal(buffer.state.entries[0].status,'pending')
+  buffer.save=()=>{if(!buffer.state.held)throw Error('disk full');save()}
+  await assert.rejects(buffer.drain(target),/disk full/)
+  assert.equal(buffer.state.held,true)
+  buffer.save=save
+  await buffer.drain(target)
+  assert.deepEqual(seen,['accepted'])
+})
 test('a restarted drain marks in-flight uncertain, retains pending on ownership loss and never replays the uncertain entry',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'switch-fences-'))
   try{

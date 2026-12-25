@@ -109,17 +109,31 @@ export function initNumbering(
   next: number,
   persist: (numbers: Record<string, number>, next: number) => void,
 ): void {
-  _numbers = numbers ?? {}
-  _next = next || 1
+  // Older snapshots can contain assignments without the matching counter.
+  // Never silently reuse a number for a different mate.
+  const assigned = new Set<number>()
+  let cursor = next ?? 1
+  if (!Number.isSafeInteger(cursor) || cursor < 1 || !numbers ||
+      typeof numbers !== 'object' || Array.isArray(numbers)) throw Error('Invalid channel numbering')
+  for (const n of Object.values(numbers)) {
+    if (!Number.isSafeInteger(n) || n < 1 || assigned.has(n)) throw Error('Invalid channel numbering')
+    assigned.add(n)
+    cursor = Math.max(cursor, n + 1)
+  }
+  _numbers = { ...numbers }
+  _next = cursor
   _persist = persist
 }
 
 export function channelNumberOf(name: string): number {
-  if (_numbers[name] != null) return _numbers[name]
+  if (Object.hasOwn(_numbers,name)) return _numbers[name]
   const n = _next
-  _numbers[name] = n
+  if (!Number.isSafeInteger(n + 1)) throw Error('Channel numbering exhausted')
+  const numbers = { ..._numbers, [name]: n }
+  // Keep the last committed map visible if the platform rejects a write.
+  _persist(numbers, n + 1)
+  _numbers = numbers
   _next = n + 1
-  _persist(_numbers, _next)
   return n
 }
 

@@ -100,6 +100,7 @@ case "$VERB" in
             exit "$health_rc"
         fi
         ka_whatsapp_status "$KIND" "$resp"
+        ka_lark_status "$KIND" "$resp"
         # Never dump a private response on a human-readable parse failure.
         # JSON is passed via env (the heredoc owns stdin, so it can't be piped in).
         INBOUND="$inbound" RESP="$resp" python3 -I - <<'PY' 2>/dev/null || { log_warn "Invalid Channel status response"; exit 1; }
@@ -116,7 +117,8 @@ if 'attachments' in d:
 def numeric(fields, keys):
     return " ".join(f"{k}={fields[k]}" for k in keys if type(fields.get(k)) is int and 0 <= fields[k] < 2**53)
 if 'files_accepted_total' in d:
-    print("  originals:", numeric(d, ('files_accepted_total','files_rejected_total','files_unknown_total')))
+    print("  originals:", numeric(d, ('files_accepted_total','files_rejected_total','files_unknown_total',
+                                    'pending_attachment_batches','transfers_in_flight')))
 for field, keys in [('last_intake_timing', ('queue_ms','ready_ms','media_ms')),
                     ('last_delivery_timing', ('ack_ms','queue_ms','first_text_ms','runtime_ms','delivery_ms'))]:
     if isinstance(d.get(field), dict):

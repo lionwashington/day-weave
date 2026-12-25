@@ -81,8 +81,8 @@ the first chunk; finalization sends any remaining chunks as follow-up messages.
 A single `pollLoop()`: a `bot.api.getUpdates({ offset, timeout: poll_timeout, allowed_updates: ['message'] })` long-poll loop (not per-group). Each update goes through `handleUpdate`:
 
 1. **owner-only filter + empty-message discard**: a deliverable message must have `from.id === OWNER_ID` and carry text **or** one of the attachment types. Everything else → advance the offset (acked) but do not deliver. This prevents prompt injection.
-2. **replay semantics (don't advance offset when there are no sessions)**: `sessionsById.size === 0` → do not advance the offset and `break` the batch (`'stop'`), so messages sent while the user was offline are replayed once a CC reconnects.
-3. **offset is the single source of truth for dedup**: **before** delivering, set `state.offset = update_id + 1` + `saveState`. A crash or session churn after delivery will not re-deliver the same `update_id`.
+2. **No registered targets**: `totalTargetCount() === 0` → defer owner messages without advancing the offset. Poll again when targets reconnect.
+3. **Commit before acknowledging**: write the offset with the sticky route (standalone) or pending album members (media group). Existing unreadable state, malformed cursors or saved albums that do not match the configured owner stop startup; inspect the private state instead of resetting it. See [album recovery and replay boundaries](../../MULTI_ATTACHMENT_BATCHING.md).
 4. **routing-prefix parse** `parseRoutingPrefix(text || caption)` → **sticky routing** `applyStickyRouting(parsed, last_target)`:
    - Accepts the prefix `to` (case-insensitive) or `2` (homophone); the target may be a channel name or a **number**, or a **comma-separated list** (multi-target); the colon `:`/`：` is optional.
    - prefix + colon → explicit targeting (routes even if the target is offline, to give feedback).
@@ -244,6 +244,7 @@ A CC has [two] independent connections to the daemon: ① the **tool client** (P
 
 - Stable numbers are persisted in `state.json`'s `channel_numbers` (`name → number`) + `next_channel_number`.
 - `channelNumberOf(name)`: assigns a number in order on first sight and writes state; reuses it if it already exists — **the number doesn't change on reconnect**.
+- Shared numbering becomes visible only after a successful write. A stale next counter advances past all saved numbers. Duplicate assignments require manual review, not automatic renumbering.
 - `nameByNumber(num)`: the reverse lookup, supporting routing by number via `to 2:` (§4).
 - Numbers are also used in the `reply` prefix `**[#<num>-<name>]**` and the route-miss online list `name(#num)`.
 - `state.json` also stores `offset` (the getUpdates cursor, the §4 dedup source of truth).
@@ -286,6 +287,8 @@ budget plus grace). The last two set `ok:false` and cause CLI status checks to
 report degradation. Individual mate liveness is independent. The single poller
 backs off and resumes from the committed offset. Failed offset writes do not
 advance the in-memory cursor; an already committed attempt is not replayed.
+`failed_attachment_batches` counts groups that failed to finish flushing.
+They keep inbound health degraded even if the next long poll succeeds.
 
 For synchronous runtime `/deliver`, HTTP 200 means a confirmed platform send,
 not that the owner read the message. A held switch queue returns 202 with

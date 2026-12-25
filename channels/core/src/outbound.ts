@@ -4,6 +4,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { previewPath } from './copyparty.ts'
+import { transfers } from './transfer.ts'
 import type { RuntimeTargetMessage } from './targets.ts'
 import type { Platform } from './platform.ts'
 import { counters } from './counters.ts'
@@ -193,6 +194,10 @@ export class TurnFiles {
 }
 
 export async function sendOriginals(platform: Platform, target: string, batch: Batch) {
+  return transfers.track(() => deliverBatch(platform, target, batch))
+}
+
+async function deliverBatch(platform: Platform, target: string, batch: Batch) {
   const outcome = { accepted: 0, rejected: batch.rejected, unknown: 0 }
   for (const file of batch.files) {
     let receipt: FileReceipt = 'unknown'

@@ -79,6 +79,7 @@ if [ -n "$_chan_json" ]; then
         hint "inspect ka channel status; check the transport before restarting mates"
     fi
     ka_whatsapp_status "$DKIND" "$_chan_json"
+    ka_lark_status "$DKIND" "$_chan_json"
     if ! ka_inbox_ready "$_chan_json"; then
         note_err "attachment inbox: degraded or unknown"
         hint "ka channel status; check service readiness on the host and relaunch only stale mates when idle"

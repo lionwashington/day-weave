@@ -233,6 +233,43 @@ print(health)
 sys.exit(health != "healthy")'
 }
 
+ka_lark_status() {
+    [ "$1" = lark ] || return 0
+    printf '%s' "$2" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+if not isinstance(d, dict) or "lark_poll_issues" not in d:
+    sys.exit()
+def count(k):
+    n = d.get(k)
+    return str(n) if type(n) is int and 0 <= n < 2**53 else "?"
+def label(k, allowed):
+    v = d.get(k)
+    return v if v in allowed else "unknown"
+issues = d.get("lark_poll_issues")
+print("  Lark: user polls=" + count("lark_groups_checked") + "/" + count("lark_groups_total"),
+      "last_card_start=" + label("lark_last_card_start", ("accepted","fallback","untested")),
+      "last_file=" + label("lark_last_file", ("accepted","rejected","unknown","untested")))
+hints = {
+    "authentication":"check user login and noninteractive credential access as the service account",
+    "permission":"check user message-read scopes and group access",
+    "cli_unavailable":"check executable path under the service account",
+    "network":"check provider connectivity", "timeout":"check CLI and provider latency",
+    "rate_limit":"check poll frequency", "invalid_response":"check CLI version and output format",
+    "poll_failed":"inspect user poll under the service account", "processing":"check local delivery",
+    "storage":"check Lark state directory permissions and free space"
+}
+for k, hint in hints.items():
+    if isinstance(issues,list) and k in issues:
+        print("    " + k + ": " + hint)
+if d.get("lark_last_card_start") == "fallback":
+    print("    CardKit fallback: check bot permissions; webhook delivery is separate")
+'
+}
+
 # Linked devices use events, not the poll counters of the HTTP adapters.
 # Never echo a raw address, disconnect reason or unrecognised status value.
 ka_whatsapp_status() {

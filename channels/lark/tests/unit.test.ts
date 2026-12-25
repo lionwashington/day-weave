@@ -8,6 +8,17 @@
 // Run: node --experimental-strip-types --test tests/unit.test.ts
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import { pollReason } from '../lark-platform.ts'
+
+test('poll hints never return provider text', () => {
+  assert.equal(pollReason('{"error":{"code":99991672}}'), 'permission')
+  assert.equal(pollReason('Keychain locked'),'authentication')
+  assert.equal(pollReason('ECONNREFUSED'),'network')
+  assert.equal(pollReason('rate limit'),'rate_limit')
+  assert.equal(pollReason('timeout'),'timeout')
+  assert.equal(pollReason('private-fixture',true),'cli_unavailable')
+  assert.equal(pollReason('private-fixture'),'poll_failed')
+})
 import { extractText, parseLarkTime, rememberMsgId, extractLarkAttachment, attachmentPlaceholder, formatLarkCardMarkdown } from '../lark-platform.ts'
 
 describe('formatLarkCardMarkdown', () => {

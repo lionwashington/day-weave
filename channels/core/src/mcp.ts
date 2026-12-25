@@ -4,7 +4,8 @@
 //   send_to_channel → another CC channel (CC↔CC), pure core (fanout/ccLoopGuard)
 // All platform-specific text/IO crosses the injected Platform.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { ListToolsRequestSchema, CallToolRequestSchema, type CallToolRequest, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { transfers } from './transfer.ts'
 import { log } from './log.ts'
 import { counters } from './counters.ts'
 import { sanitizeChannelName } from './routing.ts'
@@ -62,7 +63,7 @@ export function createMcpServer(channelName: string, platform: Platform, options
       {
         name: 'send_to_channel',
         description:
-          'Send a message to ANOTHER Claude Code session by its channel name (CC↔CC). ' +
+          'Submit a message to another mate by name. Submission does not confirm completion. ' +
           'The recipient receives it tagged with source="cc" and from_channel=<your channel>; ' +
           'it can reply by calling send_to_channel with target=<that from_channel>. ' +
           `Use target="all" to broadcast to every online channel. This does NOT reach ${platform.name} — use \`reply\` for the owner.`,
@@ -88,6 +89,14 @@ export function createMcpServer(channelName: string, platform: Platform, options
   }))
 
   s.setRequestHandler(CallToolRequestSchema, async req => {
+    if (req.params.name === 'list_channels') return handleTool(req)
+    if (transfers.paused) {
+      return { isError: true, content: [{ type: 'text', text: 'Restart pending. Request not submitted.' }] }
+    }
+    return transfers.track(() => handleTool(req))
+  })
+
+  async function handleTool(req: CallToolRequest): Promise<CallToolResult> {
     // ── reply → owner via the platform ──────────────────────────────────────
     if (req.params.name === 'reply') {
       const input = req.params.arguments
@@ -140,7 +149,9 @@ export function createMcpServer(channelName: string, platform: Platform, options
       // Prefix with the channel's STABLE number + name, e.g. **[#7-ka-dev2]** — lets
       // the owner identify the sender and route back by number (`to 7:`).
       const prefixed = `**[#${channelNumberOf(channelName)}-${channelName}]** ${text}`
-      const err = await platform.send(target, prefixed)
+      let err: string | null
+      try { err = await platform.send(target, prefixed) }
+      catch { err = 'delivery unconfirmed' }
       if (err) {
         log(`reply failed (ch=${channelName}): ${err}`)
         counters.repliesFailed++
@@ -155,7 +166,7 @@ export function createMcpServer(channelName: string, platform: Platform, options
       const args = (req.params.arguments ?? {}) as { target?: string; text?: string }
       const text = args.text ?? ''
       const rawTarget = args.target ?? ''
-      if (!rawTarget || !text) {
+      if (typeof rawTarget !== 'string' || !rawTarget.trim() || typeof text !== 'string' || !text.trim()) {
         return { content: [{ type: 'text', text: 'target and text are required' }], isError: true }
       }
       const target = String(rawTarget).toLowerCase() === 'all' ? 'all' : sanitizeChannelName(rawTarget)
@@ -175,15 +186,22 @@ export function createMcpServer(channelName: string, platform: Platform, options
       ccLoopGuard(channelName, target)
       // A routing name alone is not sufficient authority for unattended peer shell.
       const peerShell = target!=='all' && runtimeTargetOf(target)?.runtime==='antigravity' && await localMatePeer(channelName)
-      await Promise.allSettled(names.map(name => deliverToTarget(name, text, {
+      const results = await Promise.allSettled(names.map(name => deliverToTarget(name, text, {
           source: 'cc',
           from_channel: channelName,
           ...(peerShell ? {workshop_peer_verified:'true'} : {}),
           ts: Math.floor(Date.now() / 1000),
         }, target)))
-      return {
-        content: [{ type: 'text', text: `sent to "${target}" [${count} targets] as from_channel=${channelName}` }],
+      const unconfirmed = names.filter((_, i) => {
+        const result = results[i]
+        return result.status !== 'fulfilled' || !result.value
+      })
+      if (unconfirmed.length) {
+        return { isError: true, content: [{ type: 'text', text:
+          `Submission unconfirmed for: ${unconfirmed.join(', ')}. Check recipients before retrying.` }] }
       }
+      return { content: [{ type: 'text', text:
+        `Submitted to "${target}" [${names.length} mate(s)] as from_channel=${channelName}; completion not confirmed.` }] }
     }
 
     // ── list_channels → the live roster (number / name / alive) ──────────────
@@ -212,7 +230,7 @@ export function createMcpServer(channelName: string, platform: Platform, options
     }
 
     return { content: [{ type: 'text', text: `unknown: ${req.params.name}` }], isError: true }
-  })
+  }
 
   return s
 }

@@ -10,14 +10,14 @@ The webhook token lives only at this single daemon exit; agent-runtime processes
 Lark (group msg)
    │ ① lark-cli poll (per-group: base 1s, per-group override e.g. alert group 5s)
    ▼
-lark-channel daemon  (node @127.0.0.1:9876)
+lark-channel daemon  (private socket or legacy loopback)
    │ ② MCP notification or App Server turn   │ ③ webhook/CardKit
    ▼                                            ▼
 Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed [#n-name])
 ```
 
 - **Independent daemon lifecycle.** The daemon survives runtime exits and crashes. Claude MCP clients reconnect through their normal MCP lifecycle; Workshop re-registers live Codex App Servers.
-- **Singleton.** `flock -n` on `.daemon.lock` (Linux); else the fixed HTTP port enforces it (`EADDRINUSE` → clean exit).
+- **Singleton.** Use one service owner per installation. Do not launch a duplicate listener.
 - **Supervision:** use the configured service owner. No extra poller or cron watchdog on managed hosts.
 - **Named channel + numbers.** Claude processes connect with `?name=<name>` and Codex mates register the same logical names; `to <name>:` / `to <number>:` targets on the Lark side; lenient prefix (`to`/`2`, optional colon).
 - **Deliver to all same-named sessions + parallel timeout.** A single client opens two connections (tool + consumer), the consumer isn't necessarily the owner, so deliver to all same-named sessions; parallel + timeout prevents head-of-line.
@@ -28,7 +28,10 @@ Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed
   trigger SSE reconnection, not immediate eviction. The [HTTP handler](../../../channels/core/src/http.ts)
   can re-adopt named GET reconnects; unknown sessions without that recovery
   path get a 404 for reinitialization. Check runtime registrations separately.
-- **Watermark gated on runtime targets.** When neither Claude MCP sessions nor Codex targets are online, the watermark doesn't advance, so messages are replayed after reconnect.
+- **Watermark gated on runtime targets.** If all targets disconnect during download, keep the pending image batch for the next poll. Commit its message IDs before dispatch. Losing the last target on a later message does not requeue a dispatched batch. Polling has a finite page size; it is not a durable remote replay log.
+- **Queue diagnostics.** `pending_attachment_batches` counts configured groups with pending work. `inactive_attachment_batches` counts queues for removed groups: retained locally, not dispatched or counted against an idle upgrade. Re-adding a group can resume its saved queue.
+- **Account changes.** New state writes bind routing, cursors and pending images to a fingerprint of the configured owner. Upgrade existing unbound state under the original owner first. A fingerprint mismatch stops startup; check the configured account and keep different accounts in separate installations. Do not reset or share the state file.
+- **Originals.** Copyparty uses its own private staging directory. Without it, each download gets a fresh private directory under the target's legacy cache. Only a nonempty regular file in that directory is accepted, including when the CLI reports a relative path. See [batch limits and recovery](../../MULTI_ATTACHMENT_BATCHING.md).
 
 ## Directory
 
@@ -40,7 +43,7 @@ Claude Code / Codex runtime targets             Lark group (reply, auto-prefixed
 |---|---|
 | `lark-platform.ts` | the Lark platform adapter (per-group polling, CardKit streaming with webhook fallback, identity/self-filter, attachment download), driven by the `channels/core` kernel |
 | `package.json` | dependencies: `@modelcontextprotocol/sdk` + `express` + `yaml` |
-| `daemon.sh` | foreground runner: resolves `KA_HOME` → runs the `daemon.mjs` bundle under `flock`. **Don't run directly**, use `start.sh` |
+| `daemon.sh` | foreground runner; use the installed service manager on managed hosts |
 | `start.sh` | idempotent launch: probe → orphan cleanup → background launch → wait ~5s |
 | `stop.sh` / `status.sh` | `POST /api/shutdown` / `GET /api/status` |
 | `tests/` | `pnpm test` — pure-function unit tests + e2e (fake lark-cli + mock webhook + real MCP client) |
@@ -102,7 +105,7 @@ code, headings, lists, quotes, and tables—remain unchanged. Webhook fallback k
 the original plain text.
 
 Codex mate names and working directories are owned exclusively by Workshop.
-Workshop registers each live loopback App Server WebSocket endpoint and canonical
+Workshop registers each live App Server endpoint and canonical
 thread ID with Channel; the Lark daemon
 does not read `workshop.yaml` and runtime targets are not duplicated under
 `channels.lark`.
@@ -120,8 +123,9 @@ Idle clients may reconnect; a restart cannot restore interrupted replies.
 Confirm with a round trip. Keep logs, IDs and raw status payloads private.
 `ka workshop attach` joins Workshop; detach with **Ctrl-b d**.
 
-**Singleton**: a second daemon hitting port 9876 → `EADDRINUSE` → clean exit (exit 0).
-(`daemon.sh` also uses `flock` when present; macOS has no flock, falling back to port-binding for the singleton.)
+For background login and bot checks, see [service verification](SETUP.md#5-verify-the-service-account).
+The shared [Copyparty inbox and original sender](../../components/copyparty-inbox.md#returning-an-original)
+preserve binary originals. Text fallback cannot replace a file.
 
 ## Connect a mate
 
@@ -145,16 +149,18 @@ with `ka channel status` and a round trip. See the [CLI manual](../../KA_CLI_USA
 
 ## HTTP API
 
-Listens on `127.0.0.1:9876` (loopback only). DNS rebinding protection auto-applied for localhost.
+Private installations use the authenticated Channel socket. Only legacy
+installations use the configured loopback port (default 9876).
 
 | Method | Path | Purpose |
 |---|---|---|
 | `POST / GET / DELETE` | `/mcp` | MCP Streamable HTTP transport. Claude Code's MCP client lives here. Session-aware (per-Claude-process). |
 | `GET` | `/api/status` | Health, MCP sessions, `runtime_targets`, channel names/numbers, dispatch/reply/probe counters, Lark poll health, and per-chat watermarks. |
-| `POST` | `/api/runtimes/codex` | Workshop-only loopback registration of a Codex App Server endpoint + canonical thread. |
+| `POST` | `/api/prepare-restart` | Private socket only. Service agent reserves an idle process by PID for up to 30 seconds. Read-only queries stay available; new work is refused, not queued. |
+| `POST` | `/api/prepare-restart` | Private agent only: require matching PID and idle Channel, temporarily pause poll-page consumption. |
+| `POST` | `/api/runtimes/codex` | Workshop registration of a Codex App Server endpoint + canonical thread. |
 | `DELETE` | `/api/runtimes/codex/:name` | Unregister a Workshop-managed Codex target. |
 | `POST` | `/api/runtimes/codex/:name/deliver` | Submit an automation prompt to an already registered Codex target. |
-| `GET` | `/api/metrics` | Prometheus exposition format (text/plain) |
 | `POST` | `/api/shutdown` | Graceful exit (loopback only) |
 
 The `active_owners` field = `{channel name: first 8 chars of session-id}`, showing which session each channel currently belongs to.
@@ -185,14 +191,14 @@ grep -E "error|fail|exception|uncaught" ~/.knowledge-assistant/channels/lark-dae
            name: "Display Name"
            webhook_url: "https://open.larksuite.com/open-apis/bot/v2/hook/..."
    ```
-2. Drain active turns and run `ka channel restart` from a host terminal.
-3. Daemon anchors the watermark at NOW for the new group (no replay of old history).
+2. Drain turns and attachments; use the active service manager to restart Channel.
+3. The daemon anchors a new group's watermark at the start of the current minute.
 
 ## Security Iron Rules
 
-- **The daemon holds the webhook tokens; agent-runtime processes never touch them.** Claude Code communicates through MCP and Codex through App Server; credentials remain at the single channel exit.
+- **The adapter reads the webhook credentials.** The protocol does not forward them to mates. This is not an OS boundary between processes sharing a user.
 - **self filter**: only messages whose `sender.id === self_open_id` (and `sender_type === user`) are processed; bot messages, other users' messages, and card messages are discarded (prevents prompt injection from other chat members).
-- `secrets.yaml` is `chmod 600` and gitignored; CC processes never see the webhook tokens.
+- Keep `secrets.yaml` mode 0600 outside version control.
 
 ## Debug checklist (when something stops working)
 
@@ -203,10 +209,18 @@ grep -E "error|fail|exception|uncaught" ~/.knowledge-assistant/channels/lark-dae
 3. If poll errors rise, verify CLI authentication and per-group configuration
    privately. Polling can intentionally hold the watermark when no target is connected.
    Do not rewind, advance or replay it automatically.
+4. A `storage` poll issue means the local state commit failed. Check free space
+   and directory permissions. The cursor, dedup IDs, carried images and routing
+   choice advance together only after the atomic rename. A damaged existing
+   state file blocks startup; preserve and inspect it, don't reset it to empty.
+5. Eligible messages without a stable ID or timestamp are skipped and flagged
+   as `invalid_response`. Check CLI output compatibility. Valid messages on the
+   same page can still be delivered.
 
 ## Limitations / known issues
 
 - **MCP tool hot-load**: Claude Code only connects to MCP servers at session start. If the daemon was down when Claude started, no MCP connection until Claude restart.
-- **Lark API rate limits**: heavy polling may hit `99991400 request trigger frequency limit`. Per-group intervals (base 1s, per-group override e.g. 5s). If `99991400` appears, raise the busy group's `poll_interval_seconds` in `secrets.yaml channels.lark.groups.<id>.poll_interval_seconds` (or the global `config.yaml channels.lark.poll_interval_seconds`).
+- **Lark polling:** each group uses its own interval (minimum 1 second). A group can poll faster or slower than the global default; a slow request never overlaps the next one for that group. Health uses the same effective interval. Keep `page_size` in 1–100 so a full page fits the group’s deduplication window.
+- **Rate limits:** if `99991400` appears, increase `secrets.yaml channels.lark.groups.<id>.poll_interval_seconds` for that group, or `config.yaml channels.lark.poll_interval_seconds` for groups without overrides.
 - **Single user assumption**: `self_open_id` filter — only the user's own typed messages trigger dispatch. Bot messages and other users' messages are ignored (prevents prompt injection from other chat members).
 - A missing acknowledgement does not prove non-delivery. Verify before resending.

@@ -1,6 +1,7 @@
 """Unprivileged, opt-in controls for existing, explicitly enrolled v2 jobs."""
 import fcntl
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import sys
 import time
 
 from local_http import Local
-from service_agent_host import ACTIONS, EXEC, INSTANCE, ROLES, TASK, Policy, allowed_role, endpoint, peer_uid
+from service_agent_host import ACTIONS, EXEC, INSTANCE, ROLES, TASK, ChannelWindow, Policy, allowed_role, endpoint, peer_uid
 from service_deploy import Deployment, changes, describe, lock_host
 from service_host import DeploymentError, Manager, root_hidden
 from service_plan import Plan, digest
@@ -29,7 +30,7 @@ def export(plan, jobs, directory, roles, operator=None):
     # Only render. No calls to privileged tools, no path to the checkout in
     # the manager definition. The administrator installs and pins a reviewed copy.
     fleet = roles == "all"
-    check(roles in ("channel", "kb", "channel,kb") or (fleet and plan.backend == "systemd"))
+    check(roles in ("channel", "kb", "channel,kb") or fleet)
     instance = plan.prefix.removeprefix("org.day-weave.").rstrip(".")
     operator = operator or str(os.getuid())
     pins = []
@@ -40,7 +41,8 @@ def export(plan, jobs, directory, roles, operator=None):
         name = plan.label(role) + (".service" if plan.backend == "systemd" else ".plist")
         pins.append(role + "=" + jobs[role]["files"][name])
         if fleet and TASK.fullmatch(role):
-            pins.append("timer." + role + "=" + jobs[role]["files"][plan.label(role) + ".timer"])
+            timer = plan.label(role) + ".timer" if plan.backend == "systemd" else name
+            pins.append("timer." + role + "=" + jobs[role]["files"][timer])
     policy = Policy(plan.backend, instance, operator, pins)
     folder = Path(directory)
     folder.mkdir(mode=0o700)
@@ -72,8 +74,9 @@ def export(plan, jobs, directory, roles, operator=None):
     if fleet:
         from service_release import export_units
         extra = export_units(plan, folder, instance, policy.operator, label)
-        text = text.replace("After=local-fs.target", "After=local-fs.target\nRequires=" + label + ".socket")
-        text = text.replace("ReadWritePaths=/run\n", "").replace("=CAP_CHOWN", "=")
+        if linux:
+            text = text.replace("After=local-fs.target", "After=local-fs.target\nRequires=" + label + ".socket")
+            text = text.replace("ReadWritePaths=/run\n", "").replace("=CAP_CHOWN", "=")
     atomic(folder / definition, text)
     return dict(mode="export", instance=instance, operator_uid=int(operator), roles=list(policy.pins), extra=extra,
                 executable=script, sha256=sha, definition=definition, unit_sha256=digest(folder / definition))
@@ -117,20 +120,58 @@ def exchange(backend, instance, action, role, pid=0):
     check(result == b"accepted", "agent control unconfirmed; inspect before retrying")
 
 
-def roster(p, pid, idle=True):
-    conn = Local(p.root, p.config, p.state).connection("channel", p.port("channel"), timeout=3)
+def roster(p, pid, idle=True, *, reserve=False, recovering=False):
+    local = Local(p.root, p.config, p.state)
+    conn = local.connection("channel", p.port("channel"), timeout=3)
     try:
         conn.request("GET", "/api/status")
         response = conn.getresponse()
         body = json.loads(response.read(1024 * 1024))
-        check(response.status == 200 and body["pid"] == pid and body["ok"] is True,
+        check(response.status == 200 and isinstance(body,dict) and type(body.get("pid")) is int
+              and body["pid"] == pid and type(body.get("ok")) is bool and (recovering or body["ok"])
+              and isinstance(body.get("channel_alive"),dict)
+              and all(type(v) is bool for v in body["channel_alive"].values())
+              and (not local.enabled() or body.get("local_transport") == "ka-local-v1"),
               "channel identity not ready")
-        check(not idle or not body.get("pending_messages") and not any(
-            t.get("busy", True) or t.get("holding") for t in body["runtime_targets"]),
-            "busy or missing activity telemetry; wait or use host activation")
-        return {name for name, alive in body["channel_alive"].items() if alive}
+        names = {name for name, alive in body["channel_alive"].items() if alive}
+        if idle:
+            # Legacy daemons lack transfer counters but already report either
+            # pending media groups (polling) or a message queue (Baileys).
+            required = set()
+            if p.kind in ("lark", "telegram"):
+                required.add("pending_attachment_batches")
+            if body.get("transport") == "baileys":
+                required.add("pending_messages")
+            if "restart_guard" in body:
+                required.add("transfers_in_flight")
+            for key in ("pending_messages", "pending_attachment_batches", "transfers_in_flight"):
+                value = body.get(key, None if key in required else 0)
+                check(type(value) is int and value == 0, "pending work or missing activity telemetry")
+            check(not body.get("intake_paused") and isinstance(body.get("runtime_targets"), list)
+                  and all(isinstance(t,dict) and t.get("busy") is False and t.get("holding",False) is False
+                          for t in body["runtime_targets"]),
+                  "busy or missing activity telemetry; wait or use host activation")
+            if reserve and local.enabled() and p.kind in ("telegram", "lark") and "restart_guard" in body:
+                check(body["restart_guard"] is True, "restart guard unavailable")
+                conn.request("POST", "/api/prepare-restart", json.dumps(dict(pid=pid)),
+                             {"Content-Type": "application/json"})
+                reply = conn.getresponse()
+                check(reply.status == 200 and json.loads(reply.read(1024)) == dict(ok=True, pid=pid),
+                      "channel became busy; restart cancelled")
+        return names
+    except (HTTPException, UnicodeError, json.JSONDecodeError):
+        raise DeploymentError("Channel telemetry incomplete; restart cancelled") from None
     finally:
         conn.close()
+
+
+def rollback_guard(plan, pid, health):
+    # Do not interrupt a live transfer on an otherwise unhealthy candidate.
+    # A crashed or non-responding build cannot negotiate a pause.
+    if health in ("stopped", "unresponsive"):
+        return
+    check(health != "foreign", "replacement identity unconfirmed; inspect pending.json")
+    roster(plan, pid, reserve=True, recovering=True)
 
 
 def lookup(backend, instance, role, sha=None):
@@ -172,6 +213,7 @@ def activation(p, old, role, stack):
     component = runpy.run_path(str(p.ops / "component-release.py"))
     folder, entry, scope = components(p, role)
     check(folder.resolve() == folder and not (folder / ".releases").is_symlink())
+    check(not (folder / ".install.lock").is_symlink())
     lock = stack.enter_context((folder / ".install.lock").open("a"))
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     retained = {".releases/" + path.name: None for path in (folder / ".releases").iterdir()
@@ -200,7 +242,8 @@ def activation(p, old, role, stack):
     history = json.loads(original)
     current, *older = history["installs"]
     key = str((folder / "current" / entry).relative_to(p.root))
-    old_digest = next((x["checksums"][key] for x in older if key in x.get("checksums", {})), None)
+    prior_row = next((x for x in older if key in x.get("checksums", {})), None)
+    old_digest = prior_row["checksums"][key] if prior_row else None
     if role == "kb" and not old_digest:
         # A host may attest the existing, fully verified KB at first enrollment.
         # Never re-baseline a candidate or override an existing receipt.
@@ -212,12 +255,29 @@ def activation(p, old, role, stack):
               and record["version"] == old[role]["version"], "KB baseline mismatch")
         old_digest = record["sha256"]
     check(history["version"] == 1 and older and current["scope"] == scope
-          and re.fullmatch("[a-f0-9]{40,64}", current["sha"])
+          and re.fullmatch("(?:[a-f0-9]{40}|[a-f0-9]{64})", current["sha"])
           and current["checksums"].get(key) == digest(folder / link / entry)
           and old_digest == digest(folder / prior / entry), "require targeted install and prior component receipt")
 
+    # A targeted install may follow a fleet upgrade. The verified prior
+    # component must also be the one recorded in fleet history, if present.
+    history_path = p.state / "service-deployment" / ("release-" + role + ".json")
+    check(not history_path.is_symlink(), "invalid release history")
+    retained_history = history_path.read_bytes() if history_path.exists() else None
+    if retained_history is not None:
+        from service_release import snapshot
+        active = json.loads(retained_history)["active"]
+        check(active == snapshot(folder, prior, active["sha"]), "release history mismatch; review before applying")
+        candidate = snapshot(folder, link, current["sha"])
+
+    def record():
+        if retained_history is not None:
+            atomic(history_path, json.dumps(dict(active=candidate, previous=active, at=int(time.time()))))
+
     def unchanged():
         check(receipt.read_bytes() == original and os.readlink(folder / "current") == link
+              and not history_path.is_symlink()
+              and (history_path.read_bytes() if history_path.exists() else None) == retained_history
               and describe(p) == new, "concurrent change; inspect journal")
 
     def restore():
@@ -227,27 +287,35 @@ def activation(p, old, role, stack):
         check(describe(p) == old, "rollback drift; inspect journal")
         atomic(receipt, json.dumps(dict(version=1, installs=older)) + "\n")
 
-    return new, current["sha"], link, prior, unchanged, restore
+    return new, current["sha"], link, prior, unchanged, restore, record
 
 
-def apply_release(p, deploy, role, instance, pin, pid, names, prepared):
-    new, sha, link, prior, unchanged, restore = prepared
+def apply_release(p, deploy, role, instance, pin, pid, names, prepared, window):
+    new, sha, link, prior, unchanged, restore, record = prepared
     journal = dict(action="agent-apply", role=role, candidate=link, prior=prior, sha=sha, pid=pid)
     unchanged()
+    window.check()
     atomic(deploy.journal, json.dumps(journal))
     # From here onward, an ambiguous control reply leaves the journal in
     # place. A human must reconcile a transport failure or interrupted apply.
+    window.check()
     exchange(p.backend, instance, "restart", role, pid)
     active = wait_for(p.backend, instance, role, "restart", pid, p, pin, names)
     if active:
         unchanged()
         deploy.publish(new)
+        record()
         deploy.journal.unlink()
         return dict(pid=active, ready=True, sha=sha)
     failed = lookup(p.backend, instance, role, pin)
     check(failed != pid, "replacement not confirmed; inspect pending.json")
+    window = ChannelWindow(role)
+    if role == "channel" and failed:
+        rollback_guard(p, failed, status(p, role, failed))
+    window.check()
     restore()
     action = "restart" if failed else "start"
+    window.check()
     exchange(p.backend, instance, action, role, failed)
     check(wait_for(p.backend, instance, role, action, failed, p, pin, names),
           "rollback health unconfirmed; inspect pending.json")
@@ -281,7 +349,7 @@ def operate(backend, action, role, instance, execute, stack, queued=None):
         old = deploy.current()
         check(job in old and (job in p.jobs or (action in ("status","reset-failed") and (task or timer))),
               "role not installed")
-        filename = p.label(job) + (".timer" if timer else ".service" if backend == "systemd" else ".plist")
+        filename = p.label(job) + (".plist" if backend == "launchd" else ".timer" if timer else ".service")
         pin = old[job]["files"][filename]
     pid = lookup(backend, instance, role, pin)
     if timer or task:
@@ -291,6 +359,16 @@ def operate(backend, action, role, instance, execute, stack, queued=None):
             report.update(pid=pid, running=bool(pid))
         if action == "status":
             return report
+        if backend == "launchd":
+            # A launchd task and its schedule share a single registration.
+            # Refuse destructive timer operations even in a preview.
+            if timer:
+                check(action != "restart", "use explicit stop and start for a launchd schedule")
+                if action == "stop":
+                    check(not lookup(backend, instance, job, pin), "scheduled job is running; wait until idle")
+            elif action == "start":
+                check(lookup(backend, instance, "timer." + job, pin),
+                      "launchd schedule not loaded; explicitly start the timer first")
     if action == "reset-failed":
         check(not pid, "only inactive units")
         if execute:
@@ -309,15 +387,19 @@ def operate(backend, action, role, instance, execute, stack, queued=None):
         if not prepared:
             return dict(report, changed=False, pid=pid)
         report.update(changed=True, sha=prepared[1], candidate=prepared[2])
+        if role == "channel" and p.kind == "lark":
+            check(status(p, role, pid) == "ready", "check Lark user polls with ka doctor before applying")
     elif local:
         check(not changes(old, describe(p)), "service drift; review apply before control")
     if not execute:
         return report if timer else dict(report, pid=pid)
     if queued:
         check(prepared and (prepared[2], pid) == queued and role == "channel", "deferred candidate changed")
-    names = roster(p, pid) if local and role == "channel" and pid else set()
+    window = ChannelWindow(role)
+    names = roster(p, pid, reserve=True) if local and role == "channel" and pid else set()
     if prepared:
-        return dict(report, **apply_release(p, deploy, role, instance, pin, pid, names, prepared))
+        return dict(report, **apply_release(p, deploy, role, instance, pin, pid, names, prepared, window))
+    window.check()
     exchange(backend, instance, action, role, pid)
     if task and action == "start":
         return dict(report, submitted=True, running=None, pid=None)

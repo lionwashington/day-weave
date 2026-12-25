@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from local_http import Local
+from service_agent_host import launch_fields
 from service_plan import JOB, ROLES, digest
 from service_runtime import status
 
@@ -77,7 +78,8 @@ class Manager:
             env=env or {"PATH": "/usr/bin:/bin:/sbin:/usr/sbin", "LC_ALL": "C"},
         )
         if proc.returncode:
-            if optional:
+            # An inaccessible launchd job is not an unloaded job.
+            if optional and (self.linux or args[:2] != (self.ctl, "print") or proc.returncode == 113):
                 return None
             raise ValueError("operation refused or failed: " + Path(args[0]).name)
         return proc.stdout.decode(errors="replace").strip()
@@ -104,10 +106,10 @@ class Manager:
         reply = self.command(self.ctl, "print", "system/" + self.p.label(role), optional=True)
         if reply is None:
             return None
+        props = launch_fields(reply, self.directory / (self.p.label(role) + ".plist"))
         if field == "ActiveState":
             return "active"
-        match = re.search(r"(?m)^\s*pid = ([0-9]+)\s*$", reply)
-        return match[1] if match else None
+        return props.get("pid")
 
     def pid(self, role):
         value = self.query(role, "MainPID")

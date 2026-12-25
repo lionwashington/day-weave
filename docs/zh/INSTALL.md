@@ -263,9 +263,13 @@ ka channel status --json   # 当前 Telegram、Lark 或 WhatsApp 的状态；不
 `scheduled` 只代表已调度，执行结果看 `ka cron history NAME`。`apply required` 表示存在差异，先预览
 `ka services plan` 和 `ka services apply`。如需让指定系统用户维护既有 Channel 或 KB，
 请先阅读[服务代理安装和撤销说明](../components/service-agent.md)。普通安装不自动提权。
-Linux 上可单独审批 `agent export 目录 all 操作员UID`，覆盖该实例已安装的服务、任务、
+Linux 和 macOS 上可单独审批 `ka services agent export 目录 all 操作员UID`，覆盖该实例已安装的服务、任务、
 定时器和 Channel/KB 代码升级回滚。每个实例独立登记，不自动扩权到新单元。
-代理命令默认预览，`job.NAME` 指单次执行，`timer.job.NAME` 指调度。下行的立即操作
+macOS 上管理员需分别核验并安装系统控制代理和普通用户发布进程的两份 LaunchDaemon 定义，
+并在升级旧授权时先撤销旧登记。已有受限授权不会自动升级。代理命令默认预览，
+`job.NAME` 指单次执行，`timer.job.NAME` 指调度。在 macOS 上二者共用一份 plist；
+暂停调度需等任务空闲，手动运行要求调度已加载，停止本次执行不卸载调度。
+不要在计划触发时刻暂停。失败标志重置仅适用于 systemd。下行的立即操作
 规则仅指不经过 agent 的传统服务命令。
 安装、更新、卸载服务默认预览；
 `start/stop/restart` **立即操作**，省略角色会作用于全部服务。详见[命令手册](../KA_CLI_USAGE.md)。

@@ -8,8 +8,7 @@
  *   outbound   : Lark group webhook POST (msg_type=text)
  *   identity   : isSelf = message.sender.id === self_open_id (+ sender_type user)
  *   watermark  : per-chat create_time (MINUTE precision) + message_id dedup
- *   attachment : image/file/audio/video → lark-cli +messages-resources-download to
- *                ATTACH_DIR; path surfaced in meta.attachment_path (CC reads via Read)
+ *   attachment : original bytes via the common inbox (legacy: ATTACH_DIR)
  *   flavor     : MCP instructions / reply description / status fields
  *
  * SECURITY: only the owner's own messages (sender.id === self_open_id) are ever
@@ -18,11 +17,14 @@
  * (channel-core/main.ts) wires this platform into runChannelDaemon via the
  * { platform, init } contract.
  */
-import {downloadOriginal, useInbox} from '../core/src/copyparty.ts'
-import { spawn } from 'child_process'
+import {downloadOriginal, inboxBatchLimit, releaseDownloads, useInbox} from '../core/src/copyparty.ts'
+import { transfers } from '../core/src/transfer.ts'
+import { execFile } from 'child_process'
 import { larkOriginal } from './original.ts'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
-import { join, dirname } from 'path'
+import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'fs'
+import { chmod, lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { join, dirname, basename, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { homedir } from 'os'
 import { parse as parseYaml } from 'yaml'
@@ -59,7 +61,7 @@ type GroupConfig = {
 }
 type Config = {
   self_open_id: string               // only this Lark user (ou_…) may reach the daemon
-  poll_interval_seconds: number      // global base poll tick (seconds)
+  poll_interval_seconds: number      // default interval for groups without an override
   page_size: number                  // lark-cli chat-messages-list page size
   lark_cli_bin: string               // lark-cli binary (path or $PATH name)
   http_host: string
@@ -77,6 +79,7 @@ type LarkQueueItem = {
   att: LarkAttachment | null
 }
 type State = {
+  owner_fingerprint?: string
   last_seen_msg_time: Record<string, string>   // per-chat ISO watermark (create_time)
   recent_msg_ids?: Record<string, string[]>    // per-chat last RECENT_IDS_KEEP message_ids
   channel_numbers?: Record<string, number>     // stable channel name → number (persisted)
@@ -100,17 +103,31 @@ function readYaml(path: string): any {
   try { return parseYaml(readFileSync(path, 'utf-8')) ?? {} } catch { return {} }
 }
 
+function pollInterval(value: unknown): number {
+  const seconds = Number(value)
+  // Non-finite or overflowing delays otherwise collapse to a 1ms timer.
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2147483647)
+    throw Error('Invalid Lark poll interval')
+  return Math.max(1, seconds)
+}
+
 function loadConfig(): Config {
   const pub = readYaml(CONFIG_YAML)?.channels?.lark ?? {}
   const sec = readYaml(SECRETS_YAML)?.channels?.lark ?? {}
   const groups: Record<string, GroupConfig> = sec.groups ?? {}
+  const pageSize=Number(pub.page_size ?? 10)
+  if(!Number.isInteger(pageSize)||pageSize<1||pageSize>RECENT_IDS_KEEP)
+    throw Error('Invalid Lark page size: must fit the per-group dedup window')
+  for (const group of Object.values(groups)) {
+    if (group.poll_interval_seconds != null) pollInterval(group.poll_interval_seconds)
+  }
   return {
     // Secrets (self_open_id, groups+webhook_url) come ONLY from secrets.yaml —
     // never from config.yaml or the environment. Empty self_open_id is
     // fail-closed in initLark (the daemon refuses to start).
     self_open_id: String(sec.self_open_id ?? ''),
-    poll_interval_seconds: Number(pub.poll_interval_seconds ?? 5),
-    page_size: Number(pub.page_size ?? 10),
+    poll_interval_seconds: pollInterval(pub.poll_interval_seconds ?? 5),
+    page_size: pageSize,
     lark_cli_bin: String(pub.lark_cli_bin ?? 'lark-cli'),
     http_host: String(pub.host ?? '127.0.0.1'),
     http_port: Number(pub.port ?? 9876),
@@ -118,23 +135,59 @@ function loadConfig(): Config {
   }
 }
 
-function loadState(): State {
-  const empty: State = { last_seen_msg_time: {}, recent_msg_ids: {}, channel_numbers: {}, next_channel_number: 1 }
-  if (!existsSync(STATE_PATH)) return empty
-  try {
-    const s = JSON.parse(readFileSync(STATE_PATH, 'utf-8')) as State
-    if (!s.last_seen_msg_time) s.last_seen_msg_time = {}
-    if (!s.recent_msg_ids) s.recent_msg_ids = {}
-    if (!s.channel_numbers) s.channel_numbers = {}
-    if (!s.next_channel_number) s.next_channel_number = 1
-    return s
-  } catch { return empty }
+function ownerFingerprint() {
+  return createHash('sha256').update('lark:').update(cfg.self_open_id).digest('hex')
 }
 
-function saveState(state: State): void {
-  const temporary = `${STATE_PATH}.tmp-${process.pid}`
-  writeFileSync(temporary, JSON.stringify(state, null, 2))
-  renameSync(temporary, STATE_PATH)
+function loadState(): State {
+  const empty: State = { last_seen_msg_time: {}, recent_msg_ids: {}, channel_numbers: {}, next_channel_number: 1 }
+  // A first boot is not the same as an unreadable/corrupt existing cursor.
+  const map = (v:unknown) => !!v && typeof v === 'object' && !Array.isArray(v)
+  try {
+    const s = JSON.parse(readFileSync(STATE_PATH, 'utf-8')) as State
+    if (!map(s) || (s.owner_fingerprint !== undefined && s.owner_fingerprint !== ownerFingerprint()) ||
+        [s.last_seen_msg_time,s.recent_msg_ids,s.channel_numbers,s.last_target_by_chat,
+        s.pending_image_batches].some(v=>v !== undefined && !map(v)) ||
+        Object.values(s.last_seen_msg_time ?? {}).some(v=>typeof v !== 'string' || !Number.isFinite(Date.parse(v))) ||
+        Object.values(s.recent_msg_ids ?? {}).some(ids=>!Array.isArray(ids) || ids.some(id=>typeof id !== 'string')) ||
+        Object.values(s.pending_image_batches ?? {}).some(items=>!Array.isArray(items) || items.some(
+          item=>!item?.mid || !Number.isFinite(item.ts) || item.att?.kind !== 'image'))) throw Error()
+    return {...empty, ...s}
+  } catch (error:any) {
+    if (error?.code === 'ENOENT') return empty
+    throw Error('Cannot verify Lark state; check the configured owner and the existing cursor before restarting.')
+  }
+}
+
+function commitState(patch: Partial<State>): void {
+  // Merge against the latest state synchronously: other chats can finish
+  // polling while this one downloads files. Publish only after rename.
+  const next = {...state,...patch,owner_fingerprint:ownerFingerprint()}
+  const temporary = STATE_PATH+'.tmp-'+randomUUID()
+  try {
+    writeFileSync(temporary, JSON.stringify(next, null, 2), {flag:'wx',mode:0o600})
+    renameSync(temporary, STATE_PATH)
+    state = next
+  } catch (error:any) {
+    if (error?.code !== 'EEXIST') {
+      try { unlinkSync(temporary) } catch {}
+    }
+    throw new PollFailure('storage')
+  }
+}
+
+function commitBatch(chatId:string, batch:LarkQueueItem[], pending:LarkQueueItem[], target?:string) {
+  const ids = {...state.recent_msg_ids, [chatId]:[...(state.recent_msg_ids?.[chatId] ?? [])]}
+  for (const item of batch) rememberMsgId(ids, chatId, item.mid)
+  const batches = {...state.pending_image_batches}
+  if (pending.length) batches[chatId] = pending
+  else delete batches[chatId]
+  commitState({
+    pending_image_batches:batches,
+    recent_msg_ids:ids,
+    last_seen_msg_time:{...state.last_seen_msg_time, [chatId]:new Date(batch[batch.length-1].ts).toISOString()},
+    ...(target ? {last_target_by_chat:{...state.last_target_by_chat,[chatId]:target}} : {}),
+  })
 }
 
 // Module-scoped singletons. ASSIGNED IN initLark(), NOT at import time — so unit
@@ -146,10 +199,11 @@ let pollErrors = 0
 let running = true
 let inboundDispatch: InboundDispatch
 // Per-group scheduler bookkeeping.
-const groupLastPolledMs: Record<string, number> = {}
 const groupSuccess = new Map<string, number>()
 const groupFailures = new Map<string, number>()
-const groupInFlight: Record<string, boolean> = {}
+const groupIssues = new Map<string, string>()
+let lastCard = 'untested'
+let lastFile = 'untested'
 // Attachment routing reuses the SAME sticky store as text (state.last_target_by_chat):
 // lark images carry no channel of their own, so each attachment goes wherever this
 // chat's last SINGLE-target message went — a `to spot:` text points subsequent images
@@ -159,39 +213,55 @@ const groupInFlight: Record<string, boolean> = {}
 
 // ─────────────────────────── lark-cli spawn (auth via lark-cli's own creds) ─────
 
-// Run `lark-cli <args>` through a login bash so nvm-managed node is on PATH (mirrors
-// the old lark daemon). Hard 30s timeout → SIGKILL so a stuck CLI never blocks the
-// poll scheduler. Returns the parsed JSON ({ ok, data: { data: { messages } } }).
-function runLarkCli(bin: string, args: string[]): Promise<{ ok: boolean; data: any; raw: string }> {
+// Use separate argv (including the configured executable) and EOF on stdin.
+// A service must not hang waiting for a login prompt or expose CLI output.
+function runLarkCli(bin: string, args: string[], cwd = process.cwd(), timeout = LARK_CLI_TIMEOUT_MS):
+Promise<{ ok: boolean; data: any; raw: string; missing?: boolean }> {
+  const command = [
+    'export NVM_DIR="$HOME/.nvm"',
+    'if [ -s "$NVM_DIR/nvm.sh" ]; then . "$NVM_DIR/nvm.sh"; fi',
+    'builtin cd -P -- "$1" || exit 1',
+    'shift',
+    'unset BASH_ENV',
+    'exec "$@"',
+  ].join('\n')
   return new Promise(resolve => {
-    const quoted = args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ')
-    const child = spawn('bash', ['-lc', `export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; ${bin} ${quoted}`])
-    let stdout = '', stderr = ''
-    child.stdout.on('data', d => (stdout += d.toString()))
-    child.stderr.on('data', d => (stderr += d.toString()))
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ ok: false, data: null, raw: 'timeout' }) }, LARK_CLI_TIMEOUT_MS)
-    child.on('close', code => {
-      clearTimeout(timer)
-      try {
-        const data = JSON.parse(stdout)
-        const ok = code===0 && data?.ok===true && !data.error && (data.code ?? 0)===0
-        resolve({ok,data,raw:stdout})
-      }
-      catch { resolve({ ok: false, data: null, raw: stdout || stderr }) }
+    const child = execFile('bash', ['-lc', command, 'ka-lark', cwd, bin, ...args], {
+      cwd, timeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error?.killed) { resolve({ok:false, data:null, raw:'timeout'}); return }
+      let data
+      try { data = JSON.parse(stdout) } catch { /* stderr may contain a refusal */ }
+      const ok = !error && data?.ok === true && !data.error && (data.code ?? 0) === 0
+      resolve({ok, data, raw:stdout || stderr, missing:[126,127,'ENOENT','EACCES'].includes(error?.code ?? 0)})
     })
-    child.on('error', () => { clearTimeout(timer); resolve({ ok: false, data: null, raw: stderr }) })
+    child.stdin?.end()
   })
 }
 
+// Never use free-form CLI details as a status field or log message.
+export function pollReason(raw: string, missing = false) {
+  if (missing) return 'cli_unavailable'
+  if (raw === 'timeout') return 'timeout'
+  if (/"code"\s*:\s*"?99991672\b|missing (?:scope|permission)|insufficient scope/i.test(raw)) return 'permission'
+  if (/not logged in|login required|unauthenticated|keychain|(?:token|credential|session).{0,24}(?:invalid|expired|missing)|invalid_grant/i.test(raw)) return 'authentication'
+  if (/\b(?:429|99991400)\b|rate limit|too many requests/i.test(raw)) return 'rate_limit'
+  if (/\b(?:ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|ECONNREFUSED)\b/i.test(raw)) return 'network'
+  return 'poll_failed'
+}
+
+class PollFailure extends Error {}
+
 async function fetchChatMessages(chatId: string): Promise<any[]> {
   const r = await runLarkCli(cfg.lark_cli_bin, [
-    'im', '+chat-messages-list',
+    'im', '+chat-messages-list', '--as', 'user',
     '--chat-id', chatId,
     '--page-size', String(cfg.page_size),
     '--format', 'json',
   ])
   const messages = r.data?.data?.messages
-  if (!r.ok || !Array.isArray(messages)) throw new Error('invalid Lark poll response')
+  if (!r.ok) throw new PollFailure(pollReason(r.raw, r.missing))
+  if (!Array.isArray(messages)) throw new PollFailure('invalid_response')
   return messages
 }
 
@@ -377,6 +447,7 @@ async function startCardStream(target: string, initialText: string, context?: St
   })
   const cardId = String(created.data?.card_id ?? '')
   if (!created.ok || !cardId) {
+    lastCard = 'fallback'
     log(`CardKit create failed; using webhook delivery: ${created.error ?? 'missing card_id'}`)
     startFallbackProgress(handle)
     return handle
@@ -387,11 +458,13 @@ async function startCardStream(target: string, initialText: string, context?: St
     content: JSON.stringify({ type: 'card', data: { card_id: cardId } }),
   }, { receive_id_type: 'chat_id' })
   if (!sent.ok || !sent.data?.message_id) {
+    lastCard = 'fallback'
     log(`CardKit send failed; using webhook delivery: ${sent.error}`)
     startFallbackProgress(handle)
     return handle
   }
   handle.mode = 'card'
+  lastCard = 'accepted'
   handle.cardId = cardId
   return handle
 }
@@ -462,35 +535,37 @@ export function attachmentPlaceholder(kind: string): string {
 // '' on any failure/timeout → caller degrades to text-only (message never dropped). Hard
 // timeout so a stuck CLI can't wedge the per-group poller.
 const ATTACH_DOWNLOAD_TIMEOUT_MS = 20000
-function downloadLarkAttachment(messageId: string, resType: string, key: string, kind: string, dir: string): Promise<string> {
-  return new Promise(resolve => {
-
-    try { mkdirSync(dir, { recursive: true }) } catch { /* ignore */ }
-    const base = (messageId || key).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || 'att'
-    // NB: +messages-resources-download has NO --format flag (it emits JSON natively);
-    // passing --format makes lark-cli print "Usage:" and the download fails.
-    const args = ['im', '+messages-resources-download', '--message-id', messageId,
-      '--type', resType, '--file-key', key, '--output', base, '--as', 'user']
-    const quoted = args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ')
-    const child = spawn('bash', ['-lc',
-      `export NVM_DIR="$HOME/.nvm" && [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; ${cfg.lark_cli_bin} ${quoted}`],
-      { cwd: dir })
-    let stdout = '', stderr = ''
-    child.stdout.on('data', d => (stdout += d.toString()))
-    child.stderr.on('data', d => (stderr += d.toString()))
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('') }, ATTACH_DOWNLOAD_TIMEOUT_MS)
-    child.on('close', () => {
-      clearTimeout(timer)
-      try {
-        const j = JSON.parse(stdout)
-        const p = j?.data?.saved_path
-        if (j?.ok && p) { log(`attachment saved (${kind})`); resolve(String(p)); return }
-      } catch { /* fall through to failure */ }
-      log(`attachment download failed (${kind})`)
-      resolve('')
-    })
-    child.on('error', () => { clearTimeout(timer); resolve('') })
-  })
+async function downloadLarkAttachment(messageId: string, resType: string, key: string, kind: string, dir: string): Promise<string> {
+  // With Copyparty, downloadOriginal already supplies a fresh private folder.
+  // Otherwise isolate even identical resource names across concurrent groups.
+  let temporary: string|undefined
+  try {
+    if (!useInbox) {
+      const parent=join(await realpath(DATA_DIR),'attachments',basename(dir))
+      await mkdir(parent,{recursive:true,mode:0o700})
+      if(await realpath(parent)!==parent)throw Error()
+      temporary=await mkdtemp(join(parent,'in-'))
+      dir=temporary
+    }
+    const base = (messageId || key).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80).replace(/^[.-]+/,'') || 'att'
+    const result = await runLarkCli(cfg.lark_cli_bin, ['im', '+messages-resources-download',
+      '--message-id', messageId, '--type', resType, '--file-key', key, '--output', base, '--as', 'user'],
+      dir, ATTACH_DOWNLOAD_TIMEOUT_MS)
+    const saved = result.ok && result.data?.data?.saved_path
+    if (typeof saved !== 'string' || !saved) throw Error()
+    const path=resolve(dir,saved)
+    if (dirname(path)!==dir || await realpath(path)!==path) throw Error()
+    const info=await lstat(path)
+    if (!info.isFile() || info.nlink!==1 || info.uid!==process.getuid?.() || !info.size) throw Error()
+    await chmod(path,0o600)
+    temporary=undefined
+    log('attachment saved (' + kind + ')')
+    return path
+  } catch {
+    if (temporary) await rm(temporary,{recursive:true,force:true}).catch(()=>log('attachment cleanup failed'))
+  }
+  log('attachment download failed (' + kind + ')')
+  return ''
 }
 
 // ─────────────────────────── inbound: per-group polling (B1/B3/B4) ──────────────
@@ -512,34 +587,43 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
   if (lastSeenIso === undefined) {
     const anchor = new Date(); anchor.setSeconds(0, 0)
     lastSeenIso = anchor.toISOString()
-    state.last_seen_msg_time[chatId] = lastSeenIso
-    saveState(state)
+    commitState({last_seen_msg_time:{...state.last_seen_msg_time,[chatId]:lastSeenIso}})
   }
-  const lastSeenMs = new Date(lastSeenIso).getTime()
-  const recent = state.recent_msg_ids ?? (state.recent_msg_ids = {})
-  const recentIds = recent[chatId] ?? []
   // A failed fetch must not discard an existing attachment batch.
   const msgs = await fetchChatMessages(chatId)
+  // If the operator abandons the restart, resume with this page, not a
+  // later one that might have pushed these messages outside the poll window.
+  while (transfers.paused) await new Promise(resolve => setTimeout(resolve, 250))
+  await transfers.track(() => processPage(chatId, group, new Date(lastSeenIso).getTime(), msgs))
   groupSuccess.set(chatId, Date.now())
-  groupFailures.delete(chatId)
   lastPollAt = new Date().toISOString()
+}
+
+async function processPage(chatId: string, group: GroupConfig, lastSeenMs: number, msgs: any[]) {
+  const recentIds = state.recent_msg_ids?.[chatId] ?? []
   const carried = state.pending_image_batches?.[chatId] ?? []
   const carriedIds = new Set(carried.map(item => item.mid))
-  if (state.pending_image_batches) delete state.pending_image_batches[chatId]
+  const seen = new Set([...recentIds, ...carriedIds])
 
   const queue: LarkQueueItem[] = []
+  let invalid = false
   for (const m of msgs) {
     const sender = m?.sender ?? {}
     // B3 self-filter: only the owner, only real users (not bots).
     if (sender.id !== cfg.self_open_id) continue
     if (sender.sender_type && sender.sender_type !== 'user') continue
-    const t = parseLarkTime(m?.create_time ?? '')
-    if (!t || t < lastSeenMs) continue          // 🔴 strict < keeps same-minute msgs
+    const t = typeof m?.create_time === 'string' ? parseLarkTime(m.create_time) : 0
+    if (!t) { invalid = true; continue }
+    if (t < lastSeenMs) continue               // strict < keeps same-minute msgs
     const mid = m?.message_id ?? ''
-    if (mid && recentIds.includes(mid)) continue // dedup
+    // Without a stable ID, replaying a provider page would start the same
+    // task on every poll. Continue processing unrelated valid messages.
+    if (typeof mid !== 'string' || !mid.trim()) { invalid = true; continue }
+    if (seen.has(mid)) continue
     const att = extractLarkAttachment(m)
     const text = extractText(m?.content)
     if (!text && !att) continue                 // deliver if there's text OR a downloadable attachment
+    seen.add(mid)
     // message_position is a per-chat monotonic sequence → use it to order messages
     // that share a (minute-precision) create_time, so a "text then image" pair keeps
     // its real order even within the same minute (needed for caption pairing).
@@ -568,10 +652,6 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
     index += batch.length
     // B4 replay: no sessions at all → defer (keep watermark for replay on reconnect).
     if (totalTargetCount() === 0) {
-      if (carried.length) {
-        const pending = state.pending_image_batches ?? (state.pending_image_batches = {})
-        pending[chatId] = carried
-      }
       log(`(no runtime targets; keeping watermark for replay on reconnect, chat=${group.name})`)
       break
     }
@@ -580,26 +660,49 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
     // join. The carry is durable; after restart the next poll flushes it.
     if (firstItem.att?.kind === 'image' && index === queue.length &&
         !batch.some(item => carriedIds.has(item.mid))) {
-      const pending = state.pending_image_batches ?? (state.pending_image_batches = {})
-      pending[chatId] = batch
-      for (const item of batch) rememberMsgId(recent, chatId, item.mid)
-      state.last_seen_msg_time[chatId] = new Date(batch[batch.length - 1].ts).toISOString()
-      saveState(state)
+      commitBatch(chatId,batch,batch)
       break
     }
-    // Dedup truth: record + persist watermark + msgid BEFORE delivery.
-    for (const item of batch) rememberMsgId(recent, chatId, item.mid)
-    state.last_seen_msg_time[chatId] = new Date(batch[batch.length - 1].ts).toISOString()
-    saveState(state)
+    // Keep the carry durable while downloading. Commit synchronously just
+    // before dispatch: neither a lost target during fetch nor a later offline
+    // message may consume or resurrect an earlier batch.
+    function claim(target?:string) {
+      if (!totalTargetCount()) return false
+      commitBatch(chatId,batch,carried.slice(index),target)
+      return true
+    }
 
     if (batch.length > 1) {
+      // A trailing group and the next page can exceed the backend limit.
+      // Never publish a partial set, split it into unrelated model turns or
+      // launch an unbounded number of CLI processes before finding out.
+      if (useInbox && batch.length > inboxBatchLimit) {
+        if (!claim()) break
+        const error = await larkPlatform.send(chatId,
+          '⚠️ 本组 '+batch.length+' 张图片未投递。每批最多 '+inboxBatchLimit+' 张，请分批发送，并等待上一批确认。')
+        if (error) log('oversize image batch notice unconfirmed')
+        continue
+      }
       log(`image batch flush: ${batch.length} item(s)`)
       const stickyLast = state.last_target_by_chat?.[chatId]
       const rawTargets = stickyLast ? [stickyLast] : []
-      const downloaded = await Promise.all(batch.map(item =>
-        larkPlatform.fetchAttachment({ ...item.att!, channel: rawTargets[0] ?? 'main' })
-          .then(path => path ? { path, kind: item.att!.kind, messageId: item.mid } : null)))
-      const attachments = downloaded.filter((item): item is NonNullable<typeof item> => item !== null)
+      const attachments: {path:string,kind:string,messageId:string}[] = []
+      for (let offset=0; offset<batch.length; offset+=4) {
+        const paths=await Promise.all(batch.slice(offset,offset+4).map(item=>
+          larkPlatform.fetchAttachment({ ...item.att!, channel: rawTargets[0] ?? 'main' }).catch(()=>'')
+        ))
+        paths.forEach((path,i)=>{
+          const item=batch[offset+i]
+          if(path)attachments.push({path,kind:item.att!.kind,messageId:item.mid})
+        })
+      }
+      let claimed = false
+      try {
+        claimed = claim()
+        if (!claimed) break
+      } finally {
+        if (!claimed) await releaseDownloads(attachments)
+      }
       let content = `[images: ${batch.length}]`
       if (attachments.length !== batch.length) content += `\n (${batch.length - attachments.length} attachment download(s) failed; remaining files only)`
       await inboundDispatch(rawTargets, content, {
@@ -619,6 +722,7 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
     let rawTargets: string[]
     let content: string
     let attachment_path = ''
+    let nextTarget: string | undefined
 
     if (q.att) {
       // Attachment → the chat's sticky target (same store as text). lark images carry no
@@ -639,13 +743,17 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
       const sticky = applyStickyRouting(p, state.last_target_by_chat?.[chatId])
       rawTargets = sticky.rawTargets
       content = p.body  // deliver content in every case (route-stripped / bare / unquoted)
-      const byChat = state.last_target_by_chat ?? (state.last_target_by_chat = {})
-      if (sticky.lastTarget && sticky.lastTarget !== byChat[chatId]) {
-        byChat[chatId] = sticky.lastTarget
-        saveState(state)
-      }
+      nextTarget = sticky.lastTarget
     }
 
+    const files = attachment_path && useInbox ? [{path:attachment_path,kind:q.att!.kind,messageId:q.mid}] : undefined
+    let claimed = false
+    try {
+      claimed = claim(nextTarget)
+      if (!claimed) break
+    } finally {
+      if (!claimed && files) await releaseDownloads(files)
+    }
     await inboundDispatch(rawTargets, content, {
       chat_id: chatId,            // the Lark group → reply routes back here
       sender_name: q.sender,
@@ -657,33 +765,39 @@ async function pollGroup(chatId: string, group: GroupConfig): Promise<void> {
         attachment_path,
         attachment_kind: q.att?.kind ?? '',
       } : {}),
-    }, attachment_path && useInbox ? [{path:attachment_path,kind:q.att!.kind,messageId:q.mid}] : undefined)
+    }, files)
   }
+  if (invalid) throw new PollFailure('invalid_response')
 }
 
-// Per-group scheduler: a base tick at the global interval; each group polls at its
-// own interval, never overlapping itself (groupInFlight guard).
+function groupInterval(group:GroupConfig) {
+  return pollInterval(group.poll_interval_seconds ?? cfg.poll_interval_seconds)
+}
+
+// The global interval is a default, not a minimum or a clock quantum.
 function startPollScheduler(): void {
-  const baseTickMs = Math.max(1, cfg.poll_interval_seconds) * 1000
-  const tick = (): void => {
-    if (!running) return
-    const now = Date.now()
-    for (const [chatId, group] of Object.entries(cfg.groups)) {
-      const intervalMs = Math.max(1, group.poll_interval_seconds ?? cfg.poll_interval_seconds) * 1000
-      if (groupInFlight[chatId]) continue
-      if (now - (groupLastPolledMs[chatId] ?? 0) < intervalMs) continue
-      groupLastPolledMs[chatId] = now
-      groupInFlight[chatId] = true
+  for (const [chatId, group] of Object.entries(cfg.groups)) {
+    let inFlight = false
+    const tick = (): void => {
+      if (!running || transfers.paused || inFlight) return
+      inFlight = true
       pollGroup(chatId, group)
-        .catch(() => {
+        .then(() => {
+          groupFailures.delete(chatId)
+          groupIssues.delete(chatId)
+        })
+        .catch(error => {
+          const reason = error instanceof PollFailure ? error.message : 'processing'
+          groupIssues.set(chatId, reason)
           groupFailures.set(chatId, (groupFailures.get(chatId) ?? 0) + 1)
           pollErrors++
-          log('group poll failed')
+          log('group poll failed: ' + reason)
         })
-        .finally(() => { groupInFlight[chatId] = false })
+        .finally(() => { inFlight = false })
     }
+    tick()
+    setInterval(tick, groupInterval(group) * 1000)
   }
-  setInterval(tick, baseTickMs)
 }
 
 // ─────────────────────────── the Platform impl ──────────────────────────────────
@@ -693,7 +807,11 @@ export const larkPlatform: Platform = {
   send: (target, text) => postToLarkWebhook(target, text),
   async sendOriginal(target, file) {
     if (!Object.hasOwn(cfg.groups, target)) return 'rejected'
-    return larkOriginal(cfg.lark_cli_bin, target, file)
+    try {
+      const receipt = await larkOriginal(cfg.lark_cli_bin, target, file)
+      lastFile = receipt
+      return receipt
+    } catch { lastFile = 'unknown'; return 'unknown' }
   },
   startStream: startCardStream,
   updateStream: (rawHandle, text) => enqueueCardUpdate(rawHandle as LarkStreamHandle, text, false),
@@ -718,21 +836,32 @@ export const larkPlatform: Platform = {
   },
   statusFields() {
     const groups = Object.entries(cfg.groups)
+    const pending = Object.entries(state.pending_image_batches ?? {}).filter(([,batch]) => batch.length)
+    const active = pending.filter(([id]) => Object.hasOwn(cfg.groups, id)).length
     const stale = groups.some(([id, group]) => {
       const last = groupSuccess.get(id)
-      const interval = Math.max(1, group.poll_interval_seconds ?? 0, cfg.poll_interval_seconds)
+      const interval = groupInterval(group)
       return last !== undefined && Date.now() - last > Math.max(120_000, interval * 4000)
     })
-    const degraded = !groups.length || [...groupFailures.values()].some(n => n >= 3)
+    const issues = [...new Set(groupIssues.values())].sort()
+    const degraded = !groups.length || issues.includes('authentication') || issues.includes('permission') ||
+      issues.includes('storage') ||
+      [...groupFailures.values()].some(n => n >= 3)
     const health = degraded ? 'degraded' : stale ? 'stale'
       : groups.every(([id]) => groupSuccess.has(id)) ? 'healthy' : 'starting'
     return {
       ok: health === 'healthy' || health === 'starting',
       inbound_health: health,
+      lark_poll_issues: issues,
+      lark_groups_checked: groupSuccess.size,
+      lark_groups_total: groups.length,
+      lark_last_card_start: lastCard,
+      lark_last_file: lastFile,
       poll_errors_total: pollErrors,
       last_poll_at: lastPollAt,
       watermarks: state.last_seen_msg_time,
-      pending_attachment_batches: Object.keys(state.pending_image_batches ?? {}).length,
+      pending_attachment_batches: active,
+      inactive_attachment_batches: pending.length - active,
     }
   },
   isSelf(msg: any): boolean {
@@ -749,7 +878,7 @@ export const larkPlatform: Platform = {
   startInbound(dispatch: InboundDispatch): void {
     inboundDispatch = dispatch
     const groupCount = Object.keys(cfg.groups).length
-    log(`lark per-group polling starting (${groupCount} group(s), base ${cfg.poll_interval_seconds}s)`)
+    log(`lark per-group polling starting (${groupCount} group(s), default ${cfg.poll_interval_seconds}s)`)
     startPollScheduler()
   },
 }
@@ -772,12 +901,10 @@ export function initLark() {
     pidPath: PID_PATH,
     logger: log,
     numbering: {
-      numbers: state.channel_numbers ?? {},
+      numbers: {...state.channel_numbers},
       next: state.next_channel_number ?? 1,
       persist: (numbers: Record<string, number>, next: number) => {
-        state.channel_numbers = numbers
-        state.next_channel_number = next
-        saveState(state)
+        commitState({channel_numbers:{...numbers}, next_channel_number:next})
       },
     },
     codex: {

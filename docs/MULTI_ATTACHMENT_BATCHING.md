@@ -20,6 +20,8 @@ the members concurrently, preserves update order, and dispatches once. Pending
 groups are rescheduled on daemon startup. Messages without `media_group_id`
 retain the immediate legacy path. A later standalone message or different album
 is an exact boundary and flushes the older group first, preserving input order.
+That includes members appended while the earlier snapshot is downloading:
+they must be drained before a later message can change the sticky target.
 
 ## Lark
 
@@ -33,6 +35,11 @@ timestamp, position gaps, and routing boundaries end a burst. This adds at most
 one poll interval to a standalone Lark image while avoiding speculative merging
 across unrelated requests.
 
+Resource downloads run in ordered groups of at most four per chat. With
+Copyparty enabled, a burst over the 20-file limit (including any carry from
+the previous page) is not downloaded, split into model turns or sent as a
+partial set. The daemon attempts one notice asking the sender to divide it.
+
 ## Failure behavior
 
 - A failed member download does not discard successfully downloaded siblings.
@@ -44,14 +51,21 @@ across unrelated requests.
   daemon state; no credentials enter batch metadata or logs.
 - Models receive only the exact downloaded paths named by the delivery and must
   not enumerate a shared attachment directory.
-- Delivery is intentionally at-least-once across the narrow crash window between
-  downstream acceptance and clearing the pending state. A stable `batch_id`
-  makes a rare replay diagnosable; preferring replay avoids silent image loss.
+- Telegram: a failed pre-dispatch route write is retried automatically. If the
+  last consumer disconnects during download, the album remains pending until
+  a consumer returns. If the final state write fails after dispatch, the running daemon
+  retries just the write. A crash before that write succeeds can still replay
+  the pending snapshot. A stable `batch_id` helps diagnose this narrow window.
+- Lark: claim the batch **before** dispatch. A rejected state write leaves the
+  batch unclaimed; a crash after a successful claim does not replay it. These
+  cursor semantics do not guarantee exactly-once downstream delivery.
 
 ## Observability
 
-`/api/status` exposes `pending_attachment_batches`. A healthy idle daemon reports
-zero. Telegram logs a count-only `media group flush` event; Lark logs a count-only
+`/api/status` exposes `pending_attachment_batches`. Telegram also reports
+`failed_attachment_batches` and degraded inbound health for a failed flush.
+Waiting for a consumer alone is not a failure. Telegram logs a count-only
+`media group flush` event; Lark logs a count-only
 `image batch flush` event. Neither log entry includes captions, file paths, or
 credentials.
 

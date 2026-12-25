@@ -8,9 +8,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { CodexRuntimeManager } from '../../channels/core/src/codex/runtime-manager.ts'
-import { createHttpApp } from '../../channels/core/src/http.ts'
-import { runtimeTargetOf } from '../../channels/core/src/targets.ts'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const mixed=process.argv.includes('--mixed')
@@ -26,6 +23,12 @@ writeFileSync(wrapper, `#!/bin/sh\nexec tmux -L '${socket}' "$@"\n`, { mode: 0o7
 const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: join(root, 'codex'), TERM: 'xterm-256color', LANG: 'C.UTF-8',
   KA_HOME: runtime, KA_STATE_DIR: join(runtime, 'state'), KA_CONFIG_DIR: join(runtime, 'config'),
   KA_CONFIG: join(runtime, 'config/config.yaml'), OPS_CONFIG: join(runtime, 'config/workshop.yaml'), TMUX_BIN: wrapper }
+// The in-process daemon must use the same isolated configuration as its
+// children, including inbox selection at module load and HTTP auth at startup.
+Object.assign(process.env,{KA_HOME:runtime,KA_CONFIG_DIR:env.KA_CONFIG_DIR,KA_CONFIG:env.KA_CONFIG,KA_STATE_DIR:env.KA_STATE_DIR})
+const {CodexRuntimeManager}=await import('../../channels/core/src/codex/runtime-manager.ts')
+const {createHttpApp}=await import('../../channels/core/src/http.ts')
+const {runtimeTargetOf}=await import('../../channels/core/src/targets.ts')
 if(dual){
  env.CODEX_HOME='/home/lab/.codex'
  for(const k of ['HTTP_PROXY','HTTPS_PROXY','NO_PROXY','SSL_CERT_FILE'])env[k]=process.env[k]
@@ -80,7 +83,8 @@ const channel = createHttpApp(platform, manager).listen(0, '127.0.0.1')
 await new Promise(resolve => channel.once('listening', resolve))
 const cli = join(runtime, 'workshop/ops/workshop.sh')
 async function command(...args) {
-  const child = spawn('bash', [cli, ...args, '--skip-daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const options = ['start','stop'].includes(args[0]) ? ['--skip-daemon'] : []
+  const child = spawn('bash', [cli, ...args, ...options], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''; child.stdout.on('data', b => output += b); child.stderr.on('data', b => output += b)
   const code = await new Promise(resolve => child.once('exit', resolve))
   assert.equal(code, 0, output.slice(-5000)); return output

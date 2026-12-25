@@ -25,6 +25,12 @@ The Channel daemon must have the session-switch API installed first.
   Rotating again before the first turn is saved is refused (no rollback anchor).
 - Inbound messages during the switch enter a private, atomically written hold
   queue (including attachment references). Registration retries do not bypass it.
+  A rejected write is not kept for later delivery. If the initial journal write
+  fails after an ACP freeze, Channel attempts to thaw the same generation.
+  If thaw cannot be confirmed, inspect the host before retrying.
+- [Copyparty originals](copyparty-inbox.md) are checked again before release.
+  An expired or unverifiable batch is marked `unavailable` and skipped; resend
+  it after restoring the inbox. Other pending entries continue in order.
 - The TUI, registrar and Channel must agree on the new thread before release.
   A failed startup restores the old binding and attempts to restart it. If
   recovery fails, the queue remains held and the command reports failure.
@@ -56,7 +62,7 @@ Tests use synthetic identities, isolated temporary roots and loopback endpoints:
 
 ```sh
 node --test tests/workshop-new-session.test.mjs tests/workshop-thread-selection.test.mjs
-node --experimental-strip-types --test tests/channel-core/session-switch.test.ts tests/channel-core/codex-registration-race.test.ts
+node --experimental-strip-types --test tests/channel-core/session-switch.test.ts tests/channel-core/inbox-switch.test.ts tests/channel-core/codex-registration-race.test.ts
 # Opt-in real Codex/TUI + Channel with a local mock model, isolated from production:
 pnpm test:workshop:sessions:e2e
 ```

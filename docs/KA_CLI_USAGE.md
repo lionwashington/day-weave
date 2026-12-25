@@ -353,7 +353,7 @@ cron installation or keepalives to a managed host.
 | `ka services install` / `apply` / `uninstall` | Preview initial installation, reconciliation or removal. Append `--execute` **last**. Only an unchanged `apply` can run without host authorization. |
 | `ka services status [ROLE]` | Check readiness, including Workshop defaults, or job registration |
 | `ka services doctor [ROLE]` | Also verify integrity and detect drift; drift is checked globally |
-| `ka services agent --help` | Optional [host-enrolled service agent](components/service-agent.md); limited Channel/KB grant, or Linux `all` for the pinned service and timer catalog and component releases |
+| `ka services agent --help` | Optional [host-enrolled service agent](components/service-agent.md); limited Channel/KB grant, or systemd / launchd `all` for the pinned service and timer catalog and component releases |
 | `ka services start\|stop\|restart [ROLE] [--execute]` | **Immediate**, not a preview. Optional `--execute` requests host administrator operation |
 
 Choose a key shown by `status`, e.g. `workshop`, `channel`, `kb`, `serve`

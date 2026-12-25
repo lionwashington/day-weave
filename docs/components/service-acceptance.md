@@ -31,6 +31,52 @@ selective updates do not interrupt a busy mate. On macOS test launchctl, macFUSE
 sandbox and privacy prompts on the native target; plist parsing is not sufficient.
 Keep real external deliveries, billing and production cutover outside this suite.
 
+### Full service-agent gate
+
+Build the CLI and run `python3 -IB tests/service-agent.py`. On Linux the
+launchd tests use synthetic plists, a simulated manager and a real Unix
+stream; they do **not** prove launchd activation. On an isolated Mac also:
+
+1. Run that suite as an ordinary user, then from a disposable Mac desktop
+   run `python3 -IB tests/manual/launchd-agent-socket.py --execute`. This
+   temporarily loads a unique user-domain listener, verifies the native
+   activation ABI, ownership, mode, two connections and peer credentials,
+   then unloads it. It neither enrolls an operator nor touches a KA socket.
+2. In a disposable VM follow [full enrollment](service-agent.md) with two
+   synthetic accounts. Test before login. Verify system socket peer UID 0,
+   operator-only 0600 file, worker UID equal to the target, no reverse access.
+   Check the limited profile cannot deploy and a modified plist is rejected.
+3. With a harmless sentinel job, test idle timer pause/resume, refusal while
+   running, one manual start and SIGTERM with schedule intact. Check no
+   business replay on resume. Test each service and verify actual health.
+4. Stage a changed Channel and KB, verify role-specific PID turnover,
+   repeat unchanged, roll back and force a readiness failure. Verify recovery
+   of the prior link, receipt and roster. Reboot and repeat status; revoke
+   both endpoints and verify no access. Do not count a preview as a switch.
+
+### Lark and original files
+
+Run `pnpm --filter lark-channel test` and
+`node --experimental-strip-types --test tests/channel-core/restart-fence.test.ts`.
+The latter uses the real Python client and an isolated authenticated Unix
+listener. Check refusal during a held batch, an active download and an upload,
+a mismatched PID, detached mate work and auto-expiry. Verify reads still work
+while mutating MCP and HTTP requests are refused, and that a failed notification
+isn't reported as a successful broadcast. Test Lark target loss during download
+and immediately after delivery, same-page duplicates and dormant group queues.
+Force the state rename to fail, verify the cursor does not advance, repair the
+fixture and check single delivery. Missing message IDs must not trigger a turn.
+The socket release lab runs Lark under both manager doubles, including blocked
+upgrades and automatic rollback. Test an explicit rollback with a stale but
+responsive Channel, slow pre-control checks, and fleet upgrade → targeted
+apply → rollback. A timeout after switching must retain the journal.
+
+On a disposable host also check a long polling interval, the service user's
+pre-login credentials, an explicit permission denial, and recovery without
+advancing a pending cursor. Check the card, text fallback and a synthetic
+file separately. Compare original bytes, then confirm no second delivery.
+No external API permission can be certified by the local doubles.
+
 ## Repeatable checks
 
 In a fresh checkout with the locked build dependencies installed, build core,

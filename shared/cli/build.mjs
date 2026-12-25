@@ -29,7 +29,7 @@ try {
     'shared/ops/common.sh', 'shared/ops/local_http.py', 'shared/ops/local-client.mjs',
     'shared/ops/local-auth.mjs', 'shared/ops/service_runtime.py', 'shared/ops/service_host.py',
     'shared/ops/native-services.py', 'shared/ops/auth.py', 'shared/ops/auth_audit.py',
-    'shared/ops/component-release.py',
+    'shared/ops/component-release.py', 'shared/ops/service_agent_host.py',
     'channels/ops/daemon.sh', 'channels/ops/reply-safety-hook.py', 'cron/ops/cron-run.sh',
     'kb/ops/kb-reindex.sh', 'workshop/ops/default-recovery.py', 'workshop/ops/workshop-actions.sh',
     ...['codex/bin/start-pane.sh','cc/bin/start-pane.sh','codex/new-session.mjs','codex/probe-ready.mjs',

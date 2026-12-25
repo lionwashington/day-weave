@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parse } from 'yaml'
 import { downloadOriginal, useInbox } from '../core/src/copyparty.ts'
+import { transfers } from '../core/src/transfer.ts'
 import type { DaemonOptions } from '../core/src/daemon.ts'
 import type { InboundDispatch, Platform } from '../core/src/platform.ts'
 import { parseRoutingPrefix, applyStickyRouting } from '../core/src/routing.ts'
@@ -185,7 +186,7 @@ export class WhatsApp implements Platform {
       if (!this.state.agent) this.save({agent:entry.id})
       if (value.messages?.length && !ready) return false
       for (const m of value.messages ?? []) {
-        await this.receive(m, dispatch)
+        await transfers.track(() => this.receive(m, dispatch))
         this.progress = Date.now()
       }
       this.save({offset:page.next_offset})

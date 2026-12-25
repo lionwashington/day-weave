@@ -1040,13 +1040,37 @@ class Lab(unittest.TestCase):
             d.execute(d.current(), snapshot)
         self.assertFalse(m.events)
 
+    def test_launchd_identity_ignores_nested_pid_and_rejects_uncertain_state(self):
+        p = plan.Plan("launchd")
+        m = Manager(p)
+        file = m.directory / (p.label("channel") + ".plist")
+        raw = f"system/job = {{\n\tpath = {file}\n\tenvironment = {{\n\t\tpid = 333\n\t}}\n"
+        with patch.object(m, "command") as ctl:
+            ctl.return_value = raw + "\tstate = waiting\n}"
+            self.assertTrue(m.active("channel"))
+            self.assertIsNone(m.pid("channel"))
+            ctl.return_value = raw + "\tstate = running\n\tpid = 215\n}"
+            self.assertEqual(m.pid("channel"), 215)
+            for bad in (raw + "\tstate = running\n}", raw + "\tpid = 23\n\tpid = 25\n}",
+                        raw.replace(".plist", ".other") + "\tpid = 23\n}"):
+                ctl.return_value = bad
+                with self.assertRaises(ValueError):
+                    m.pid("channel")
+        with patch("service_host.sp.run") as run:
+            run.return_value.returncode = 113
+            self.assertFalse(m.active("channel"))
+            run.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                m.active("channel")
+
     def test_native_control_contract(self):
         for backend in ("systemd", "launchd"):
             p = plan.Plan(backend)
             m = Manager(p)
             with patch.object(m, "command") as ctl:
                 for role in ["channel", "job.sample"]:
-                    ctl.return_value = "215" if m.linux else "system/job = {\n\tpid = 215\n}"
+                    file = m.directory / (p.label(role) + ".plist")
+                    ctl.return_value = "215" if m.linux else f"system/job = {{\n\tpath = {file}\n\tpid = 215\n}}"
                     self.assertEqual(m.pid(role), 215)
                     self.assertIn(
                         p.label(role) + ".service" if m.linux else "system/" + p.label(role),

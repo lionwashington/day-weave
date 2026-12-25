@@ -7,7 +7,7 @@
 // Run: node --experimental-strip-types --test tests/e2e.test.ts
 import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync,readdirSync,statSync } from 'node:fs'
+import { mkdirSync,readFileSync,readdirSync,renameSync,rmdirSync,statSync } from 'node:fs'
 import {join} from 'node:path'
 import {
   startMockTelegram, startDaemon, connectClient, waitFor,
@@ -183,6 +183,7 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
   })
 
   test('photo attachment (sticky to main) is downloaded; path + placeholder delivered', async () => {
+    mock.delayNextDownloads(1,1200)
     main.received.length = 0  // last_target=main from the prior test → bare photo sticks to main
     updateId += 1
     mock.push({
@@ -195,6 +196,13 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
         photo: [{ file_id: 'small', file_unique_id: 'us' }, { file_id: 'large', file_unique_id: 'ulg' }],
       },
     })
+    let active = false
+    for(let i=0;i<40 && !active;i++) {
+      const status:any = await (await fetch(daemon.baseUrl+'/api/status')).json()
+      active = status.transfers_in_flight===1 && status.pending_attachment_batches===0
+      await new Promise(r=>setTimeout(r,50))
+    }
+    assert.ok(active,'unbatched photo download must block activation')
     const ok = await waitFor(() => main.received.some(r => r.meta.attachment_path))
     assert.ok(ok, 'main should receive a notification with attachment_path')
     const n = main.received.find(r => r.meta.attachment_path)!
@@ -308,6 +316,54 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
         .map(([, path]) => path))
     assert.equal(deliveredPaths.some(path => /delayed-1\.jpg$/.test(path)), true)
     assert.equal(deliveredPaths.some(path => /delayed-2\.jpg$/.test(path)), true)
+  })
+
+  test('a route switch cannot steal a late album member while the first download is active',async()=>{
+    const group='late-before-switch'
+    const push=(pos:number)=>mock.push({update_id:++updateId,message:{
+      message_id:updateId,media_group_id:group,from:{id:Number(OWNER)},chat:{id:Number(OWNER)},date:1,
+      caption:pos===1?'to main: ordered':undefined,
+      photo:[{file_id:'late-'+pos,file_unique_id:'late-'+pos}],
+    }})
+    const gate=mock.holdDownload()
+    try {
+      push(1)
+      assert.ok(await waitFor(gate.started,5000))
+      push(2)
+      pushOwnerText('to ka: switch after photos')
+      assert.ok(await waitFor(()=>JSON.parse(readFileSync(join(daemon.dataDir,'state.json'),'utf8')).offset===updateId,3000))
+    } finally {gate.resume()}
+    const photos=(client:ChannelClient)=>client.received.filter(r=>r.meta.media_group_id===group)
+    assert.ok(await waitFor(()=>ka.received.some(r=>r.content==='switch after photos')&&photos(main).length+photos(ka).length===2,6000))
+    assert.equal(photos(ka).length,0)
+    assert.equal(photos(main).length,2)
+  })
+
+  test('failed album cleanup retries only persistence, not an accepted delivery',async()=>{
+    const file=join(daemon.dataDir,'state.json')
+    const group='album-save-failure'
+    const gate=mock.holdDownload()
+    const status=()=>fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
+    const photos=()=>main.received.filter(r=>r.meta.media_group_id===group)
+    mock.push({update_id:++updateId,message:{message_id:updateId,media_group_id:group,
+      from:{id:Number(OWNER)},chat:{id:Number(OWNER)},date:1,caption:'to main: persistence',
+      photo:[{file_id:'persist',file_unique_id:'persist'}]}})
+    try{
+      assert.ok(await waitFor(gate.started,5000))
+      renameSync(file,file+'.saved')
+      mkdirSync(file)
+      try{
+        gate.resume()
+        assert.ok(await waitFor(()=>photos().length===1,3000))
+        assert.ok(await waitFor(async()=>(await status()).inbound_health==='degraded',2500))
+        assert.equal((await status()).pending_attachment_batches,1)
+      }finally{rmdirSync(file);renameSync(file+'.saved',file)}
+    }finally{gate.resume()}
+    assert.ok(await waitFor(async()=>(await status()).pending_attachment_batches===0,5000))
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).pending_media_groups,{})
+    assert.equal(photos().length,1)
+    assert.equal((await status()).inbound_health,'healthy')
+    assert.equal(readdirSync(daemon.dataDir).some(n=>n.startsWith('state.json.tmp-')),false)
   })
 
   test('a following message cannot overtake a pending Telegram album', async () => {
@@ -451,6 +507,40 @@ describe('inbound: Telegram → MCP notification (sticky routing)', () => {
     assert.equal(main.received.some(r => r.content === 'bare after ghost'), false)
     assert.equal(ka.received.some(r => r.content === 'bare after ghost'), false)
   })
+})
+
+test('a failed route save and the last consumer leaving mid-download both preserve the pending album',async()=>{
+  const bot=await startMockTelegram()
+  const d=await startDaemon({apiRoot:bot.url,ownerChatId:OWNER,initialState:{offset:1}})
+  const status=()=>fetch(d.baseUrl+'/api/status').then(r=>r.json())
+  const file=join(d.dataDir,'state.json')
+  const hold=bot.holdDownload()
+  let client:ChannelClient|undefined
+  try{
+    client=await connectClient(d.baseUrl,'main')
+    bot.push({update_id:1,message:{message_id:1,media_group_id:'disconnect',date:1,from:{id:Number(OWNER)},
+      chat:{id:Number(OWNER)},caption:'to main: pending',photo:[{file_id:'fixture',file_unique_id:'fixture'}]}})
+    assert.ok(await waitFor(async()=>(await status()).pending_attachment_batches===1))
+    renameSync(file,file+'.saved')
+    mkdirSync(file)
+    try{
+      assert.ok(await waitFor(async()=>(await status()).failed_attachment_batches===1))
+      assert.equal(hold.started(),false)
+    }finally{rmdirSync(file);renameSync(file+'.saved',file)}
+    assert.ok(await waitFor(hold.started,5000),'resume automatically after a pre-dispatch storage error')
+    const id=(await status()).sessions[0].id
+    await client.close()
+    await fetch(d.baseUrl+'/mcp',{method:'DELETE',headers:{'mcp-session-id':id}})
+    assert.ok(await waitFor(async()=>(await status()).mcp_sessions===0))
+    hold.resume()
+    assert.ok(await waitFor(async()=>(await status()).transfers_in_flight===0))
+    assert.equal((await status()).pending_attachment_batches,1)
+    client=await connectClient(d.baseUrl,'main')
+    assert.ok(await waitFor(()=>client!.received.length>0))
+    assert.deepEqual(client.received.map(m=>m.content),['pending'])
+    assert.ok(await waitFor(async()=>(await status()).pending_attachment_batches===0))
+    assert.equal((await status()).failed_attachment_batches,0)
+  }finally{hold.resume();await client?.close();await d.stop();await bot.close()}
 })
 
 test('persisted Telegram media group survives restart and waits for a target', async () => {

@@ -57,7 +57,7 @@ try{
 }
 
 const wh=await lark.startMockWebhook()
-const ld=await lark.startDaemon({webhookUrl:wh.url,inboxConfig,pollIntervalSeconds:1,chatId:'oc_test',
+const ld=await lark.startDaemon({webhookUrl:wh.url,inboxConfig,inboxRoot:process.env.KA_HOME,pollIntervalSeconds:1,chatId:'oc_test',
   initialState:{last_target_by_chat:{oc_test:'alpha'},last_seen_msg_time:{oc_test:'2028-01-01T00:00:00Z'}}})
 const client=await lark.connectClient(ld.baseUrl,'alpha')
 try{

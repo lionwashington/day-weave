@@ -16,8 +16,11 @@ test('a slow, bounded inbox probe can finish after the HTTP deadline without cro
   writeFileSync(join(root,'config','copyparty-inbox.json'),'{}')
   writeFileSync(join(root,'shared','ops','copyparty-inbox.py'),`
 import json,sys,time
+from pathlib import Path
 names=json.load(sys.stdin)
-time.sleep(1.2)
+folder=Path(__file__).parent
+with (folder/'calls').open('a') as out: print(names[0], file=out)
+while not (folder/names[0]).exists(): time.sleep(.01)
 print(json.dumps(dict(ready=True,server=True,mount=True,reserve_ok=True,unavailable=[])))
 `)
   Object.assign(process.env,{KA_HOME:root,KA_CONFIG_DIR:join(root,'config'),KA_NATIVE_PYTHON:'python3'})
@@ -26,10 +29,23 @@ print(json.dumps(dict(ready=True,server=True,mount=True,reserve_ok=True,unavaila
   assert.equal(inboxHealth(['a']),slow)
   assert.equal((await slow).ready,false)
   assert.equal((await inboxHealth(['b'])).ready,false)
-  await new Promise(done=>setTimeout(done,1050))
-  assert.equal((await inboxHealth(['a'])).ready,true)
+  // Release the synthetic child only after the HTTP deadline. Wall-clock
+  // sleeps cannot tell whether a busy runner has actually scheduled python.
+  async function complete(name:string) {
+    writeFileSync(join(root,'shared','ops',name),'')
+    const until = Date.now()+5000
+    while (Date.now()<until) {
+      const health = await inboxHealth([name])
+      if (health.ready) return
+      assert.equal(health.checking,true)
+      await new Promise(done=>setTimeout(done,25))
+    }
+    assert.fail('inbox probe did not finish')
+  }
+  await complete('a')
   assert.equal((await inboxHealth(['b'])).ready,false)
-  await new Promise(done=>setTimeout(done,900))
+  await complete('b')
+  assert.deepEqual(readFileSync(join(root,'shared','ops','calls'),'utf8').trim().split('\n'),['a','b'])
 })
 
 test('missing storage is a separate fault, text and polling remain available', async t => {

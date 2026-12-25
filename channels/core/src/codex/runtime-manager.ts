@@ -140,6 +140,12 @@ export class CodexRuntimeManager {
       unregisterRuntimeTarget(name, buffer)
       registerRuntimeTarget(target)
       this.switches.delete(name)
+    }, async chat => {
+      try {
+        if(this.platform.resolveReplyTarget(chat) === chat &&
+           !await this.platform.send(chat,'⚠️ '+name+'：切换会话后无法核验附件原件，此条未投递，请重新发送。'))return
+      } catch { /* do not stall subsequent queued messages on a failed notice */ }
+      log('session switch attachment notice failed for '+name)
     }).catch(() => {
       if (this.stopped) return
       // Registration can race the previous delivery's completion. Only a
@@ -199,7 +205,18 @@ export class CodexRuntimeManager {
         const file = join(dirname(this.config.bindingsPath), 'session-switches', `${name}.json`)
         // Never publish an ownerless intermediate hold on disk.
         const upgrade = holdId ? {id:holdId, threadId:expectedThread!, cwd:expectedCwd!, runtime:target!.runtime, released:false} : undefined
-        const buffer = new SwitchBuffer(name, file, {upgrade, expectedRuntime:nextRuntime})
+        let buffer: SwitchBuffer
+        try {
+          buffer = new SwitchBuffer(name, file, {upgrade, expectedRuntime:nextRuntime})
+        } catch (error) {
+          // No durable hold exists. The original ACP generation still owns
+          // routing and must not stay frozen on a journal write failure.
+          if (agy) {
+            try { await agy.unfreeze() }
+            catch { throw Error('switch journal failed and ACP thaw was not confirmed; inspect host') }
+          }
+          throw error
+        }
         if(nextRuntime)this.expected.set(name,nextRuntime)
         if (target) unregisterRuntimeTarget(name,target)
         registerRuntimeTarget(buffer)

@@ -49,7 +49,8 @@ writeFileSync(status,JSON.stringify({alive:true,threadId:s.threadId}));
 `)
     try {
       const child = spawn(process.execPath, [cli, 'math', 'math', old.cwd, workflow, String(server.address().port), scenario === 'recover' ? '1' : '0'], {
-        env: { ...process.env, KA_STATE_DIR: root, TEST_SWITCH_WORKER: worker }, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { PATH:process.env.PATH, KA_HOME:root, KA_CONFIG_DIR:join(root,'config'),
+          KA_STATE_DIR:root, TEST_SWITCH_WORKER:worker }, stdio: ['ignore', 'pipe', 'pipe'],
       })
       let output = '', errors = ''; child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b)
       const code = await new Promise(resolve => child.on('exit', resolve))

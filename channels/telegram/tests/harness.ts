@@ -38,6 +38,7 @@ export interface MockTelegram {
   failNextDownloads(n: number): void
   /** Delay the next N downloads, allowing deterministic in-flight flush tests. */
   delayNextDownloads(n: number, ms: number): void
+  holdDownload(): { started: () => boolean; resume: () => void }
   setDownloadBytes(bytes: Buffer): void
   close(): Promise<void>
 }
@@ -73,6 +74,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   let getUpdatesCount = 0
   let downloadFailures = 0  // when >0, the next N file downloads abort (transient-failure injection)
   let delayedDownloads = 0
+  let hold: (()=>Promise<void>)|undefined
   let downloadDelayMs = 0
   let fileBytes=Buffer.from('MOCKIMGBYTES')
 
@@ -124,6 +126,11 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   // Injection: while downloadFailures>0, reset the socket → the daemon's fetch()
   // rejects with "fetch failed" (the exact transient symptom downloadAttachment retries on).
   app.get(/^\/file\/bot.*/, async (_req, res) => {
+    if (hold) {
+      const wait=hold
+      hold=undefined
+      await wait()
+    }
     if (downloadFailures > 0) {
       downloadFailures--
       res.destroy()
@@ -153,6 +160,13 @@ export async function startMockTelegram(): Promise<MockTelegram> {
     chatActions: () => actions,
     setHang: (on: boolean) => { hang = on },
     getUpdatesCount: () => getUpdatesCount,
+    holdDownload: () => {
+      let started=false
+      let resume!:()=>void
+      const wait=new Promise<void>(resolve=>{resume=resolve})
+      hold=()=>{started=true;return wait}
+      return {started:()=>started,resume}
+    },
     failNextDownloads: (n: number) => { downloadFailures = n },
     delayNextDownloads: (n: number, ms: number) => {
       delayedDownloads = n
@@ -289,10 +303,10 @@ export async function connectClient(baseUrl: string, name: string, toolsOnly = f
 }
 
 /** Poll until predicate true or timeout. */
-export async function waitFor(pred: () => boolean, ms = 4000, step = 50): Promise<boolean> {
+export async function waitFor(pred: () => boolean|Promise<boolean>, ms = 4000, step = 50): Promise<boolean> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
-    if (pred()) return true
+    if (await pred()) return true
     await new Promise(r => setTimeout(r, step))
   }
   return pred()

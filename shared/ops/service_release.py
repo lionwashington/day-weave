@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import runpy
 import secrets
@@ -20,8 +21,8 @@ import sys
 import tempfile
 import time
 
-from service_agent import (check, components, exchange, host_uid, lookup, roster)
-from service_agent_host import INSTANCE, endpoint, peer_uid
+from service_agent import (check, components, exchange, host_uid, lookup, rollback_guard, roster)
+from service_agent_host import INSTANCE, ChannelWindow, endpoint, peer_uid
 from service_deploy import Deployment, describe, lock_host
 from service_host import DeploymentError, Manager
 from service_plan import Plan, digest, quote
@@ -30,18 +31,31 @@ from service_runtime import atomic, status
 MAX_BYTES = 2 * 1024**3
 MAX_MANIFEST = 32 * 1024**2
 KINDS = ("telegram", "whatsapp", "lark")
+LARK_DENIAL = ("lark-authentication", "lark-permission")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 COMPONENT = runpy.run_path(str(Path(__file__).with_name("component-release.py")))
 
 
-def address(instance):
-    return endpoint("systemd", instance).with_suffix(".release.sock")
+def address(instance, backend="systemd"):
+    return endpoint(backend, instance).with_suffix(".release.sock")
 
 
 def export_units(plan, directory, instance, operator, agent):
-    # PID 1 owns both endpoints. The release socket spawns a target-UID process
-    # on demand, never a second privileged service or an always-running worker.
+    # PID 1 holds the release listener. No root worker or permanent helper.
     worker = plan.label("release")
+    env = dict(plan.env, PATH=plan.service_path)
+    if plan.backend == "launchd":
+        name = worker + ".plist"
+        job = dict(Label=worker, UserName=plan.user, Umask=0o077,
+                   EnvironmentVariables=env, ThrottleInterval=1, ExitTimeOut=30,
+                   ProgramArguments=[sys.executable, "-IB", str(plan.ops / "service-release-worker.py"),
+                                     instance, str(operator)],
+                   Sockets={"Release": dict(SockType="stream", SockPassive=True,
+                                            SockPathName=str(address(instance, "launchd")),
+                                            SockPathOwner=operator, SockPathMode=0o600)})
+        atomic(directory / name, plistlib.dumps(job).decode())
+        return {name:digest(directory/name)}
+    check(plan.backend == "systemd")
     files = {}
     for name, path, accept in ((agent, endpoint("systemd", instance), False),
                                (worker, address(instance), True)):
@@ -51,7 +65,6 @@ def export_units(plan, directory, instance, operator, agent):
         if accept:
             lines += ["Accept=yes", "MaxConnections=2"]
         files[name + ".socket"] = lines + ["[Install]", "WantedBy=sockets.target"]
-    env = dict(plan.env, PATH=plan.service_path)
     files[worker + "@.service"] = [
         "[Unit]", "Description=Day Weave unprivileged component activation",
         "[Service]", "User=" + plan.user, "UMask=0077", "StandardInput=socket",
@@ -149,7 +162,8 @@ def receive_tree(stream, path):
     total, links = 0, []
     for name, spec in sorted(record["files"].items()):
         dest = path / name
-        check(name and len(name) < 4096 and name.isprintable() and name != "release-manifest.json"
+        check(name and len(name) < 4096 and name.isprintable()
+              and name.partition("/")[0].casefold() != "release-manifest.json"
               and not name.startswith("/") and not set(name.split("/")) & {"", ".", ".."})
         dest.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
         if "link" in spec:
@@ -164,9 +178,12 @@ def receive_tree(stream, path):
         with dest.open("xb") as out:
             transfer(stream, out, size)
         dest.chmod(spec["mode"])
+    # Reserve the manifest before making links. Exclusive creation is also
+    # necessary on case/normalization-insensitive filesystems.
+    with (path/"release-manifest.json").open("xb") as manifest:
+        manifest.write(raw)
     for dest, link in links:
         dest.symlink_to(link)
-    (path/"release-manifest.json").write_bytes(raw)
     COMPONENT["verify"](path)
     COMPONENT["sync_tree"](path)
     return header["sha"]
@@ -211,7 +228,9 @@ def snapshot(folder, link, sha=None):
 def receipts(plan, folder, entry, scope, active, candidate):
     # Preserve provenance on checkouts which already track production-source.
     # A delegated installation without a checkout must not inherit operator paths.
-    path = plan.state / "production-source.json"
+    # The installer and agent apply keep this with the installation, even
+    # when sockets, locks and service state use a separate KA_STATE_DIR.
+    path = plan.root / "state/production-source.json"
     if not os.path.lexists(path):
         return lambda: None
     info = path.lstat()
@@ -249,6 +268,18 @@ def receipts(plan, folder, entry, scope, active, candidate):
     return record
 
 
+def release_block(role, action, health):
+    if health in LARK_DENIAL:
+        return health
+    if health == "ready":
+        return None
+    # A reachable, identified Channel may need a rollback precisely because
+    # polling is unhealthy. This exception never bypasses the idle reservation.
+    if role == "channel" and action == "rollback" and health in ("degraded", "stale"):
+        return None
+    return "target-not-ready"
+
+
 def transact(plan, deploy, role, pid, stream, stage, expected):
     folder, entry, scope = components(plan, role)
     history = deploy.directory / ("release-" + role + ".json")
@@ -277,17 +308,43 @@ def transact(plan, deploy, role, pid, stream, stage, expected):
         if candidate["manifest"] == active["manifest"]:
             return dict(outcome="unchanged", pid=pid)
         record = receipts(plan, folder, entry, scope, active, candidate)
-        check(deploy.m.pid(role) == pid and status(plan, role, pid) == "ready", "target not ready")
-        names = roster(plan, pid) if role == "channel" else set()
+        check(deploy.m.pid(role) == pid)
+        health = status(plan, role, pid)
+        action = "upgrade" if stage else "rollback"
+        blocked = release_block(role, action, health)
+        if blocked:
+            return dict(blocked=blocked)
         check(os.readlink(folder/"current") == current and describe(plan) == old)
         if stage is not None:
+            staged_dir = path.lstat()
             path.rename(folder/candidate["link"])
             check_release(folder, candidate)
-        journal = dict(action="upgrade" if stage else "rollback", role=role, pid=pid, prior=active, candidate=candidate)
+
+        def return_stage():
+            # Only the directory received by THIS worker can go back to its
+            # TemporaryDirectory. An explicit rollback uses a retained version.
+            if stage is None:
+                return
+            target = folder/candidate["link"]
+            check(os.readlink(folder/"current") == current and current != candidate["link"]
+                  and os.path.samestat(staged_dir, target.lstat()) and not os.path.lexists(path),
+                  "staged generation changed; inspect release store")
+            target.rename(path)
+        # Only freeze the poll cursor after slow staging and validation. A
+        # busy refusal must not retain an orphan release on every retry.
+        window = ChannelWindow(role)
+        try:
+            names = roster(plan, pid, reserve=True, recovering=health != "ready") if role == "channel" else set()
+            window.check()
+        except (ValueError, OSError, KeyError):
+            return_stage()
+            return dict(blocked="channel-not-idle")
+        journal = dict(action=action, role=role, pid=pid, prior=active, candidate=candidate)
         atomic(deploy.journal, json.dumps(journal))
         COMPONENT["switch"](folder, folder/candidate["link"])
         new = describe(plan)
         check(new[role]["files"] == old[role]["files"] and dict(old, **{role:new[role]}) == new)
+        window.check()
         control(stream, pid)
         live = readiness(plan, role, deploy.m, pid, names)
         check(describe(plan) == new and os.readlink(folder/"current") == candidate["link"])
@@ -301,13 +358,30 @@ def transact(plan, deploy, role, pid, stream, stage, expected):
         failed = deploy.m.pid(role) or 0
         check(failed != pid, "replacement unconfirmed; inspect pending.json")
         check_release(folder, active)
+        problem = None
+        window = ChannelWindow(role)
+        if role == "channel" and failed:
+            problem = status(plan, role, failed)
+            try:
+                rollback_guard(plan, failed, problem)
+                window.check()
+            except (ValueError, OSError, KeyError):
+                return dict(blocked="rollback-unsafe")
         COMPONENT["switch"](folder, folder/current)
         check(describe(plan) == old)
+        window.check()
         control(stream, failed)
         live = readiness(plan, role, deploy.m, failed, names)
+        if not live and problem in LARK_DENIAL:
+            return dict(blocked="lark-recovery")
         check(live and deploy.m.pid(role) == live, "rollback unconfirmed; inspect pending.json")
+        # No failed, unreferenced copy on every retry. Leave both generations
+        # intact whenever recovery is ambiguous or its manifest has changed.
+        if stage is not None:
+            check_release(folder, candidate)
+            return_stage()
         deploy.journal.unlink()
-        return dict(outcome="restored", pid=live)
+        return dict(outcome="restored", pid=live, **({"reason":problem} if problem in LARK_DENIAL else {}))
 
 
 def worker(stream, instance, plan):
@@ -319,8 +393,14 @@ def worker(stream, instance, plan):
     check(type(pid) is int and pid > 1 and plan.kind in KINDS)
     old = deploy.current()
     check(role in old and old == describe(plan), "reconcile service definitions")
-    check(old[role]["files"][plan.unit(role)] == req["pin"])
-    check(deploy.m.pid(role) == pid and status(plan, role, pid) == "ready")
+    unit = plan.label(role) + ".plist" if plan.backend == "launchd" else plan.unit(role)
+    check(old[role]["files"][unit] == req["pin"])
+    check(deploy.m.pid(role) == pid)
+    health = status(plan, role, pid)
+    blocked = release_block(role, action, health)
+    if blocked:
+        send(stream, blocked=blocked)
+        return
     folder, _, _ = components(plan, role)
     releases = folder/".releases"
     check(releases.resolve(strict=True) == releases and (folder/"current").is_symlink())
@@ -340,9 +420,28 @@ def worker(stream, instance, plan):
     send(stream, **result)
 
 
-def controller(stream, instance, action, role, execute, pid, pin, queued=None):
+def check_blocked(data, turn):
+    # The target worker runs under another UID. Never surface arbitrary text.
+    if set(data) != {"blocked"}:
+        return
+    code = data["blocked"]
+    if turn == 0 and code in LARK_DENIAL:
+        raise DeploymentError("Lark user poll not authorized; check ka doctor under the service account")
+    if turn == 0 and code == "target-not-ready":
+        raise DeploymentError("target health not eligible for this action; no switch attempted")
+    if turn == 0 and code == "channel-not-idle":
+        raise DeploymentError("Channel busy or idle state unverified; no switch attempted")
+    if turn == 1 and code == "rollback-unsafe":
+        raise DeploymentError("rollback paused: replacement may be active; inspect pending.json")
+    if turn == 2 and code == "lark-recovery":
+        raise DeploymentError("Lark poll authorization issue; rollback unconfirmed; check ka doctor and pending.json")
+    raise DeploymentError("unexpected release refusal")
+
+
+def controller(stream, instance, action, role, execute, pid, pin, queued=None, *, backend="systemd"):
     send(stream, instance=instance, action=action, role=role, execute=execute, pid=pid, pin=pin)
     hello = recv(stream)
+    check_blocked(hello, 0)
     check(hello.get("kind") in KINDS and hello == dict(kind=hello["kind"], role=role, pid=pid),
           "target not ready or no retained rollback")
     report = dict(instance=instance, action=action, role=role, mode="execute" if execute else "preview")
@@ -356,33 +455,44 @@ def controller(stream, instance, action, role, execute, pid, pin, queued=None):
         build(stream, hello["kind"], role, report["sha"])
     for turn in range(3):
         data = recv(stream)
+        check_blocked(data, turn)
         if "switch" not in data:
+            if turn == 2 and data.get("reason") in LARK_DENIAL:
+                check(data == dict(outcome="restored", reason=data["reason"], pid=lookup(backend,instance,role,pin)))
+                raise DeploymentError("Lark user poll authorization failed; previous generation restored")
             check(set(data) == {"outcome","pid"} and type(data["pid"]) is int)
             check(data["outcome"] == ("unchanged","ready","restored")[turn], "unexpected release outcome")
-            check(data["pid"] == lookup("systemd",instance,role,pin))
+            check(data["pid"] == lookup(backend,instance,role,pin))
             check(turn != 2, "activation failed; previous generation restored")
             return dict(report, **data)
         check(turn < 2 and set(data)=={"switch"} and type(data["switch"]) is int)
         expected = data["switch"]
+        window = ChannelWindow(role)
         check((expected == pid if turn == 0 else expected != pid) and
-              expected == lookup("systemd",instance,role,pin), "generation changed")
-        exchange("systemd", instance, "restart" if expected else "start", role, expected)
+              expected == lookup(backend,instance,role,pin), "generation changed")
+        window.check()
+        exchange(backend, instance, "restart" if expected else "start", role, expected)
         send(stream, accepted=True)
 
 
 def release(backend, action, role, instance, execute, queued=None):
-    check(backend == "systemd" and role in ("channel", "kb") and action in ("upgrade","rollback"))
+    check(backend in ("systemd","launchd") and role in ("channel", "kb")
+          and action in ("upgrade","rollback"))
     if not instance:
         instance = Plan(backend, schedules=False).prefix.split("weave.",1)[1].rstrip(".")
     check(INSTANCE.fullmatch(instance))
-    pid, pin = exchange(backend, instance, "status", role)
-    check(pid > 1, "start service before upgrading")
     with socket.socket(socket.AF_UNIX) as sock:
-        path = address(instance)
+        path = address(instance, backend)
+        root = host_uid(backend)
+        parent = path.parent.lstat()
+        check(stat.S_ISDIR(parent.st_mode) and parent.st_uid == root and not parent.st_mode & 0o022)
+        check(path.exists(), "release socket absent; check full catalog enrollment")
         info = path.lstat()
         check(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode)==0o600)
+        pid, pin = exchange(backend, instance, "status", role)
+        check(pid > 1, "start service before upgrading")
         sock.settimeout(1100)
         sock.connect(str(path))
-        check(peer_uid(sock) == host_uid(backend), "expected system socket activation")
+        check(peer_uid(sock) == root, "expected system socket activation")
         with sock.makefile("rwb") as stream:
-            return controller(stream, instance, action, role, execute, pid, pin, queued=queued)
+            return controller(stream, instance, action, role, execute, pid, pin, queued=queued, backend=backend)

@@ -149,6 +149,7 @@ echo ""
 printf '%s── channel daemon ──%s\n' "$C_DIM" "$C_RST"
 if [ -n "$_daemon_json" ] && command -v python3 >/dev/null 2>&1; then
     ka_whatsapp_status "$_dkind" "$_daemon_json"
+    ka_lark_status "$_dkind" "$_daemon_json"
     KA_DAEMON_JSON="$_daemon_json" python3 - <<'PY' 2>/dev/null || printf '  (could not parse daemon status)\n'
 import json, os, sys
 try:

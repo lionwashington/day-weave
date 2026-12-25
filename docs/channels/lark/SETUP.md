@@ -1,32 +1,24 @@
-# LarkPlatform Install & Test (on a machine with Lark + lark-cli)
+# Lark Channel installation and checks
 
-Connect a Claude Code session to a Lark group: send a message in the group → cc receives it; cc calls `reply` → it goes back to the group.
+Lark uses the shared Channel router and Workshop registrations. Each
+configured group has its own owner filter, cursor and last target. A user
+identity reads messages; a bot sends cards and files. The group's webhook
+allows text replies when cards are unavailable. None of those capabilities
+proves that the others work.
 
-> Optional Linux [Copyparty inbox](../../components/copyparty-inbox.md) replaces the default attachment paths below with per-mate read-only paths.
-
-> Deploy is via `install.sh`: `./install.sh --only lark-daemon --channel-kind=lark` bundles and selects only Lark. The combined `--only daemon` target remains available when both platform runtimes are wanted. Supervise with a cron self-heal job (see §5). Attachments ARE supported (image/file/audio/video → `lark-cli +messages-resources-download` → `attachments/`). A single attachment uses `meta.attachment_path`; conservative multi-image bursts use one notification with `attachment_count` and ordered `attachment_N_path` fields. See `docs/INSTALL_UBUNTU.md` and `docs/MULTI_ATTACHMENT_BATCHING.md` for details.
-
----
-
-## 0. Architecture in One Sentence
-
-`channels/core` is the platform-agnostic kernel (session / routing / MCP / HTTP / dispatch / probe-M6 /
-re-adopt reconnect / cc2cc / 404 self-heal). `lark-platform.ts` only implements Lark I/O. The deployed daemon runs at
-`http://127.0.0.1:9876`, and cc connects to it via MCP (dev-channel).
-
-```
-Lark group ──lark-cli poll──> lark daemon(9876) ──MCP notification──> Claude Code session
-Lark group <──webhook POST── lark daemon       <──reply tool── Claude Code session
-```
-
----
+Use [managed services](../../components/service-design.md) (systemd on Linux,
+system LaunchDaemons on macOS). Private installations use an authenticated
+Unix socket, not a public HTTP listener. The optional
+[Copyparty inbox](../../components/copyparty-inbox.md) gives the selected
+mate read-only originals. Do not add a cron watchdog or a second poller.
 
 ## 1. Prerequisites
 
 - **Node 22.5+**: `node -v`
 - **pnpm**: `npm i -g pnpm`
 - **lark-cli**: installed and **authenticated** (logged in with your Lark app credentials; needs `im:message`/read-message permission).
-  Verify: `lark-cli im +chat-messages-list --chat-id <some group id> --page-size 1 --format json` returns `{"ok":true,...}`.
+  The daemon uses `im +chat-messages-list --as user` and downloads as that user.
+  Bot message, CardKit and file permissions are separate. Verify using the checks below.
 - This repo is cloned and `pnpm install` has been run (needed for the esbuild bundle step).
 
 ---
@@ -63,8 +55,8 @@ channel_kind: lark            # makes lark the active daemon
 channels:
   lark:
     port: 9876
-    poll_interval_seconds: 1  # global base poll tick
-    page_size: 10             # lark-cli chat-messages-list page size
+    poll_interval_seconds: 1  # default for groups without an override
+    page_size: 10             # integer from 1 to 100 (per-group dedup window)
     lark_cli_bin: lark-cli    # path or $PATH name
 ```
 
@@ -78,7 +70,7 @@ channels:
       oc_group1_chatid:
         name: "Test Group 1"
         webhook_url: "https://open.larksuite.com/open-apis/bot/v2/hook/xxx"
-        poll_interval_seconds: 5   # optional per-group override of the global tick
+        poll_interval_seconds: 5   # independent interval; may be faster or slower
       oc_group2_chatid:
         name: "Test Group 2"
         webhook_url: "https://open.larksuite.com/open-apis/bot/v2/hook/yyy"
@@ -89,29 +81,34 @@ channels:
 
 ---
 
-## 4. Start the daemon
+## 4. Start and inspect
+
+On a managed installation, review `ka services plan` and
+`ka services apply` before `ka services apply --execute`. For a code-only
+upgrade you can instead use the [optional service agent](../../components/service-agent.md).
+Use `ka channel start` only on a standalone installation.
 
 ```bash
-ka channel start   # standalone, after selecting Lark; managed: check ka services status
+ka services status channel
+ka channel status
+ka doctor
 ```
 
-Verify it's alive + config took effect:
+## 5. Verify the service account
 
-```bash
-curl -s http://127.0.0.1:9876/api/status | python3 -m json.tool
-```
+Use the installed service account, not the administrator's interactive CLI.
+The daemon makes an immediate first poll of each group, then observes the
+configured intervals. The CLI reads that evidence without prompting, probing
+another identity, or sending a message. Require healthy inbound, all groups
+checked and no current poll issues. Group counts are **since process start**;
+a stale or failed group can still have succeeded earlier.
 
-You should see `"ok": true`, `channels_online` (no cc connected yet, so empty `{}`), plus Lark's
-`poll_errors_total` / `last_poll_at` / `watermarks`. If `poll_errors_total` keeps climbing = lark-cli
-calls are failing (check auth / `lark_cli_bin` / chat_id).
-
----
-
-## 5. Supervision
-
-Use [managed v2](../../components/service-design.md) for unattended startup.
-Never add a duplicate crontab entry. On standalone installations, inspect
-the chosen scheduler separately. Use `ka workshop attach` to inspect panes.
+On macOS test before GUI login and again after login. If a login shell works
+but the service reports authentication failure, check credential availability
+to that user in the LaunchDaemon context. Do not copy a login keychain or add
+tokens to the plist. On Linux also check the service user's executable path.
+A noninteractive process cannot complete an interactive authorization.
+Set `lark_cli_bin` to one executable name or absolute path, not a shell line.
 
 ## 6. Connect a Workshop mate
 
@@ -122,34 +119,35 @@ Inspect the intended registration with `ka channel status`; use
 
 ## 7. End-to-end Verification
 
-1. **Inbound**: in a configured Lark group, send a message **from your own account** (e.g. `hello lark`).
-   Within a few seconds (≤ poll interval), cc receives a message tagged with the Lark source (including `chat_id` = group id).
-   - Messages from others, from bots, or card messages → won't come in (self filter + card filter).
-2. **Outbound**: have cc call `reply` (passing the `chat_id` from the incoming tag). The group receives a message
-   with `**[#<number>-main]**` in its own paragraph above the response body.
-3. **Routing**: send `to <another channel name>: content` in the group → delivered to that channel. A bare message uses the most recently selected single target; if none exists, the bot asks you to choose.
-4. **Offline replay**: messages sent in the group while cc is disconnected are delivered after cc reconnects (the watermark doesn't advance).
-5. After a planned, drained `ka channel restart`, confirm registration, arrival and reply separately.
-
----
+1. From the configured owner account send `to main: hello` to a registered
+   test mate. Verify one delivery and one response in the same group. Send a
+   plain follow-up to check sticky routing. A new group has no default target.
+2. Verify CardKit independently of webhook fallback. Check
+   `last_card_start` and the final message in the group. A successful webhook
+   does not prove the bot can send a file.
+3. Send a synthetic document, then request the original back. Compare bytes
+   privately. Check `last_file` and the original counters. Never resend an
+   uncertain upload automatically. Test a split image burst as one request.
+4. After a drained restart confirm the roster, polling and another test
+   message separately. With zero targets the poller holds its watermark;
+   this is not an unlimited offline queue.
 
 ## 8. Troubleshooting
 
-| Symptom | Check |
+| Observation | Next check |
 |---|---|
-| `/api/status` unreachable | daemon not up; look at `~/.knowledge-assistant/channels/lark-daemon/daemon.stdout.log` / `channel.log` |
-| `poll_errors_total` keeps climbing | lark-cli calls failing: auth expired? `lark_cli_bin` path? chat_id correct? Run that lark-cli command manually to see the error |
-| cc not receiving messages | ① did you send from your own account (`self_open_id` must match)? ② is the group's chat_id in `secrets.yaml`? ③ is there a dispatch in the daemon log? ④ is cc actually connected (`channels_online` in `/api/status` includes your name)? |
-| cc can receive but not reply (reply fails) | is `webhook_url` correct, is that custom bot still in the group? Check the daemon log's `reply failed` webhook response |
-| same message delivered multiple times | should not happen (message_id dedup + minute-level watermark); if it does, paste the daemon log |
-| daemon refuses to start | fail-closed: `secrets.yaml channels.lark.self_open_id` is empty/missing — fill it (run `ka doctor`) |
-
----
+| Service unreachable | Inspect `ka services doctor channel` and local authentication. Do not assume a loopback port is available. |
+| User poll authentication / permission | Service account login and credential access / user read scopes and group membership, respectively. Hints are not proof of token expiry. |
+| CLI unavailable / timeout | Service PATH, binary, CLI version and network; don't run a login prompt in the daemon. |
+| Polls healthy but no receipt | Check the configured owner ID, chat, message type, target registration and last route. |
+| Card fallback | Check app bot membership, message send and CardKit write access. Verify text delivery separately. |
+| File rejected / unknown | Check bot file and message permissions and the group before any manual retry. |
+| Duplicate delivery | Keep logs and IDs private; compare watermarks and receipts without editing live state. |
 
 ## 9. Running Tests (no real Lark needed)
 
 ```bash
-cd channels/lark && pnpm test     # pure-function unit tests + e2e (fake lark-cli + mock webhook + real MCP client)
+pnpm --filter lark-channel test
 ```
 
 The e2e uses a fake lark-cli (script) + mock webhook + the real channel-core daemon, with zero dependency on real Lark, verifying the full send/receive/filter/dedup/routing.

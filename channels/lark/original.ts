@@ -23,7 +23,7 @@ export async function larkOriginal(bin: string, target: string, file: Original):
       'exec "$@"',
     ].join('\n')
     return await new Promise<FileReceipt>(resolve => {
-      execFile('bash', ['-lc', command, 'ka-lark', dir, bin, 'im', '+messages-send', '--as', 'bot',
+      const child = execFile('bash', ['-lc', command, 'ka-lark', dir, bin, 'im', '+messages-send', '--as', 'bot',
         '--chat-id', target, '--file', './' + file.name], {
         cwd: dir, timeout: 60_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024
       }, (error, stdout) => {
@@ -35,6 +35,7 @@ export async function larkOriginal(bin: string, target: string, file: Original):
           resolve(ok ? 'accepted' : 'unknown')
         } catch { resolve('unknown') }
       })
+      child.stdin?.end()
     })
   } finally {
     await unlink(path).catch(() => {})

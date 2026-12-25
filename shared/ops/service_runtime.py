@@ -49,6 +49,16 @@ def status(plan, role, pid, *, retry=0, inbox_only=False):
                 return "foreign"
             if role == "kb":
                 return "ready" if body.get("ok") and body.get("ready") else "warming"
+            # A live daemon and a working user credential are different checks.
+            # Never turn a provider rejection into a watchdog timeout or echo
+            # subprocess output. Readiness requires an actual good group poll.
+            if not inbox_only and getattr(plan, "kind", None) == "lark":
+                issues = body.get("lark_poll_issues")
+                if isinstance(issues, list):
+                    if "authentication" in issues:
+                        return "lark-authentication"
+                    if "permission" in issues:
+                        return "lark-permission"
             if not inbox_only and (body.get("inbound_health") != "healthy" or not body.get("ok")):
                 return (
                     body.get("inbound_health")

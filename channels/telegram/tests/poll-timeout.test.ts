@@ -17,7 +17,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { connectClient, startMockTelegram, startDaemon, waitFor } from './harness.ts'
-import { mkdirSync, rmdirSync } from 'node:fs'
+import { mkdirSync, rmdirSync, renameSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -37,7 +37,9 @@ test('a failed offset write reports degraded, retries the pending update and con
     message_id: id, date: 1700000000, from: { id: 12345 }, chat: { id: 12345 }, text: 'to reader: item-' + id,
   } })
   try {
-    const temp = join(daemon.dataDir, 'state.json.tmp-' + daemon.proc.pid)
+    // Block the atomic destination, independently of the random staging name.
+    const temp = join(daemon.dataDir, 'state.json')
+    renameSync(temp,temp+'.saved')
     mkdirSync(temp)
     push(1)
     await sleep(500)
@@ -51,6 +53,7 @@ test('a failed offset write reports degraded, retries the pending update and con
     assert.match(degraded.stdout + degraded.stderr, /inbound degraded/)
     assert.equal(client.received.length, 0)
     rmdirSync(temp)
+    renameSync(temp+'.saved',temp)
     push(2)
     assert.ok(await waitFor(() => client.received.length >= 2, 6500))
     await sleep(250)
