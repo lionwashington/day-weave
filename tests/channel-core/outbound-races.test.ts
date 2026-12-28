@@ -1,3 +1,4 @@
+import './fixtures/isolated-channel.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
@@ -11,7 +12,7 @@ import {tmpdir} from 'node:os'
 
 const source={content:'synthetic',meta:{chat_id:'owner',message_id:'m'}}
 
-for (const via of ['item','turn','image-only']) {
+for (const via of ['item','turn','image-only','failed-with-explanation']) {
   test('Codex keeps progress separate from '+via+' completion without turn/started',async t=>{
     const cwd=mkdtempSync(join(tmpdir(),'outbound-final-'))
     t.after(()=>rmSync(cwd,{recursive:true,force:true}))
@@ -29,14 +30,26 @@ for (const via of ['item','turn','image-only']) {
       notify('item/started',{item:{type:'imageGeneration',id:'img'}})
       if(via==='item')notify('item/completed',{item:answer})
       if(via==='image-only')notify('item/completed',{item:{type:'imageGeneration',id:'img',status:'failed'}})
-      notify('turn/completed',{turn:{id:'current',status:'completed',items:via==='turn'?[draft,answer]:[]}})
+      const items=via==='failed-with-explanation'?[{type:'imageGeneration',id:'img',status:'canceled'},answer]:
+        via==='turn'?[draft,answer]:[]
+      notify('turn/completed',{turn:{id:'current',status:'completed',items}})
       return {turn:{id:'current'}}
     }
     const target=new CodexChannelTarget({client,name:'fixture',cwd,platform:'whatsapp',externalChatId:'owner',
       bindings:{find(){},put(){}} as any,onEvent:e=>{events.push(e)}})
     try{
-      await target.deliver(source)
-      assert.equal(events.find(e=>e.type==='final')?.text,via==='image-only'?'':'finished')
+      if(via==='image-only'||via==='failed-with-explanation'){
+        await assert.rejects(target.deliver(source),{delivery:'incomplete'})
+        assert.equal(events.some(e=>e.type==='final'),false)
+        assert.equal(events.at(-1).status,'incomplete')
+        assert.match(events.at(-1).notice,/图片生成/)
+        if(via==='failed-with-explanation')assert.match(events.at(-1).notice,/finished/)
+        assert.doesNotMatch(events.at(-1).notice,/working/)
+        assert.equal(events.filter(e=>e.type==='turn-completed').length,1)
+      }else{
+        await target.deliver(source)
+        assert.equal(events.find(e=>e.type==='final')?.text,'finished')
+      }
       assert.equal(events.filter(e=>e.type==='turn-started').length,1)
       assert.ok(events.findIndex(e=>e.type==='turn-started')<events.findIndex(e=>e.type==='progress'))
     }finally{target.shutdown()}
@@ -79,7 +92,10 @@ test('read-only MCP reconnect precedes first file turn only; progress and empty 
     'turn/start','turn/start','turn/start'])
 })
 
-for (const scenario of ['revoked','text-only','sparse']) {
+for (const [scenario,files,rejected] of [
+  ['revoked',0,2],['revoked-pathless',0,1],['text-only',0,1],['sparse',1,0],
+  ['many-failed',1,0],['same-id',1,0],['missing',1,1],
+] as const) {
   test('generated image lifecycle: '+scenario,async t=>{
     const cwd=mkdtempSync(join(realpathSync(tmpdir()),'outbound-images-'))
     const previous=process.env.CODEX_HOME
@@ -101,9 +117,16 @@ for (const scenario of ['revoked','text-only','sparse']) {
       if(method==='thread/start')return {thread:{id:'fixture'}}
       assert.equal(method,'turn/start')
       offered=JSON.stringify(params.input).includes('Channel reply_ref=')
+      const failed={type:img.type,id:img.id,status:'failed'}
+      if(scenario==='many-failed')for(let i=0;i<8;i++){
+        notify('item/completed',{item:{...failed,id:'attempt-'+i}})
+      }
+      if(scenario==='same-id')notify('item/completed',{item:failed})
       notify('item/completed',{item:img})
       const items=scenario==='revoked'?[{...img,status:'failed'},{...img,id:'second',status:'cancelled'}]:
+        scenario==='revoked-pathless'?[failed]:
         [{type:img.type,id:img.id,status:'completed'}]
+      if(scenario==='missing')items.push({type:img.type,id:'second',status:'completed'})
       notify('turn/completed',{turn:{id:'current',status:'completed',items}})
       return {turn:{id:'current'}}
     }
@@ -113,8 +136,8 @@ for (const scenario of ['revoked','text-only','sparse']) {
       await target.deliver(source)
       assert.equal(offered,scenario!=='text-only')
       const result=events.find(e=>e.type==='final').originals
-      assert.equal(result.files.length,scenario==='sparse'?1:0)
-      assert.equal(result.rejected,scenario==='revoked'?2:scenario==='text-only'?1:0)
+      assert.equal(result.files.length,files)
+      assert.equal(result.rejected,rejected)
     }finally{target.shutdown()}
   })
 }

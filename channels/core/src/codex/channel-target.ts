@@ -8,6 +8,7 @@ import {existsSync} from 'node:fs'
 import {projected} from '../copyparty.ts'
 import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
+import { counters } from '../counters.ts'
 import { DeliveryFailure, type RuntimeTarget, type RuntimeTargetMessage } from '../targets.ts'
 
 export type CodexChannelEvent =
@@ -327,8 +328,17 @@ export class CodexChannelTarget implements RuntimeTarget {
       this.activeSource = source
       if (owner && this.options.supportsOriginals !== false) this.activeFiles = new TurnFiles(source, binding.cwd, binding.runtimeSessionId)
       const images = new Map<string, string | null>()
+      let generationFailed = false
       const remember = (item: any) => {
         if (!owner || item?.type !== 'imageGeneration' || typeof item.id !== 'string') return
+        if (item.status === 'failed' || item.status === 'cancelled' || item.status === 'canceled') {
+          // Both item/completed and the terminal turn can report the same attempt.
+          // An attempt that never produced a file is not an attachment, nor
+          // should it use a slot needed by a later successful generation.
+          if (!generationFailed) counters.codexImageFailureTurns++
+          generationFailed = true
+          if (!item.savedPath && !images.has(item.id)) return
+        }
         if (images.size > 5 && !images.has(item.id)) return
         // Only a successful terminal snapshot may reuse an earlier path.
         // A failed/cancelled item explicitly revokes that candidate.
@@ -537,6 +547,14 @@ export class CodexChannelTarget implements RuntimeTarget {
         originals = {files: [], rejected: images.size}
       }
       this.activeFiles = undefined
+      if (generationFailed && !originals) {
+        // A genuine generation failure is not a rejected upload. Close the
+        // preview once, preserving any final explanation from the model.
+        const notice = [finalText.trim(), '⚠️ 图片生成未完成，本轮没有可发送的原件。'].filter(Boolean).join('\n\n')
+        await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId,
+          turnId, status:'incomplete', notice},source)
+        throw new DeliveryFailure('incomplete')
+      }
       if (!finalText.trim() && !originals) {
         // A preview in the Codex UI is not an attachment in the channel.
         await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId, turnId,

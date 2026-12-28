@@ -228,6 +228,7 @@ export function createHttpApp(platform: Platform, runtimeManager?: CodexRuntimeM
       dispatches_total: counters.dispatches,
       replies_total: counters.replies,
       replies_failed_total: counters.repliesFailed,
+      codex_image_failure_turns_total: counters.codexImageFailureTurns,
       files_accepted_total: counters.filesAccepted,
       files_rejected_total: counters.filesRejected,
       files_unknown_total: counters.filesUnknown,
