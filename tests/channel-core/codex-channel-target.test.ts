@@ -111,7 +111,8 @@ test('polls thread state when a multi-client App Server omits turn/completed', a
   } finally { await appServer.stop() }
   assert.equal(events.find(event => event.type === 'final')?.text, 'echo:poll-fallback')
   const state = JSON.parse(readFileSync(statePath, 'utf8'))
-  assert.equal(state.requests.some((request: any) => request.method === 'thread/read'), true)
+  assert.ok(state.requests.some((r: any) => r.method === 'thread/turns/list' && r.params.itemsView === 'full'))
+  assert.ok(!state.requests.some((r: any) => r.method === 'thread/read' && r.params.includeTurns))
 })
 
 test('a start queued behind turn/start response during the fallback read cannot strand that same turn', async () => {
@@ -127,7 +128,7 @@ test('a start queued behind turn/start response during the fallback read cannot 
   const request = app.request.bind(app)
   app.request = async (method, params: any, timeout) => {
     const result = await request(method, params, timeout)
-    if (method === 'thread/read' && delayed && result.thread.turns[0]?.status === 'completed') {
+    if (method === 'thread/turns/list' && delayed && result.data[0]?.status === 'completed') {
       emit('notification', delayed)
       delayed = undefined
     }
@@ -148,15 +149,15 @@ test('late poll and old completion cannot release a newer TUI turn; missing idle
   let old: any, threadId = '', probes = 0
   const notify = (method: string, turn: any) => app.emit('notification', { method, params: { threadId, turn } })
   app.request = async (method, params: any, timeout) => {
-    if (method === 'thread/read' && !params.includeTurns) {
+    if (method === 'thread/read' && !params.includeTurns && old && probes < 2) {
       probes++
       assert.equal(events.filter(e => e.type === 'turn-started').length, 1)
       return { thread: { id: threadId, status: { type: probes > 1 ? 'idle' : 'active' } } }
     }
     const r = await request(method, params, timeout)
-    if (method === 'thread/read' && !old) {
-      threadId = r.thread.id
-      old = r.thread.turns[0]
+    if (method === 'thread/turns/list' && !old) {
+      threadId = params.threadId
+      old = r.data[0]
       notify('turn/started', { id: 'newer', status: 'inProgress' })
     }
     return r
@@ -312,6 +313,7 @@ test('forces no-approval full-access policy for new, resumed, and subsequent tur
   assert.equal(startedThread.params.approvalPolicy, 'never')
   assert.equal(startedThread.params.sandbox, 'danger-full-access')
   assert.equal(resumedThread.params.approvalPolicy, 'never')
+  assert.equal(resumedThread.params.excludeTurns, true)
   assert.equal(resumedThread.params.sandbox, 'danger-full-access')
   assert.ok(turns.every((request: any) => request.params.approvalPolicy === 'never'))
   assert.ok(turns.every((request: any) => request.params.sandboxPolicy?.type === 'dangerFullAccess'))

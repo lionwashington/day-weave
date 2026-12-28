@@ -45,7 +45,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     save()
     const thread = state.threads[message.params.threadId]
     if (!thread) send({ id: message.id, error: { code: -32004, message: 'thread not found' } })
-    else send({ id: message.id, result: { thread, cwd: thread.cwd, model: 'fake', modelProvider: 'fake' } })
+    else send({ id: message.id, result: { thread: message.params.excludeTurns ? {...thread, turns:[]} : thread, cwd: thread.cwd, model: 'fake', modelProvider: 'fake' } })
     return
   }
   if (message.method === 'thread/read') {
@@ -53,7 +53,19 @@ createInterface({ input: process.stdin }).on('line', line => {
     save()
     const thread = state.threads[message.params.threadId]
     if (!thread) send({ id: message.id, error: { code: -32004, message: 'thread not found' } })
-    else send({ id: message.id, result: { thread } })
+    else send({ id: message.id, result: { thread: message.params.includeTurns ? thread : {...thread, turns:[]} } })
+    return
+  }
+  if (message.method === 'thread/turns/list') {
+    const {threadId, cursor, itemsView, limit, sortDirection} = message.params
+    state.requests.push({ method: message.method, params: message.params })
+    save()
+    const turns = [...state.threads[threadId].turns]
+    if (sortDirection === 'desc') turns.reverse()
+    const start = Number(cursor ?? 0)
+    const data = turns.slice(start,start+limit).map(t => ({ ...t, itemsView,
+      items: itemsView === 'full' ? t.items : [] }))
+    send({id:message.id,result:{data,nextCursor:start+limit<turns.length ? String(start+limit) : null}})
     return
   }
   if (message.method === 'turn/start') {

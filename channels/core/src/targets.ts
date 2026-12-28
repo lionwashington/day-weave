@@ -14,6 +14,8 @@ export class DeliveryFailure extends Error {
 export function runtimeFailureReason(error: unknown): string {
   if (error instanceof DeliveryFailure) return 'Channel delivery ' + error.delivery
   const message = error instanceof Error ? error.message : ''
+  if (message === 'Codex WebSocket message exceeds size limit') return 'Codex response too large; not retried'
+  if (message === 'Codex App Server does not support bounded turn lookup') return 'Codex turn lookup unavailable; check Codex version; not retried'
   if (/time[ -]?out|timed out/i.test(message)) return 'runtime timed out; outcome unknown, not retried'
   if (/connection (was lost|closed)|EPIPE|ECONNRESET|transport closed|process exited/i.test(message)) return 'runtime connection lost; not retried'
   return 'request incomplete; not retried'

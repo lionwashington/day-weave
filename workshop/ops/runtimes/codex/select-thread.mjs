@@ -14,10 +14,23 @@ const websocket = endpoint.startsWith('unix:///')
   ? (await import('../../../../shared/cli/dist/local-ws.mjs')).openPrivate(endpoint) : new WebSocket(endpoint)
 let nextId = 1
 const pending = new Map()
+let failure
+function disconnected(event) {
+  failure ??= new Error(event.code === 1009 || event.error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
+    ? 'Codex WebSocket message exceeds size limit' : 'Codex WebSocket disconnected during thread selection')
+  for (const item of pending.values()) {
+    clearTimeout(item.timer)
+    item.reject(failure)
+  }
+  pending.clear()
+}
+websocket.addEventListener('error', disconnected)
+websocket.addEventListener('close', disconnected)
 let notifiedThread
 const resumeTimeoutMs = Number(process.env.KA_CODEX_THREAD_RESUME_TIMEOUT_MS ?? 600_000)
 
 function request(method, params, timeoutMs = 15_000) {
+  if (failure) return Promise.reject(failure)
   const id = nextId++
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -82,8 +95,9 @@ try {
       if (rpc?.code !== -32600 || rpc.message !== `thread not loaded: ${requestedThreadId}`) throw error
     }
     try {
-      const resumed = await request('thread/resume', { threadId: requestedThreadId }, resumeTimeoutMs)
+      const resumed = await request('thread/resume', { threadId: requestedThreadId, excludeTurns: true }, resumeTimeoutMs)
       thread = resumed.thread
+      if (thread?.id !== requestedThreadId) throw new Error('unexpected resumed thread')
     } catch (error) {
       // An empty TUI thread has no rollout until its first turn. Only an
       // explicitly recorded empty binding may be recreated, and only on the
@@ -112,8 +126,9 @@ try {
     if (!latest) {
       fresh = true
     } else {
-      const resumed = await request('thread/resume', { threadId: latest.id }, resumeTimeoutMs)
+      const resumed = await request('thread/resume', { threadId: latest.id, excludeTurns: true }, resumeTimeoutMs)
       thread = resumed.thread
+      if (thread?.id !== latest.id) throw new Error('unexpected resumed thread')
     }
   }
   if (thread && thread.cwd !== cwd) throw new Error('resumed thread belongs to another workspace')

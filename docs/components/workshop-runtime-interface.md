@@ -322,10 +322,27 @@ process group, not just the pane. A missing pane is not proof that the
 App Server exited. Restart must abort on stop failure. Keep thread bindings,
 rollouts and workspace data intact. See `tests/workshop-stop.test.mjs`.
 
-Channel completion snapshots are a fallback, not a progress transport. It polls
-`thread/read` only after notification inactivity and briefly waits for queued
-deltas before accepting a polled completion. Runtime adapters must not introduce
-eager polling that can starve or overtake the notification stream.
+Workshop selection and Channel subscription/recovery use `thread/resume` with
+`excludeTurns: true`. This omits the response history, not the model's context
+or the saved rollout. Never retry a rejected resume by selecting a fresh thread.
+
+Completion snapshots are a fallback, not a progress transport. Telegram, Lark
+and WhatsApp use the same Codex adapter. After notification inactivity it checks
+`thread/read` with `includeTurns: false`. An active thread normally needs only
+status; recheck identity on reconnect, a console takeover or a minute of silence.
+Search at most eight recent turn headers per lookup with `thread/turns/list`
+(`notLoaded`, descending, one per page). Only a matching completed turn needs a
+`full` page: the summary can omit generated images. Recheck the ID after paging,
+retain just text and image references, and allow queued streaming notifications
+to win. The existing original-file checks still apply.
+
+Never fall back to reading all turns, replaying `turn/start` or delivering the
+latest unrelated answer. An unsupported lookup on an idle thread or a single
+oversized WebSocket response is reported without exposing provider input. The
+transport size limit is unchanged. To exercise the limit with a disposable
+Codex home, private socket and loopback model, run
+`node --experimental-strip-types tests/manual/codex-history.mjs --large`
+(omit `--large` for a small fixture without the oversized negative control).
 
 ### `runtime::post_launch <tmux_target> <name> [restart_upgrade]` (optional)
 

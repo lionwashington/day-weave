@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const selector = fileURLToPath(new URL('../workshop/ops/runtimes/codex/select-thread.mjs', import.meta.url))
-for (const scenario of ['latest', 'fresh', 'wait', 'bound', 'bound-fresh', 'bound-wrong-cwd', 'explicit', 'explicit-missing', 'explicit-timeout', 'explicit-wrong-cwd', 'list-error', 'list-wrong-cwd', 'resume-error', 'resume-wrong-cwd', 'explicit-unloaded', 'explicit-unloaded-wrong-cwd', 'explicit-unloaded-resume-missing', 'explicit-unloaded-other-thread']) {
+for (const scenario of ['latest', 'fresh', 'wait', 'bound', 'bound-fresh', 'bound-wrong-cwd', 'explicit', 'explicit-missing', 'explicit-timeout', 'explicit-wrong-cwd', 'list-error', 'list-wrong-cwd', 'resume-error', 'resume-wrong-cwd', 'explicit-unloaded', 'explicit-unloaded-wrong-cwd', 'explicit-unloaded-resume-missing', 'explicit-unloaded-other-thread', 'resume-other-thread', 'explicit-resume-other-thread', 'resume-size-error']) {
   test(`selector subprocess: ${scenario}`, () => {
     const root = mkdtempSync(join(tmpdir(), 'ka-thread-test-'))
     try {
@@ -33,6 +33,11 @@ globalThis.WebSocket = class extends EventTarget {
       return;
     }
     if (s === 'explicit-timeout' && req.method === 'thread/read') return;
+    if (s === 'resume-size-error' && req.method === 'thread/resume') {
+      this.dispatchEvent(Object.assign(new Event('close'), {code:1009}));
+      return;
+    }
+    if (s.endsWith('resume-other-thread') && req.method === 'thread/resume') req.params.threadId='wrong';
     const error = (s === 'explicit-missing' && req.method === 'thread/read') ||
       (s === 'list-error' && req.method === 'thread/list') ||
       (['resume-error', 'explicit-unloaded-resume-missing'].includes(s) && req.method === 'thread/resume');
@@ -58,7 +63,9 @@ globalThis.WebSocket = class extends EventTarget {
       if (/missing|timeout|wrong-cwd|error|other-thread/.test(scenario)) {
         assert.notEqual(result.status, 0)
         assert.equal(result.stdout, '')
-        assert.match(result.stderr, /another workspace|synthetic failure|timed out|thread not loaded: another-thread|invalid mate session binding/)
+        if (scenario === 'resume-size-error') assert.match(result.stderr, /exceeds size limit/)
+        else if (scenario.endsWith('resume-other-thread')) assert.match(result.stderr, /unexpected resumed thread/)
+        else assert.match(result.stderr, /another workspace|synthetic failure|timed out|thread not loaded: another-thread|invalid mate session binding/)
       } else {
         assert.equal(result.status, 0, result.stderr)
         const output = JSON.parse(result.stdout)
@@ -72,6 +79,7 @@ globalThis.WebSocket = class extends EventTarget {
         assert.equal(requests.some(r => r.method === 'thread/read'), false)
       }
       for (const r of requests.filter(r => r.method === 'thread/resume')) {
+        assert.equal(r.params.excludeTurns, true)
         assert.equal(Object.hasOwn(r.params, 'model'), false)
         assert.equal(r.params.threadId, scenario === 'bound' ? 'own-thread' : explicit ? 'explicit-thread' : 'latest-thread')
       }

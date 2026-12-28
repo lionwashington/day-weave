@@ -6,6 +6,10 @@ import { createConnection, type Socket } from 'node:net'
 
 type JsonObject = Record<string, any>
 
+export class CodexMessageTooLarge extends Error {
+  constructor() { super('Codex WebSocket message exceeds size limit') }
+}
+
 export interface AppServerClientOptions {
   command?: string
   args?: string[]
@@ -140,7 +144,9 @@ export class AppServerClient extends EventEmitter {
       const websocket = this.websocket
       this.websocket = null
       websocket.close()
-      this.failAll(new Error('app-server connection closed'))
+      const error = new Error('app-server connection closed')
+      this.failAll(error)
+      this.emit('transport-close', {transport:'websocket', error, stopped:true})
       return
     }
     if (this.socket) {
@@ -149,7 +155,9 @@ export class AppServerClient extends EventEmitter {
       this.socket = null
       socket.end()
       socket.destroy()
-      this.failAll(new Error('app-server connection closed'))
+      const error = new Error('app-server connection closed')
+      this.failAll(error)
+      this.emit('transport-close', {transport:'socket', error, stopped:true})
       return
     }
     const child = this.child
@@ -177,7 +185,9 @@ export class AppServerClient extends EventEmitter {
       socket.setEncoding('utf8')
       // readline re-emits input errors. The socket handlers below own failure
       // reporting and reconnection; don't let the second emission escape.
-      createInterface({ input: socket }).on('error', () => socket.destroy()).on('line', line => this.onLine(line))
+      createInterface({ input: socket }).on('error', () => socket.destroy()).on('line', line => {
+        if (this.socket === socket) this.onLine(line)
+      })
       socket.once('connect', () => {
         settled = true
         this.socket = socket
@@ -185,11 +195,13 @@ export class AppServerClient extends EventEmitter {
       })
       socket.once('error', error => {
         if (!settled) reject(error)
+        if (this.socket !== socket) return
         this.failAll(error)
         this.emit('transport-error', error)
       })
       socket.once('close', () => {
-        if (this.socket === socket) this.socket = null
+        if (this.socket !== socket) return
+        this.socket = null
         const error = new Error('app-server socket closed')
         this.failAll(error)
         this.emit('transport-close', { transport: 'socket', error })
@@ -206,16 +218,25 @@ export class AppServerClient extends EventEmitter {
         this.websocket = websocket
         resolve()
       }, { once: true })
-      websocket.addEventListener('message', event => this.onLine(String(event.data)))
-      websocket.addEventListener('error', () => {
-        const error = new Error(`app-server WebSocket failed: ${endpoint}`)
+      let failure: Error | undefined
+      websocket.addEventListener('message', event => {
+        if (this.websocket === websocket) this.onLine(String(event.data))
+      })
+      websocket.addEventListener('error', event => {
+        if (settled && this.websocket !== websocket) return
+        const error = event.error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
+          ? new CodexMessageTooLarge() : new Error('app-server WebSocket failed')
+        failure = error
         if (!settled) reject(error)
         this.failAll(error)
         this.emit('transport-error', error)
       })
-      websocket.addEventListener('close', () => {
-        if (this.websocket === websocket) this.websocket = null
-        const error = new Error('app-server WebSocket closed')
+      websocket.addEventListener('close', event => {
+        const error = event.code === 1009 ? new CodexMessageTooLarge() :
+          failure ?? new Error('app-server WebSocket closed')
+        if (!settled) return reject(error)
+        if (this.websocket !== websocket) return
+        this.websocket = null
         this.failAll(error)
         this.emit('transport-close', { transport: 'websocket', endpoint, error })
       })
@@ -237,7 +258,8 @@ export class AppServerClient extends EventEmitter {
       }
       clearTimeout(pending.timer)
       this.pending.delete(message.id)
-      if (message.error !== undefined) pending.reject(new Error(`${pending.method}: ${message.error.message ?? JSON.stringify(message.error)}`))
+      if (message.error !== undefined) pending.reject(Object.assign(
+        new Error(`${pending.method}: ${message.error?.message ?? 'RPC error'}`), {code: message.error?.code}))
       else pending.resolve(message.result)
       return
     }
