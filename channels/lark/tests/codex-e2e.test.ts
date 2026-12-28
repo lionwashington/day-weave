@@ -71,12 +71,15 @@ test('Lark bot receives the image-only original when CardKit is unavailable', as
   const server=await registerFake(daemon,daemon.dataDir,'codex-reviewer',path)
   t.after(()=>server.close())
   assert.ok(await waitForReady(daemon.baseUrl))
-  daemon.pushMessages('oc_test',[ownerMsg({mid:'om_gen',text:'to codex-reviewer: generate-final',createTime:'2030-01-01 00:02'})])
+  daemon.pushMessages('oc_test',[ownerMsg({mid:'om_gen',text:'to codex-reviewer: generate-retry-final',createTime:'2030-01-01 00:02'})])
   const result=join(daemon.mockDir,'received')
   assert.ok(await waitFor(()=>existsSync(result) && webhook.sent().some(m=>m.text.includes('1 个原件')),12_000))
   assert.deepEqual(readFileSync(result),bytes)
   const status=await fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
   assert.equal(status.files_accepted_total,1)
+  assert.equal(status.files_rejected_total,0)
+  assert.equal(status.codex_image_failure_turns_total,1)
+  assert.equal(status.replies_failed_total,0)
 })
 
 test('Lark routes a configured group through the shared Codex runtime bridge', async () => {

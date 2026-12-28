@@ -80,6 +80,10 @@ a content classifier: never request or stage sensitive material.
 
 Codex completed image items and ACP assistant image blocks are automatic.
 A terminal failure/cancellation revokes a previously seen generated image.
+A failed or cancelled attempt that never produced a path does not consume
+a file slot or count as a rejected attachment. If no original is available,
+the channel reports incomplete generation and preserves the final explanation.
+A completed image with no usable path still counts as a rejected attachment.
 A completed item without a path may reuse the earlier path for that same
 item in that same turn. A text-only adapter gets no file-staging instructions.
 For a provider that only returns a path, explicitly stage the requested file.
@@ -137,6 +141,9 @@ start, first text from dispatch, runtime and final delivery). These intervals
 overlap. A missing value is not zero. WhatsApp linked devices also expose
 `last_intake_timing` from local arrival, including pre-dispatch wait and media;
 it can refer to a different turn. Neither measures phone-side delivery.
+`codex_image_failure_turns_total` counts owner turns with one or more failed
+or cancelled image attempts, even if a later attempt succeeds. It measures
+generation, not the number of undelivered files.
 
 Update the CLI/ops and active Channel bundle together, drain and restart
 Channel. Refresh runtime MCP discovery for the new file schema. Reload idle Antigravity

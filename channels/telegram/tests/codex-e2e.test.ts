@@ -35,7 +35,7 @@ test('Telegram posts one original per owner turn, including missing deltas and u
   assert.ok(resp.ok)
   const status=()=>fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
   assert.ok(await waitForAsync(async()=>!!(await status()).last_poll_at,5000))
-  for (const [idx,mode] of ['both','events','final'].entries()) {
+  for (const [idx,mode] of ['both','events','final','retry'].entries()) {
     if(idx===1)telegram.documentResponses.push(429)
     if(idx===2)telegram.documentResponses.push(500)
     telegram.push({update_id:idx+1,message:{message_id:idx+1,date:Math.floor(Date.now()/1000),
@@ -43,11 +43,13 @@ test('Telegram posts one original per owner turn, including missing deltas and u
     assert.ok(await waitForAsync(async()=>{const s=await status();return s.replies_total+s.replies_failed_total===idx+1},10_000))
   }
   const s=await status()
-  assert.equal(s.files_accepted_total,2)
+  assert.equal(s.files_accepted_total,3)
+  assert.equal(s.files_rejected_total,0)
+  assert.equal(s.codex_image_failure_turns_total,1)
   assert.equal(s.files_unknown_total,1)
-  assert.equal(s.replies_total,2)
+  assert.equal(s.replies_total,3)
   assert.equal(s.replies_failed_total,1)
-  assert.equal(telegram.documents.length,4,'retry only confirmed throttle, not unknown 500')
+  assert.equal(telegram.documents.length,5,'retry only confirmed throttle, not unknown 500')
   for(const data of telegram.documents)assert.deepEqual(data,bytes)
   assert.ok(telegram.sent().some(m=>m.text.includes('附件未全部确认')))
 
@@ -67,7 +69,7 @@ test('Telegram posts one original per owner turn, including missing deltas and u
   const failed=await fetch(daemon.baseUrl+'/api/runtimes/active/artist/deliver',{method:'POST',
     headers:{'content-type':'application/json'},body:JSON.stringify({content:'synthetic-runtime-refusal'})})
   assert.equal(failed.status,502)
-  telegram.push({update_id:4,message:{message_id:4,date:Math.floor(Date.now()/1000),
+  telegram.push({update_id:5,message:{message_id:5,date:Math.floor(Date.now()/1000),
     from:{id:12345},chat:{id:12345,type:'private'},text:'to artist: synthetic-runtime-refusal'}})
   assert.ok(await waitFor(()=>telegram.sent().filter(m=>m.text.includes('turn failed')).length===2,5000))
   assert.doesNotMatch(await failed.text()+JSON.stringify(telegram.sent())+readFileSync(join(cwd,'channel.log'),'utf8'),/fixture-upstream-private/)

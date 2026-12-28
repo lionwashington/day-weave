@@ -14,6 +14,7 @@ import {CodexChannelTarget, type CodexChannelEvent} from '../../channels/core/sr
 import {readBoundTurn, TurnLookupUnsupported} from '../../channels/core/src/codex/turn-reader.ts'
 import {CodexRuntimeManager} from '../../channels/core/src/codex/runtime-manager.ts'
 import {dispatchTargets} from '../../channels/core/src/dispatch.ts'
+import {counters} from '../../channels/core/src/counters.ts'
 import {LinkedChannel, type Driver} from '../../channels/whatsapp/linked-channel.ts'
 
 const {WebSocketServer} = createRequire(new URL('../../shared/cli/package.json', import.meta.url))('ws')
@@ -84,6 +85,7 @@ const header = {id:'mine',status:'completed'}
 
 test('WhatsApp self-chat → dispatch → WebSocket recovery → one original and one final edit',
     {timeout:8000},async t=>{
+  const before = {...counters}
   const {dir,endpoint,count} = await socketFixture(t,({method,params},ws,send,image)=>{
     if (method==='turn/start') { send(started); return ws.close(1011) }
     if (method==='thread/read') return send(idle)
@@ -91,6 +93,7 @@ test('WhatsApp self-chat → dispatch → WebSocket recovery → one original an
     if (params.itemsView==='notLoaded') return send({data:[header]})
     send({data:[{...header,items:[
       {type:'agentMessage',text:'final marker',phase:'final_answer'},
+      {type:'imageGeneration',id:'first-attempt',status:'failed'},
       {type:'imageGeneration',id:'img',status:'completed',savedPath:image},
     ]}]})
   })
@@ -130,6 +133,12 @@ test('WhatsApp self-chat → dispatch → WebSocket recovery → one original an
     assert.deepEqual(sends,[])
     assert.equal(edits.filter(s=>s.includes('final marker')).length,1)
     assert.deepEqual(files,[png])
+    assert.doesNotMatch(edits.join(''),/附件未全部确认/)
+    assert.equal(counters.filesRejected,before.filesRejected)
+    assert.equal(counters.filesAccepted,before.filesAccepted+1)
+    assert.equal(counters.repliesFailed,before.repliesFailed)
+    assert.equal(counters.replies,before.replies+1)
+    assert.equal(counters.codexImageFailureTurns,before.codexImageFailureTurns+1)
     assert.equal(manager.registrations()[0].alive,true)
   } finally {await wa.stopInbound(); await manager.stop()}
 })

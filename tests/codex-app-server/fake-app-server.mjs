@@ -106,15 +106,18 @@ createInterface({ input: process.stdin }).on('line', line => {
             { type: 'agentMessage', id: 'answer', text: 'third message' },
           ] : items.length ? items :
         (text === 'complete-without-text' || text === 'fail-without-text' ? [] : [{ type: 'agentMessage', id: 'answer', text: finalText }])
-      const completedTurn = { ...turn, status, items: image ? (text==='generate-events' ? [] : [image]) : completedItems }
+      const attempt = text.startsWith('generate-retry') ? {type:'imageGeneration',id:'no-file',status:'failed'} : null
+      const imageItems = text==='generate-events' ? [] : attempt ? [attempt,image] : [image]
+      const completedTurn = { ...turn, status, items: image ? imageItems : completedItems }
       if (thread) {
         const index = thread.turns.findIndex(candidate => candidate.id === turn.id)
         if (index >= 0) thread.turns[index] = completedTurn
         save()
       }
       const sendCompletionNotifications = () => {
-        if (image && text !== 'generate-final') {
+        if (image && !text.endsWith('-final')) {
           const params = { threadId: message.params.threadId, turnId: turn.id, item: image }
+          if (attempt) send({method:'item/completed',params:{...params,item:attempt}})
           send({method:'item/started', params})
           send({method:'item/completed',params:{...params,turnId:'other',item:{...image,id:'foreign',savedPath:null}}})
           send({method:'item/completed',params})
