@@ -299,10 +299,10 @@ destination and does not fall back to a second console submission. Review
 private undelivered records before considering any manual resend. A client
 timeout does not cancel a submitted turn.
 
-On missing Codex completion events, a terminal poll or transport recovery
-reconciles thread activity without releasing a newer TUI turn. A pending
-delivery waiting on a busy thread uses lightweight status reads, not a
-second full transcript poller.
+On missing Codex completion events, [bounded turn recovery](../../components/workshop-runtime-interface.md#lifecycle-boundaries)
+reconciles the accepted turn ID without releasing a newer TUI turn. Neither
+subscription nor polling requests the full transcript. A delivery waiting on a
+busy thread uses status only.
 
 `dispatches_total` (telegram inbound dispatch), `replies_total` / `replies_failed_total`, `route_miss_total`, `cc_dispatches_total` (CC↔CC), `probes_sent_total` / `probe_failures_total`, `probe_evicted_total`, `probe_reconnect_triggered_total` (number of half-open self-heal triggers), `poll_errors_total`, `offset`, `channels_online`, `active_owners`, `channel_numbers`, `channel_alive`, `sessions`.
 

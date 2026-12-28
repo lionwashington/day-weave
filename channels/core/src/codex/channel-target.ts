@@ -1,4 +1,5 @@
-import type { AppServerClient } from './app-server-client.ts'
+import { CodexMessageTooLarge, type AppServerClient } from './app-server-client.ts'
+import { readBoundTurn, TurnLookupUnsupported } from './turn-reader.ts'
 import { ownerTurn, TurnFiles, type Batch } from '../outbound.ts'
 import {beginWorkflow} from '../../../../shared/ops/workflows/daily-brief.mjs'
 import {dirname,join} from 'node:path'
@@ -188,15 +189,20 @@ export class CodexChannelTarget implements RuntimeTarget {
     }
     if (this.binding && !this.options.allowUnpersistedThread) {
       const revision = this.threadRevision
-      const resumed = await this.options.client.request('thread/resume', {
-        threadId: this.binding.runtimeSessionId,
-        approvalPolicy: 'never',
-        sandbox: 'danger-full-access',
-      }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
+      const resumed = await this.resume(this.binding)
       if (revision === this.threadRevision) this.observeResume(resumed.thread)
       this.observeModel(resumed)
     }
     this.connected = true
+  }
+
+  private async resume(binding: ChannelBinding, remaining = Infinity) {
+    const threadId = binding.runtimeSessionId
+    const resumed = await this.options.client.request('thread/resume', {
+      threadId, excludeTurns: true, approvalPolicy: 'never', sandbox: 'danger-full-access',
+    }, Math.min(this.options.threadResumeTimeoutMs ?? 10 * 60_000, remaining))
+    if (resumed?.thread?.id !== threadId) throw new Error('Unexpected resumed Codex thread')
+    return resumed
   }
 
   /**
@@ -210,11 +216,7 @@ export class CodexChannelTarget implements RuntimeTarget {
   async promotePersistedThread(): Promise<void> {
     if (!this.options.allowUnpersistedThread || !this.binding) return
     const revision = this.threadRevision
-    const resumed = await this.options.client.request('thread/resume', {
-      threadId: this.binding.runtimeSessionId,
-      approvalPolicy: 'never',
-      sandbox: 'danger-full-access',
-    }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
+    const resumed = await this.resume(this.binding)
     if (revision === this.threadRevision) this.observeResume(resumed.thread)
     this.observeModel(resumed)
     this.options.allowUnpersistedThread = false
@@ -348,6 +350,7 @@ export class CodexChannelTarget implements RuntimeTarget {
       }
       let lastNotificationAt = Date.now()
       let completionSettled = false
+      let recovering = false
       // App Server can notify before acknowledging turn/start. Only the
       // response identifies our turn; a delayed TUI notification does not.
       const early: any[] = []
@@ -386,19 +389,25 @@ export class CodexChannelTarget implements RuntimeTarget {
           this.connected = false
           fail(new Error('Codex App Server exited during an active turn'))
         }
-        const onTransportClose = () => {
+        const onTransportClose = (event?: {error?: Error; stopped?: boolean}) => {
           this.connected = false
-          if (this.shuttingDown || !this.options.client.reconnectable) {
+          if (event?.error instanceof CodexMessageTooLarge) return fail(event.error)
+          if (event?.stopped || this.shuttingDown || !this.options.client.reconnectable) {
             fail(new Error('Codex App Server connection was lost during an active turn'))
             return
           }
-          void this.recoverActiveTurn(binding!, turnId).then(recovered => {
+          if (recovering || completionSettled) return
+          recovering = true
+          void this.recoverActiveTurn(binding!, turnId, () => completionSettled).then(recovered => {
+            recovering = false
+            if (completionSettled) return
             if (recovered) {
               finish({ turn: recovered, text: finalAgentText(recovered) || text })
-            } else {
-              this.options.client.once('transport-close', onTransportClose)
+            } else if (!this.connected) {
+              onTransportClose()
             }
           }, error => {
+            if (error instanceof CodexMessageTooLarge || error instanceof TurnLookupUnsupported) return fail(error)
             fail(new Error('Codex App Server connection was lost during an active turn', { cause: error }))
           })
         }
@@ -460,7 +469,7 @@ export class CodexChannelTarget implements RuntimeTarget {
         }
         this.options.client.on('notification', onNotification)
         this.options.client.once('exit', onExit)
-        this.options.client.once('transport-close', onTransportClose)
+        this.options.client.on('transport-close', onTransportClose)
         armInactivityTimer()
       })
       // `turn/start` and the completion watcher can reject from the same
@@ -484,9 +493,9 @@ export class CodexChannelTarget implements RuntimeTarget {
       // arrives late or never arrives. Bind the queued preview before any deltas.
       if (!completionSettled) void this.options.onEvent({type:'turn-started',threadId:binding.runtimeSessionId,turnId},source)
       replayEarly()
-      void this.pollTurnCompletion(binding, turnId, () => completionSettled, () => lastNotificationAt).then(turn => {
+      void this.pollTurnCompletion(binding, turnId, () => completionSettled, () => lastNotificationAt, () => recovering).then(turn => {
         if (turn) resolveCompleted({ turn, text: finalAgentText(turn) || text })
-      }).catch(() => {})
+      }).catch(error => failCompleted?.(error))
       const result = await completed
       if (result.turn?.id !== turnId) throw Error('Mismatched Codex turn result')
       if (result.turn.status !== 'completed') {
@@ -557,85 +566,80 @@ export class CodexChannelTarget implements RuntimeTarget {
     }
   }
 
-  private async pollTurnCompletion(binding: ChannelBinding, turnId: string, stopped: () => boolean, lastNotificationAt: () => number): Promise<any | undefined> {
-    // Polling exists only for App Server connections that omit turn/completed.
-    // Do not compete with a healthy notification stream: thread/read with full
-    // turns is comparatively expensive and, when run every second from turn
-    // start, can overtake/delay the delta notifications used for Telegram edits.
+  private async pollTurnCompletion(binding: ChannelBinding, turnId: string, stopped: () => boolean,
+    lastNotificationAt: () => number, recovering: () => boolean): Promise<any | undefined> {
+    // Notifications own completion. Only poll after a quiet interval, and
+    // never compete with the reconnect path for the same turn.
     const interval = this.options.completionPollIntervalMs ?? 10_000
+    const blocked = () => stopped() || this.shuttingDown || recovering()
     let lastPollAt = 0
+    let lastIdentityCheck = Date.now()
     while (!stopped() && !this.shuttingDown) {
       const baseline = Math.max(lastNotificationAt(), lastPollAt)
       const delay = Math.max(1, interval - (Date.now() - baseline))
       await new Promise(resolve => setTimeout(resolve, delay))
-      if (stopped() || this.shuttingDown) return undefined
-      if (Date.now() - lastNotificationAt() < interval) continue
+      lastPollAt = Date.now()
+      if (blocked() || lastPollAt - lastNotificationAt() < interval) continue
+      const revision = this.threadRevision
       try {
-        const revision = this.threadRevision
-        const read = await this.options.client.request('thread/read', {
-          threadId: binding.runtimeSessionId,
-          includeTurns: true,
-        })
-        lastPollAt = Date.now()
-        const turn = read.thread?.turns?.find((candidate: any) => candidate.id === turnId)
-        if (turn && turn.status !== 'inProgress') {
-          if (!stopped()) this.reconcileCompletion(read.thread, turnId, revision)
-          // thread/read can observe the persisted completed turn before the App
-          // Server's queued delta + turn/completed notifications reach this
-          // client. Give the normal notification stream a short chance to win;
-          // otherwise the polling fallback would clean up its listener and turn
-          // an editable Telegram stream into one final, all-at-once message.
+        // An active status alone can't distinguish a silent takeover by a
+        // later TUI turn. Periodically verify identity even without events.
+        const skipActive = (!this.busyTurnId || this.busyTurnId === turnId) &&
+          lastPollAt - lastIdentityCheck < 60_000
+        if (!skipActive) lastIdentityCheck = lastPollAt
+        const result = await readBoundTurn(this.options.client, binding.runtimeSessionId, turnId,
+          blocked, lastPollAt + 30_000, skipActive)
+        if (!result?.turn || blocked() || result.turn.status === 'inProgress') continue
+        this.reconcileCompletion(result.thread, turnId, revision)
+        // A persisted turn can beat queued deltas. Let the normal stream win.
+        await new Promise(resolve => setTimeout(resolve, this.options.completionNotificationGraceMs ?? 1_500))
+        if (!blocked()) return result.turn
+      } catch (error) {
+        if (error instanceof CodexMessageTooLarge) throw error
+        if (error instanceof TurnLookupUnsupported) {
           await new Promise(resolve => setTimeout(resolve, this.options.completionNotificationGraceMs ?? 1_500))
-          if (stopped() || this.shuttingDown) return undefined
-          return turn
+          if (!blocked()) throw error
         }
-      } catch {
+        // A transient read failure isn't evidence that the turn failed.
+      } finally {
         lastPollAt = Date.now()
-        // Notifications remain the primary completion path. Polling is only a
-        // fallback for multi-client App Servers that do not fan completion out.
       }
     }
     return undefined
   }
 
-  private async recoverActiveTurn(binding: ChannelBinding, turnId: string | undefined): Promise<any | undefined> {
+  private async recoverActiveTurn(binding: ChannelBinding, turnId: string | undefined,
+    stopped: () => boolean): Promise<any | undefined> {
     if (!turnId) throw new Error('active Codex turn id was not recorded')
     const deadline = Date.now() + (this.options.transportRecoveryTimeoutMs ?? 60_000)
+    const done = () => stopped() || this.shuttingDown || Date.now() >= deadline
     let lastError: unknown
     let attempt = 0
-    while (Date.now() < deadline) {
-      if (this.shuttingDown) throw new Error('Codex target is shutting down')
+    while (!done()) {
       try {
-        await this.options.client.reconnect()
-        const resumed = await this.options.client.request('thread/resume', {
-          threadId: binding.runtimeSessionId,
-          approvalPolicy: 'never',
-          sandbox: 'danger-full-access',
-        }, this.options.threadResumeTimeoutMs ?? 10 * 60_000)
-        this.observeModel(resumed)
-        this.connected = true
+        if (!this.connected) {
+          await this.options.client.reconnect()
+          if (done()) break
+          const resumed = await this.resume(binding, Math.max(1, deadline - Date.now()))
+          if (done()) break
+          this.observeModel(resumed)
+          this.connected = true
+        }
         const revision = this.threadRevision
-        const read = await this.options.client.request('thread/read', {
-          threadId: binding.runtimeSessionId,
-          includeTurns: true,
-        })
-        const turn = read.thread?.turns?.find((candidate: any) => candidate.id === turnId)
-        if (!turn) throw new Error(`active turn not found after reconnect: ${turnId}`)
-        if (turn.status === 'inProgress') return undefined
-        this.reconcileCompletion(read.thread, turnId, revision)
-        return turn
+        const result = await readBoundTurn(this.options.client, binding.runtimeSessionId, turnId, done, deadline)
+        if (!result || !this.connected) throw new Error('Active turn unavailable after reconnect')
+        if (!result.turn || result.turn.status === 'inProgress') return undefined
+        this.reconcileCompletion(result.thread, turnId, revision)
+        return result.turn
       } catch (error) {
+        if (error instanceof CodexMessageTooLarge || error instanceof TurnLookupUnsupported) throw error
         lastError = error
         attempt++
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) break
-        await new Promise(resolve => setTimeout(resolve, Math.min(250 * attempt, 2_000, remaining)))
+        if (done()) break
+        await new Promise(resolve => setTimeout(resolve, Math.min(250 * attempt, 2_000, deadline - Date.now())))
       }
     }
-    const detail = lastError instanceof Error ? lastError.message : String(lastError)
-    throw new Error(`Codex App Server did not recover within the transport recovery window: ${detail}`, {
-      cause: lastError,
-    })
+    throw new Error('Codex App Server did not recover within the transport recovery window', { cause: lastError })
   }
 
   private async answerApproval(requestId: number, accept: boolean, source: RuntimeTargetMessage): Promise<void> {
