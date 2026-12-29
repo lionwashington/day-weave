@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,readFileSync,existsSync,symlinkSync,readdirSync} from 'node:fs'
 import {spawn,execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
+import {get} from 'node:http'
 import {fileURLToPath} from 'node:url'
 import * as tg from '../../channels/telegram/tests/harness.ts'
 import * as lk from '../../channels/lark/tests/harness.ts'
@@ -19,7 +20,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
   const tm=(...args:string[])=>execFileSync('tmux',['-S',privateSocket,...args],{encoding:'utf8'}).trim()
   let vendor:any,daemon:any,replySink:any,child:ReturnType<typeof spawn>|undefined,closed:Promise<any>|undefined
   try{
-    if(testPeer){tm('new-session','-d','-s','lab','sleep','240');tm('set-option','-p','-t','lab:','@ka_channel','other-mate');process.env.TMUX=privateSocket+',0,0'}
+    if(testPeer){tm('new-session','-d','-s','lab','sleep','240');tm('set-option','-p','-t','lab:','@ka_channel','fixture');process.env.TMUX=privateSocket+',0,0'}
     mkdirSync(work);mkdirSync(join(profile,'.gemini','antigravity-cli'),{recursive:true,mode:0o700})
     const ka=join(dir,'ka'),pol=join(ka,'config/antigravity-tools')
     mkdirSync(pol,{recursive:true,mode:0o700});mkdirSync(join(ka,'kb'),{recursive:true})
@@ -29,7 +30,7 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
       writeFileSync(join(ka,'config/config.yaml'),'channels: {capture: [fixture]}\nknowledge_base_path: '+JSON.stringify(join(work,'memory'))+'\n')
     }
     const policyFile=join(pol,normal?'.default.json':'fixture.json')
-    writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{peerShell:true,peerReplies:{fixture:['other-mate']}}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
+    writeFileSync(policyFile,JSON.stringify({version:1,...(normal?{peerShell:true}:{permissions:'review'}),skills:['daily-brief','calendar','mail'],daily:['todo_plan','skill_read','skill_list','todo_update']}),{mode:0o600})
     mkdirSync(join(ka,'kb/skills/daily-brief'),{recursive:true})
     writeFileSync(join(ka,'kb/skills/daily-brief/SKILL.md'),'private operator fixture; never project this string')
     const board=join(work,'memory/topics/todo.md'),task={id:'demo',title:'Synthetic',priority:'P3',priority_reason:'fixture',status:'deferred',next_action:'step',owner:'assistant',waiting_for:null,next_check:null,dependencies:[],source:'fixture',last_verified:'2031-04-03',hard_deadline:null,prepare_by:null}
@@ -49,12 +50,20 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
     }
     const host=fileURLToPath(new URL('../../workshop/ops/runtimes/antigravity/host.mjs',import.meta.url))
     child=spawn(process.execPath,[host,'fixture',work,'--model','gemini-b'],{stdio:'pipe',env:{PATH:process.env.PATH,HOME:dir,KA_HOME:ka,KA_STATE_DIR:state,
+      ...(testPeer?{TMUX:process.env.TMUX,TMUX_PANE:tm('display-message','-p','-t','lab:','#{pane_id}')} : {}),
       KA_CHANNEL_PORT:new URL(daemon.baseUrl).port,KA_AGY_PROFILE:profile,KA_AGY_BIN:cli}})
     let diagnostic='';child.stderr!.on('data',(b:Buffer)=>{diagnostic=(diagnostic+b).slice(-300)})
     closed=new Promise(ok=>child!.once('close',ok))
     const status=()=>fetch(daemon.baseUrl+'/api/status').then(r=>r.json())
     for(let i=0;i<80;i++){if((await status()).runtime_targets.some((t:any)=>t.name==='fixture'&&t.alive))break;await new Promise(ok=>setTimeout(ok,100))}
     assert.equal((await status()).runtime_targets.find((t:any)=>t.name==='fixture')?.observed_model,'gemini-b',diagnostic)
+    const hostInfo=await new Promise<string>((resolve,reject)=>{
+      get({socketPath:join(state,'antigravity/fixture.sock'),path:'/status'},res=>{
+        let data=''
+        res.on('data',chunk=>data+=chunk).on('end',()=>resolve(data)).on('error',reject)
+      }).on('error',reject)
+    })
+    assert.equal(JSON.parse(hostInfo).peer_returns,testPeer?'workshop':'disabled')
     await fetch(daemon.baseUrl+'/api/runtimes/antigravity/fixture',{method:'DELETE',headers:{'content-type':'application/json'},body:'{"generation":"00000000-0000-0000-0000-000000000000"}'})
     if(normal){
       const text='to fixture: SCENARIO:parity RETURN_FIXTURE'
@@ -83,14 +92,13 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
       if(testPeer){
         replySink=await tg.connectClient(daemon.baseUrl,'other-mate')
         const offset=consoleText.length,gate=join(dir,'pane-tagged')
-        tm('set-option','-pu','-t','lab:','@ka_channel')
         const script=fileURLToPath(new URL('./fixtures/peer-shell-sender.ts',import.meta.url))
         const pane=tm('new-window','-dP','-F','#{pane_id}','-t','lab',process.execPath,'--experimental-strip-types',script,daemon.baseUrl,gate)
         tm('set-option','-p','-t',pane,'@ka_channel','other-mate');writeFileSync(gate,'go')
         assert.ok(await tg.waitFor(()=>existsSync(join(work,'peer-shell-ok')),8000),'verified peer did not execute pwd')
         const prompt=()=>/Permission: Confirm todo_update \/allow ([a-f0-9-]{36})/.exec(consoleText.slice(offset))
+        assert.ok(await tg.waitFor(()=>replySink.received.length===1,6000),'same-workshop report should not need a console approval')
         assert.ok(await tg.waitFor(()=>!!prompt(),6000),'broker write should still ask')
-        assert.ok(await tg.waitFor(()=>replySink.received.length===1,3000))
         assert.equal(replySink.received[0].content,'Synthetic review report')
         assert.equal(replySink.received[0].meta.from_channel,'fixture')
         assert.doesNotMatch(consoleText.slice(offset),/Permission: Confirm send_to_channel/)

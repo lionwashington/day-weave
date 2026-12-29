@@ -98,7 +98,9 @@ try {
           if(permissions==='codex')return true
         }
         if(ownerTurn)return true
-        const claimed=peerReply?.claim(tool,args)
+        const claimed=peerReply&&await peerReply.claim(tool,args)
+        if(scope!==turnKey||review!==remoteReview)return refuse('disconnected')
+        if(pending)return refuse('overlap')
         if(claimed===true)return true
         if(claimed)return refuse(claimed)
         if(review&&(tool==='send_to_channel'||todo&&review.todo)){
@@ -124,6 +126,8 @@ try {
     })
     let id=saved,model=requested,recovering,failures=0,retryAt=0,control=false,replace=false,lastToolId=''
     const allowedNames=new Set([...(policy?.daily||[]),...(policy?.sources||[]).flatMap(s=>[...s.read,...s.confirm])])
+    const peerReturns=permissions!=='codex'||!allowedNames.has('send_to_channel')||!/^%\d+$/.test(e.TMUX_PANE??'')
+      ?'disabled':policy.peerReplies==='workshop'?'workshop':policy.peerReplies[name]?.length?'restricted':'disabled'
     if(policy?.skills.includes('daily-brief')&&policy.daily.includes('skill_read'))allowedNames.add('brief_public_lookup')
     function labelTool(u){
       if(!busy||u.sessionUpdate!=='tool_call')return
@@ -164,7 +168,7 @@ try {
     const scoped=process.platform==='linux'&&e.KA_INBOX_SCOPED==='1'
     const store=()=>conversationStore(profiles,id)
     const status=()=>({name,cwd,generation,id,pid:process.pid,permissions,verificationPending:!!challengeNotice&&Date.now()<challengeNotice.expiry,peer_shell:permissions==='codex'&&policy?.peerShell===true,trusted_local_brief:!!trustedLocalBrief,model:peer?.advertisedGemini().current||model,busy:busy||!!queue.length||control,frozen,
-      launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
+      peer_returns:peerReturns,launcherId,profileId,scoped,peerInstance:peer?.instance,peerVersion:peer?.version,
       alive:!!peer?.isAlive()&&!replace&&!closing,recovering:replace||!!recovering||!peer?.isAlive(),turn_timeout_policy:'none',...brief(),...peer?.progressStatus()})
     async function turn(input,emit,review,source,verified=source==='pane',verifiedPeer=false,peerName,captureLength=0,scheduledInput=false,outputImage,replyRef) {
       if(frozen||closing||busy)abort('busy')
@@ -174,7 +178,8 @@ try {
       ownerTurn=permissions==='codex'&&verified===true
       peerShellTurn=permissions==='codex'&&policy?.peerShell===true&&verifiedPeer===true
       const guide='Workshop: '+new Date().toISOString()+' (UTC). Use skill_list/skill_read for enabled workflows. If a tool fails or permission is denied, explain the outcome, answer the remaining parts, and do not retry the write. '+(permissions==='codex'?normalWorkflowRule:channelWorkflowRule)
-      peerReply=verifiedPeer===true&&source==='channel'&&!workflow&&!verified?peerReplyGrant({policy,mate:name,caller:peerName}):null
+      peerReply=peerReturns!=='disabled'&&verifiedPeer===true&&source==='channel'&&!scheduledInput&&!workflow&&!verified
+        ?await peerReplyGrant({policy,mate:name,caller:peerName}):null
       activeBrief=!!workflow
       unattendedBrief=!!workflow?.unattended
       declinedShell=false;composeOnly=false

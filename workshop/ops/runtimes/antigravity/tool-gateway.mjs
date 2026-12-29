@@ -24,7 +24,8 @@ const Schema=z.strictObject({version:z.literal(1),permissions:z.enum(['codex','r
 const fail=()=>{throw Error('invalid_tool_policy')}
 export function parsePolicy(raw){
  const mateName=z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).refine(n=>n!=='all')
- const p=Schema.extend({peerShell:z.boolean().default(false),peerReplies:z.record(mateName,z.array(mateName).max(64)).optional()}).parse(raw),all=new Set()
+ const peerReplies=z.union([z.literal('workshop'),z.record(mateName,z.array(mateName).max(64))]).default('workshop')
+ const p=Schema.extend({peerShell:z.boolean().default(false),peerReplies}).parse(raw),all=new Set()
  if(p.calendarAccounts?.some(a=>!Object.hasOwn(p.accounts,a)))fail()
  for(const n of [...p.daily,...p.sources.flatMap(s=>[...s.read,...s.confirm])]){
   if(all.has(n))fail();all.add(n)

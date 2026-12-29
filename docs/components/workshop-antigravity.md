@@ -107,7 +107,8 @@ the owning host keeps its lock, generation and pane and reconnects with backoff
 to the same native session and confirmed model. No turn is automatically
 resubmitted, even after an uncertain write. Failure to recover the binding or
 subscription does not authorize a new session or a different provider.
-See the confirmation section for the limited owner-DM forward exception.
+See the confirmation section for owner-DM forwards and the verified peer
+return path below.
 **Optional Linux inbox:** [Copyparty mode](copyparty-inbox.md) gives Telegram and Lark an independent read-only view per mate, outside the working directory. Use the delivered path, not the backing cache.
 
 **Telegram (default mode):** Codex and Antigravity receive ordered absolute paths to independent,
@@ -247,7 +248,8 @@ Do not delete the native session.
   applied. No general remote permission for shell, email or calendar is implied.
   Only the owner can approve the specific
   message, once, before expiry; a queued turn, cron or another mate cannot approve.
-  Other sources retain local review. Stale channel MCP sessions are reinitialized
+  Other sources retain local review except for a verified peer's one-time
+  return address (below). Stale channel MCP sessions are reinitialized
   once for reads; writes are preflighted but never replayed after submission.
   A refused, expired or stale action is not executed. When a local review is denied
   or times out, the Channel reports the kind of step not taken, not its arguments
@@ -313,23 +315,43 @@ the skip count. The explicit `labs/antigravity-acp/test/live-daily.mjs` acceptan
 requires the authenticated, subscription-only network namespace, a synthetic /work
 and a read-only source mount; it is not a production smoke command.
 
-### Verified peer delegations (Linux)
+### Verified peer delegations
 
-To allow a delegated mate to **report back** without a console approval, set
-`"peerReplies": {"reviewer": ["editor"]}` in its private tool policy. Only
-when the channel verifies a direct request **from editor to reviewer** may
-reviewer explicitly call `send_to_channel` once back to editor in that turn
-(nonblank text, at most 3000 characters). No unsolicited automatic forwarding,
-broadcast, new recipient, second send, scheduled job or other MCP write is
-authorized by this setting. An uncertain send is not retried. The route is
-opt-in, independent of shell access, and requires the codex permission mode.
+With `permissions: codex`, an Antigravity mate may **report back** once on a
+verified direct delegation. For example, if editor asks reviewer for a report,
+reviewer can call `send_to_channel` with only `target: editor` and nonblank
+`text` (up to 3000 characters). This is an address for that turn, not an
+automatic send. No third party, broadcast, scheduled job, second attempt,
+file transfer or other MCP write is authorized. An uncertain send is not retried.
+
+Channel authenticates the caller's connection and process ancestry (private
+Unix socket on Linux/macOS or the Linux loopback check). The host also checks
+that both mates have unique live panes in the same tmux session, not merely
+the same server or working directory. Missing proof leaves local review in
+place. If a pane or session changes during the task, the grant cannot be used.
+
+In the receiving mate's private tool policy:
+
+- `"peerReplies": "workshop"` (default when omitted): any verified mate in
+  that Workshop can receive its own report. `send_to_channel` must still be
+  enabled under `confirm`. No `peerShell` grant is required.
+- `"peerReplies": {"reviewer": ["editor"]}`: additionally restrict the
+  direction to editor → reviewer → editor. Existing maps stay restrictive;
+  replace the map with `"workshop"` to adopt the new default.
+- `"peerReplies": {}` disables unattended returns. `permissions: review`
+  always retains review. Reload affected Antigravity mates while idle after
+  updating the host or policy. No Channel restart is required.
+
+The host's private `/status` reports `peer_returns` as `workshop`,
+`restricted` or `disabled`. This is the effective policy, not proof that
+a particular caller passed the live identity checks.
 
 Set `"peerShell": true` in the owner-private `antigravity-tools/.default.json`
 to opt in for mates inheriting this policy, or in a mate's own policy. Default
 is false. In `permissions: codex` a direct, live Workshop mate can then delegate
 a native shell operation without an extra pane approval. The daemon checks the
-actual loopback TCP client against the sending tmux pane's process tree (Linux
-`ss` and procfs); missing proof, browser/proxy requests and broadcasts do not
+connecting process against the sending tmux pane's process tree as above;
+missing proof, browser/proxy requests and broadcasts do not
 qualify. Telegram and Lark use the same check. This does not mark the turn as
 owner-authored or grant broker write approval. Untrusted briefs and review-mode
 mates retain their existing safeguards. Shell runs with the OS user's normal
