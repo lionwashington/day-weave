@@ -299,7 +299,6 @@ export function rememberMsgId(recent: Record<string, string[]>, chatId: string, 
 
 // Send `text` to a Lark group via its custom-bot webhook. `target` is the group
 // chatId; we look up its webhook_url. Returns null on success, else an error string.
-// (No chunking: Lark webhook accepts long text, unlike Telegram's 4096 cap.)
 async function postToLarkWebhook(target: string, text: string, signal?: AbortSignal): Promise<string | null> {
   if (!Object.hasOwn(cfg.groups,target)) return 'unknown lark group'
   const group = cfg.groups[target]
@@ -320,6 +319,26 @@ async function postToLarkWebhook(target: string, text: string, signal?: AbortSig
   } catch {
     return 'Lark webhook delivery unknown'
   }
+}
+
+// A queue detail can be as large as the inbound message, plus framing.
+// Budget the JSON-escaped UTF-8 text, leaving room for the webhook envelope.
+async function sendPlainText(target: string, text: string): Promise<string | null> {
+  const budget = 18_000
+  if (Buffer.byteLength(JSON.stringify(text)) <= budget) return postToLarkWebhook(target, text)
+  let start = 0, end = 0, bytes = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(JSON.stringify(char)) - 2
+    if (bytes + size > budget) {
+      const error = await postToLarkWebhook(target, text.slice(start,end))
+      if (error) return error
+      start = end
+      bytes = 0
+    }
+    end += char.length
+    bytes += size
+  }
+  return postToLarkWebhook(target, text.slice(start))
 }
 
 type LarkStreamHandle = {
@@ -706,6 +725,7 @@ async function processPage(chatId: string, group: GroupConfig, lastSeenMs: numbe
       let content = `[images: ${batch.length}]`
       if (attachments.length !== batch.length) content += `\n (${batch.length - attachments.length} attachment download(s) failed; remaining files only)`
       await inboundDispatch(rawTargets, content, {
+        attachment_placeholder: true,
         chat_id: chatId,
         sender_name: firstItem.sender,
         sender_id: cfg.self_open_id,
@@ -757,6 +777,7 @@ async function processPage(chatId: string, group: GroupConfig, lastSeenMs: numbe
       if (!claimed && files) await releaseDownloads(files)
     }
     await inboundDispatch(rawTargets, content, {
+      ...(q.att ? {attachment_placeholder:true} : {}),
       chat_id: chatId,            // the Lark group → reply routes back here
       sender_name: q.sender,
       sender_id: cfg.self_open_id,
@@ -807,7 +828,7 @@ function startPollScheduler(): void {
 
 export const larkPlatform: Platform = {
   name: 'lark',
-  send: (target, text) => postToLarkWebhook(target, text),
+  send: sendPlainText,
   async sendOriginal(target, file) {
     if (!Object.hasOwn(cfg.groups, target)) return 'rejected'
     try {

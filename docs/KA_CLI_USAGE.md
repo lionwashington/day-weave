@@ -106,11 +106,24 @@ the last single target. For example:
 
 | Message | Effect |
 |---|---|
-| `to main: /queue` | Show the current state and this chat's wait count, types and ages (first 10, no message bodies). |
+| `to main: /queue` | Show this chat's current task, elapsed time and waiting messages in execution order, with numbers, previews, attachment counts and wait times. |
+| `to main: /queue 2` | Show the full text or caption of waiting message **2**. Does not resend files. |
 | `to main: /stop` | Request cancellation of the current chat turn; leave later messages intact. |
 | `to main: /interrupt Use the revised dates` | Request cancellation and place the correction first, ahead of waiting messages. |
 | `to main: /clear` | Discard this chat's waiting messages, not the current turn. |
+| `to main: /clear 2` | Discard only waiting message **2**, without interrupting the current turn. |
 | `to main: /stopall` | Stop the current turn and clear this chat's waiters for **this mate**, not the Workshop. |
+
+Use the number printed beside a waiter, **not its row position**. If 1 starts
+running, 2 stays 2. A priority correction can appear first with a larger
+number. Once an item starts or is removed, looking it up or clearing it
+returns “not found” without affecting anything else. Numbers belong to one
+chat and mate's live queue. Recheck `/queue` after a restart, session change
+or target switch. `/stop` and `/stopall` do not take numbers.
+
+Previews show up to 100 characters, followed by `......` only when truncated.
+Details preserve line breaks. Both are posted back into the originating chat,
+so **other group members can read them**. No other chat's text is included.
 
 Send controls as standalone text, not captions, multi-target messages or
 broadcasts. They do not stop another chat, a local console turn, a peer

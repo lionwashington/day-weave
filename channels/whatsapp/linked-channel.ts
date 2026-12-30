@@ -438,6 +438,8 @@ export class LinkedChannel implements Platform {
       return
     }
     await dispatch(route.rawTargets,parsed.body || (type?'['+type+']':''),
-      {chat_id:'owner',message_id:id,...(!parsed.matched && parsed.body!==text ? {literal_text:true} : {})},type?[{path,kind:type,messageId:id}]:[])
+      {chat_id:'owner',message_id:id,
+        ...(type && !parsed.body ? {attachment_placeholder:true} : {}),
+        ...(!parsed.matched && parsed.body!==text ? {literal_text:true} : {})},type?[{path,kind:type,messageId:id}]:[])
   }
 }

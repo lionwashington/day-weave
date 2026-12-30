@@ -267,9 +267,20 @@ test('Lark routes Codex approvals, images, and interrupt controls end to end', a
       mid: 'om_wait', text: 'to codex-reviewer: wait-for-interrupt', createTime: '2030-01-01 00:08',
     })])
     assert.equal(await waitFor(() => daemon.apiCalls().split('\n').filter(line => line.includes('/messages')).length >= 3, 10_000), true)
-    daemon.pushMessages('oc_test', [ownerMsg({
-      mid: 'om_stop', text: 'to codex-reviewer: /stop', createTime: '2030-01-01 00:09',
-    })])
+    const history:ReturnType<typeof ownerMsg>[]=[]
+    const send = (minute:string,body:string) => {
+      history.unshift(ownerMsg({
+        mid:'om_control_'+minute, text:'to codex-reviewer: '+body, createTime:'2030-01-01 00:'+minute,
+      }))
+      daemon.pushMessages('oc_test',history)
+    }
+    const seen = (text:string) => webhook.sent().some(m=>m.text.includes(text))
+    send('09','wrong-task')
+    send('10','/queue 1')
+    assert.ok(await waitFor(()=>seen('\nwrong-task'),8000))
+    send('11','/clear 1')
+    assert.ok(await waitFor(()=>seen('已移除序号为 1'),8000))
+    send('12','/stop')
     assert.equal(await waitFor(() => webhook.sent().some(message => message.text.includes('Interrupt requested.')), 10_000), true)
     assert.equal(await waitFor(() => daemon.apiCalls().includes('Codex turn interrupted.'), 10_000), true)
   } finally {

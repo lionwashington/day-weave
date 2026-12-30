@@ -48,7 +48,12 @@ test('stopall is a per-chat snapshot; never discards another chat, peer, cron or
   assert.match(command('/interrupt invalid','b'),/未中断/)
   const listing=command('/queue')
   assert.match(listing,/等待 1 条/)
-  assert.doesNotMatch(listing,/first|remove|keep|cron|cc/)
+  assert.match(listing,/first.*\d+ 秒/)
+  assert.match(listing,/1\. remove · 等待/)
+  assert.doesNotMatch(listing,/keep|cron|cc/)
+  assert.doesNotMatch(command('/queue','b'),/first|remove/)
+  assert.match(command('/queue 1','b'),/keep/)
+  assert.doesNotMatch(command('/queue 1'),/keep/)
   assert.match(command('/stopall'),/移除 1 条/)
   assert.match(command('/stop'),/未重复/)
   jobs.push(send(msg('later')))
@@ -75,6 +80,7 @@ test('late native binding, duplicate requests and a rejected previous delivery c
   const first=assert.rejects(send('old')), next=send('next')
   assert.match(command('/interrupt'),/请使用/)
   assert.match(command('/interrupt correction'),/优先/)
+  assert.match(command('/queue'),/2\. correction.*\n1\. next/)
   assert.match(command('/interrupt duplicate'),/未重复/)
   await tick()
   assert.deepEqual(trace,['old'])
@@ -96,10 +102,106 @@ test('failed or missing owner proof, attachment titles and preview failures cann
   assert.match(q.control({kind:'stopall'},{...clear,meta:{}},'lark'),/未获授权/)
   const listing=q.control({kind:'queue'},clear,'lark')
   assert.match(listing,/1 个附件/)
-  assert.doesNotMatch(listing,/hidden-name|private/)
+  assert.match(listing,/private/)
+  assert.doesNotMatch(listing,/hidden-name/)
   assert.match(q.control({kind:'clear'},clear,'lark'),/移除 1 条/)
   await assert.rejects(next,/preview failed/)
   gate.resolve()
   await first
   assert.equal(q.busy,false)
+})
+
+test('numbered controls are strict; typos cannot become a bulk clear or a model prompt',()=>{
+  assert.deepEqual(parseTurnCommand(' /QUEUE  2 '),{kind:'queue',id:2})
+  assert.deepEqual(parseTurnCommand('/clear 2'),{kind:'clear',id:2})
+  assert.equal(parseTurnCommand('/cancel 2'),undefined)
+  for (const cmd of ['/stop 2','/stopall 2','/queue 0','/clear -1','/clear 01','/clear 2.0','/clear 2 3',
+    '/clear 2\n/stop','/queue 9007199254740992','/clear all']) {
+    assert.equal(parseTurnCommand(cmd)?.kind,'invalid',cmd)
+  }
+})
+
+test('IDs survive promotion, gaps and draining; removing a waiter never stops the active turn',async()=>{
+  const gates=[Promise.withResolvers<void>(),Promise.withResolvers<void>()]
+  const started:string[]=[], withdrawn:string[]=[]
+  const q=new TurnQueue(async (s,c)=>{
+    const index=started.push(s.content)-1
+    await gates[index]?.promise
+    assert.ok(!c.signal.aborted)
+  },(event,s)=>{if(event.type==='withdrawn')withdrawn.push(s.content)})
+  const add=(s:string)=>q.add(msg(s),'lark')
+  const cmd=(s:string)=>q.control(parseTurnCommand(s)!,msg(s),'lark')
+  const jobs=['active','one','two','three'].map(add)
+  assert.match(cmd('/queue'),/1\. one.*\n2\. two.*\n3\. three/)
+  for(const c of ['/clear 0','/stop 2','/stopall 1'])assert.match(cmd(c),/未执行/)
+  gates[0].resolve()
+  await jobs[0]
+  for (const op of ['/queue','/clear']) assert.match(cmd(op+' 1'),/找不到序号为 1 的等待消息/)
+  assert.match(cmd('/queue 2'),/two/)
+  assert.match(cmd('/clear 2'),/已移除.*2/)
+  await jobs[2]
+  assert.match(cmd('/clear 2'),/找不到序号为 2 的等待消息/)
+  jobs.push(add('four'))
+  assert.match(cmd('/queue'),/3\. three.*\n4\. four/)
+  gates[1].resolve()
+  await Promise.all(jobs)
+  assert.deepEqual(started,['active','one','three','four'])
+  assert.deepEqual(withdrawn,['two'])
+  const again=[add('after'),add('fresh')]
+  assert.match(cmd('/queue'),/5\. fresh/)
+  assert.match(cmd('/clear 2'),/找不到/)
+  await Promise.all(again)
+})
+
+test('previews count 100 visible characters; details preserve lines, never attachment paths',async()=>{
+  const gate=Promise.withResolvers<void>()
+  const q=new TurnQueue(()=>gate.promise,()=>{})
+  const prefix='字'.repeat(99)+'👩‍💻'
+  const original=prefix+'\nlast'
+  const caption={...msg(original),attachments:[{kind:'file',path:'secret-path'}]}
+  const generated = {meta:{...caption.meta,attachment_placeholder:'true'},content:'[attachment: secret-name.pdf]'}
+  const jobs=[msg('running'),msg(prefix),caption,{...caption,...generated},generated,{...caption,content:'[image]'}]
+    .map(s=>q.add(s,'lark'))
+  const cmd=(s:string)=>q.control(parseTurnCommand(s)!,msg(s),'lark')
+  const list=cmd('/queue')
+  assert.ok(list.includes('1. '+prefix+' · 等待'))
+  assert.ok(list.includes('2. '+prefix+'......'))
+  assert.doesNotMatch(list,/secret|last/)
+  assert.ok(cmd('/queue 2').endsWith(original))
+  assert.doesNotMatch(cmd('/queue 2')+cmd('/queue 3')+cmd('/queue 4'),/secret/)
+  assert.match(cmd('/queue 4'),/附件下载失败/)
+  assert.match(cmd('/queue 5'),/\[image\]/)
+  gate.resolve()
+  await Promise.all(jobs)
+})
+
+test('duplicate texts, chat-local IDs and a failed withdrawal keep distinct delivery promises',async()=>{
+  const gate=Promise.withResolvers<void>()
+  const ran:string[]=[], removed:string[]=[]
+  const q=new TurnQueue(async s=>{ran.push(s.meta.message_id);await gate.promise},(e,s)=>{
+    if(e.type!=='withdrawn')return
+    removed.push(s.meta.message_id)
+    if(s.meta.message_id==='a2')throw Error('notice unavailable')
+  })
+  const jobs=[q.add(msg('active'),'lark')]
+  const cmd=(s:string,chat='a')=>q.control(parseTurnCommand(s)!,msg(s,chat),'lark')
+  for(let i=1;i<=12;i++){
+    for(const chat of ['a','b']){
+      const s=msg('duplicate',chat)
+      s.meta.message_id=chat+i
+      jobs.push(q.add(s,'lark'))
+    }
+  }
+  assert.match(cmd('/queue'),/12\. duplicate/)
+  const failed=assert.rejects(jobs[3],/notice unavailable/)
+  assert.match(cmd('/clear 2'),/已移除序号为 2/)
+  await failed
+  assert.match(cmd('/queue 2','b'),/duplicate/)
+  assert.match(cmd('/clear'),/已移除 11 条/)
+  assert.match(cmd('/queue','b'),/等待 12 条/)
+  assert.equal(removed[0],'a2')
+  gate.resolve()
+  await Promise.allSettled(jobs)
+  assert.equal(removed.length,12)
+  assert.deepEqual(ran,['active',...Array.from({length:12},(_,i)=>'b'+(i+1))])
 })
