@@ -146,6 +146,18 @@ ka help
   Channel，以安装所属用户在宿主机私密终端运行 `ka channel login` 扫码。配对不启动服务。
   非官方客户端存在账号风险，二维码与配对状态不可分享或入库。
 
+### 聊天中打断或更正任务
+
+Telegram 主人私聊、Lark 授权聊天、WhatsApp（含自聊）在 Codex 和 Antigravity 下使用相同命令。单独发送纯文字，建议写明目标，例如：
+
+- `to main: /stop`：请求停止当前任务，不清除后续消息。
+- `to main: /interrupt 改用第二版资料`：请求停止，并把更正指令放在等待队列最前。
+- `to main: /queue`：查看当前状态、等待条数及类型，不显示消息正文。
+- `to main: /clear`：只移除等待中的消息。
+- `to main: /stopall`：停止当前任务并清空等待队列。多条消息都发错时，先用它再发送正确内容。
+
+以上只针对本聊天向指定 mate 提交的任务，不影响其他聊天、控制台、定时任务或其他 mate 的委托。可用编号替代名称。停止请求不是撤销已执行的外部操作；请核对最终回执。详见[命令和升级边界](../KA_CLI_USAGE.md#in-chat-turn-controls)。
+
 ### Telegram
 
 该守护进程是一个独立的后台进程，把你的 Telegram 私信与一个或多个 agent runtime 会话（Claude Code、Codex 或 Antigravity）桥接起来。它在单一出口持有 bot token —— **agent 进程永不接触 token**。（它取代了已停用的 Claude Code Telegram *插件*；不要使用 `/plugin install telegram` 或 `/telegram:configure`。）

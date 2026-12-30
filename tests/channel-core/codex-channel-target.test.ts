@@ -337,13 +337,43 @@ test('/stop bypasses the FIFO and interrupts the active turn', async () => {
   const events: CodexChannelEvent[] = []
   const appServer = client(join(dir, 'fake-state.json'))
   const runtime = target(dir, appServer, events)
-  const active = runtime.deliver({ content: 'wait-for-interrupt', meta: {} })
+  const meta={chat_id:'chat-1',message_id:'1',telegram_owner_dm:'true'}
+  const active = runtime.deliver({ content: 'wait-for-interrupt', meta })
   while (!events.some(event => event.type === 'turn-started')) await new Promise(resolve => setTimeout(resolve, 5))
-  await runtime.deliver({ content: '/stop', meta: {} })
+  assert.match(runtime.controlTurn({kind:'stop'}, { content: '/stop', meta:{...meta,message_id:'2'} }),/Interrupt requested/)
   await active
-  assert.equal(events.find(event => event.type === 'activity')?.text, 'Interrupt requested.')
   assert.equal(events.find(event => event.type === 'turn-completed')?.status, 'interrupted')
   await appServer.stop()
+})
+
+test('stop during delayed turn/start binds only the accepted ID and does not interrupt its successor',{timeout:10000},async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'late-codex-id-'))
+  const events:CodexChannelEvent[]=[], app=client(join(dir,'state.json'))
+  const runtime=target(dir,app,events), meta={chat_id:'chat-1',telegram_owner_dm:'true',message_id:'one'}
+  const started=Promise.withResolvers<string>(), release=Promise.withResolvers<void>()
+  const original=app.request.bind(app), cancelled:string[]=[]
+  app.request=async(method,params:any,timeout)=>{
+    if(method==='turn/interrupt')cancelled.push(params.turnId)
+    const answer=await original(method,params,timeout)
+    if(method==='turn/start' && params.input[0].text==='wait-for-interrupt'){
+      started.resolve(answer.turn.id);await release.promise
+    }
+    return answer
+  }
+  try {
+    const first=runtime.deliver({content:'wait-for-interrupt',meta})
+    const id=await started.promise
+    const next=runtime.deliver({content:'safe',meta:{...meta,message_id:'two'}})
+    const stop=()=>runtime.controlTurn({kind:'stop'},{content:'/stop',meta:{...meta,message_id:'three'}})
+    assert.match(stop(),/已请求停止/)
+    assert.match(stop(),/未重复/)
+    assert.deepEqual(cancelled,[])
+    release.resolve()
+    await Promise.all([first,next])
+    assert.deepEqual(cancelled,[id])
+    assert.deepEqual(events.filter(e=>e.type==='final').map(e=>e.text),['echo:safe'])
+    assert.equal(runtime.isBusy(),false)
+  } finally { release.resolve();runtime.shutdown();await app.stop() }
 })
 
 test('refreshes the inactivity timeout while a long-running turn is making progress', async () => {

@@ -1,4 +1,8 @@
+import '../../../tests/channel-core/fixtures/isolated-channel.ts'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync,existsSync } from 'node:fs'
 import { test } from 'node:test'
 import { join } from 'node:path'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -6,6 +10,13 @@ import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { LinkedChannel, ownAddress, type Driver } from '../linked-channel.ts'
 import { reconnect, driver } from '../linked-driver.ts'
+import { fileURLToPath } from 'node:url'
+import { dispatchTargets } from '../../core/src/dispatch.ts'
+import { createHttpApp } from '../../core/src/http.ts'
+import { runtimeTargetOf } from '../../core/src/targets.ts'
+import { callHost } from '../../core/src/antigravity-target.ts'
+import { CodexRuntimeManager } from '../../core/src/codex/runtime-manager.ts'
+import { startFakeSocketServer } from '../../../tests/codex-app-server/fake-socket-server.mjs'
 
 const secret={owner_number:'+12025550101',service_number:'+12025550102'}
 const owner='12025550101@s.whatsapp.net'
@@ -65,6 +76,107 @@ async function flush(p:LinkedChannel) {
   for(let i=0;i<100 && p.statusFields().pending_messages;i++)await delay(10)
   assert.equal(p.statusFields().pending_messages,0)
 }
+
+test('linked self-chat → shared dispatcher → Codex: stopall, dedup and priority correction', {timeout:20000},async t=>{
+  const {channel,hooks,script,root,replies}=lab(t)
+  script.account=owner
+  const p=channel(selfAuth,true)
+  const socketPath=join(root,'app.sock'),statePath=join(root,'state.json')
+  const fakePath=fileURLToPath(new URL('../../../tests/codex-app-server/fake-app-server.mjs',import.meta.url))
+  writeFileSync(statePath,JSON.stringify({threads:{sample:{id:'sample',ephemeral:false,path:join(root,'thread'),cwd:root}}}))
+  const app=await startFakeSocketServer({socketPath,statePath,fakePath})
+  const manager=new CodexRuntimeManager(p,{platform:'whatsapp',externalChatId:'owner',bindingsPath:join(root,'bindings.json')})
+  const wait=async (f:()=>boolean)=>{
+    for(let n=0;n<250;n++){if(f())return;await delay(15)}
+    assert.fail('missing WhatsApp control event: '+replies.join(' | '))
+  }
+  const seen=(s:string)=>replies.filter(r=>r.includes(s)).length
+  const history=()=>JSON.parse(readFileSync(statePath,'utf8')).requests.filter((r:any)=>r.method==='turn/start').map((r:any)=>r.params.input[0].text)
+  try {
+    await manager.register({name:'study',socketPath,threadId:'sample',cwd:root})
+    await p.login(noop)
+    await p.startInbound((...args)=>dispatchTargets(p,...args))
+    const post=(id:string,text:string)=>hooks().incoming(selfEvent(id,text))
+    post('1','to study wait-for-interrupt')
+    await wait(()=>history().length===1)
+    post('2','discard-me')
+    post('3','/queue')
+    await wait(()=>seen('等待 1 条')===1)
+    post('4','/stopall')
+    post('4','/stopall')
+    await wait(()=>seen('Codex turn interrupted.')===1)
+    assert.equal(seen('已移除 1 条'),1)
+    post('5','wait-for-interrupt')
+    await wait(()=>history().length===2)
+    post('6','tail')
+    post('7','to study: /interrupt corrected')
+    await wait(()=>seen('echo:tail')===1)
+    assert.deepEqual(history(),['wait-for-interrupt','wait-for-interrupt','corrected','tail'])
+    await flush(p)
+  } finally {await p.stopInbound();await manager.stop();await app.close()}
+})
+
+test('linked self-chat → real ACP host: stale cancels cannot hit console or next user turn',{timeout:25000},async t=>{
+  const {channel,hooks,script,root,replies}=lab(t)
+  script.account=owner
+  const p=channel(selfAuth,true), ka=process.env.KA_HOME!,state=process.env.KA_STATE_DIR!
+  const manager=new CodexRuntimeManager(p,{platform:'whatsapp',externalChatId:'owner',bindingsPath:join(root,'bindings.json')})
+  const server=createHttpApp(p,manager).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const profile=join(root,'profile'),work=join(root,'work'),bin=join(root,'fixture')
+  mkdirSync(work)
+  mkdirSync(join(profile,'.gemini','antigravity-cli'),{recursive:true,mode:0o700})
+  writeFileSync(join(profile,'.gemini/antigravity-cli/settings.json'),'{"useG1Credits":false}')
+  writeFileSync(join(profile,'.plan-attested'),'{"class":"Pro","source":"official CLI statusLine.plan_tier"}')
+  const fake=fileURLToPath(new URL('../../../labs/antigravity-acp/test/fake-acp.mjs',import.meta.url))
+  writeFileSync(bin,'#!/bin/sh\nexec "'+process.execPath+'" "'+fake+'" workbench\n',{mode:0o700})
+  const host=fileURLToPath(new URL('../../../workshop/ops/runtimes/antigravity/host.mjs',import.meta.url))
+  const agent=spawn(process.execPath,[host,'study',work,'--model','gemini-b'],{stdio:'pipe',
+    env:{PATH:process.env.PATH,HOME:root,KA_HOME:ka,KA_STATE_DIR:state,KA_AGY_BIN:bin,KA_AGY_PROFILE:profile,
+      KA_CHANNEL_PORT:String((server.address() as any).port)}})
+  const closed=once(agent,'close')
+  const socket=join(state,'antigravity/study.sock')
+  const status=async()=>{
+    const res=await callHost(socket,'/status','')
+    let data='';for await(const c of res)data+=c
+    return JSON.parse(data)
+  }
+  const wait=async (f:()=>unknown)=>{
+    for(let n=0;n<250;n++){if(await f())return;await delay(20)}
+    assert.fail('expected ACP state not reached')
+  }
+  const file=join(work,'submitted.jsonl')
+  const turns=()=>existsSync(file)?readFileSync(file,'utf8').split('\n').slice(0,-1).map(s=>JSON.parse(s).text):[]
+  try{
+    await wait(()=>runtimeTargetOf('study')?.isAlive?.())
+    const {generation,id}=await status()
+    await p.login(noop)
+    await p.startInbound((...args)=>dispatchTargets(p,...args))
+    const send=(n:number,text:string)=>hooks().incoming(selfEvent(String(n),'to study: '+text))
+    agent.stdin.write('wait\n')
+    await wait(()=>turns().length===1)
+    send(1,'behind-console')
+    await wait(async()=>(await status()).queued===1)
+    send(2,'/stop')
+    await wait(()=>replies.some(r=>r.includes('已撤回')))
+    assert.equal((await status()).source,'pane')
+    agent.stdin.write('/cancel\n')
+    await wait(async()=>!(await status()).busy)
+    send(3,'wait')
+    await wait(()=>turns().length===2)
+    const requestId='00000000-0000-4000-8000-000000000001'
+    for(const gen of [generation,'stale'])await assert.rejects(callHost(socket,'/cancel-turn',gen,{requestId}))
+    assert.equal((await status()).busy,true)
+    send(4,'/interrupt revised')
+    await wait(()=>replies.some(r=>r.includes('Response: revised')))
+    assert.deepEqual(turns(),['wait','wait','revised'])
+    assert.equal((await status()).id,id)
+  }finally{
+    agent.kill('SIGTERM');await closed
+    await p.stopInbound();await manager.stop()
+    server.closeAllConnections();server.close()
+  }
+})
 
 test('self-chat: verify owner and reject foreign DMs, echoes and unsupported private payloads',async t=>{
   const {channel,hooks,script,root}=lab(t)

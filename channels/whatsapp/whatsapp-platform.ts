@@ -166,7 +166,7 @@ export class WhatsApp implements Platform {
       await this.send('owner', '暂不支持此消息类型，请发送文字或文件。')
     } else {
       await dispatch(route.rawTargets, parsed.body || (media ? '[' + m.type + ']' : ''),
-        {chat_id:'owner', message_id:id}, media ? [{path,kind:m.type,messageId:id}] : [])
+        {chat_id:'owner', message_id:id,...(!parsed.matched && parsed.body!==content ? {literal_text:true} : {})}, media ? [{path,kind:m.type,messageId:id}] : [])
     }
   }
 

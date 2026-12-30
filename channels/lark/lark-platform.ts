@@ -723,6 +723,7 @@ async function processPage(chatId: string, group: GroupConfig, lastSeenMs: numbe
     let content: string
     let attachment_path = ''
     let nextTarget: string | undefined
+    let literal = false
 
     if (q.att) {
       // Attachment → the chat's sticky target (same store as text). lark images carry no
@@ -740,6 +741,7 @@ async function processPage(chatId: string, group: GroupConfig, lastSeenMs: numbe
       // or [] when there is none. Core (dispatchTargets) resolves the list — online
       // targets receive it, offline/unknown/empty are reported back with the online list.
       const p = parseRoutingPrefix(q.text)
+      literal = !p.matched && p.body !== q.text
       const sticky = applyStickyRouting(p, state.last_target_by_chat?.[chatId])
       rawTargets = sticky.rawTargets
       content = p.body  // deliver content in every case (route-stripped / bare / unquoted)
@@ -760,6 +762,7 @@ async function processPage(chatId: string, group: GroupConfig, lastSeenMs: numbe
       sender_id: cfg.self_open_id,
       lark_verified_owner: true,
       message_id: q.mid,
+      ...(literal ? {literal_text:true} : {}),
       ts: Math.floor(q.ts / 1000),
       ...(attachment_path && !useInbox ? {
         attachment_path,

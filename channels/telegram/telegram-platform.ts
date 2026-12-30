@@ -306,11 +306,18 @@ const ATTEMPT_TIMEOUT_MS = 4000
 const MAX_DOWNLOAD_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [400, 900]  // wait between attempt 1→2, then 2→3
 
+// grammY's Node declarations still name the abort-controller polyfill.
+// Its signal listener contract is implemented by Node's native AbortSignal;
+// keep the original object so cancelling also reaches an in-flight API call.
+function apiSignal(signal?: AbortSignal) {
+  return signal as unknown as Parameters<typeof bot.api.getFile>[1]
+}
+
 async function downloadOnce(fileId: string, fileName: string, updateId: number, kind: string, directory:string, expected?:number): Promise<string> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS)
   try {
-    const file = await bot.api.getFile(fileId, ctrl.signal)
+    const file = await bot.api.getFile(fileId, apiSignal(ctrl.signal))
     if (!file.file_path) throw new Error('getFile returned no file_path')
     // File download URL: prod uses api.telegram.org; TELEGRAM_API_ROOT (set only by
     // e2e tests) points it at the mock server. Behavior-preserving when unset.
@@ -419,6 +426,7 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
   const first = messages[0]
   await inboundDispatch(rawTargets, content, {
     telegram_owner_dm: first.chat?.type==='private'&&String(first.chat.id)===cfg.owner_chat_id&&telegramPlatform.isSelf(first),
+    ...((!p.matched && p.body!==routingText) || first.forward_origin || first.forward_date ? {literal_text:true} : {}),
     chat_id: first.chat?.id ?? cfg.owner_chat_id,
     sender_name: first.from?.first_name ?? first.from?.username ?? 'owner',
     sender_id: first.from?.id,
@@ -644,22 +652,27 @@ export const telegramPlatform: Platform = {
     const m=await bot.api.sendMessage(cfg.owner_chat_id,text,{...options,protect_content:true})
     verificationCards.set(mate,{id:m.message_id,at:Date.now()})
   },
-  async reviewForward(mate,target,text,action='forward'){
+  async reviewForward(mate,target,text,action='forward',signal){
+    if(signal?.aborted)return 'deny'
     const token=randomUUID()
     const todo=action==='todo'
     const prompt=(todo?'['+mate+' · 待办 '+target+'] 是否应用以下字段变更？旧值 → 新值，仅本次有效。':'['+mate+' → '+target+'] 是否转发以下完整原文？仅本次有效。')+'\n\n'+text
     try{
       const msg=await bot.api.sendMessage(cfg.owner_chat_id,prompt,{link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:[[
         {text:todo?'确认更改待办':'确认转发',callback_data:'wf:y:'+token},{text:todo?'不修改':'不转发',callback_data:'wf:n:'+token}
-      ]]}})
+      ]]}},apiSignal(signal))
       return await new Promise<Decision>(resolve=>{
+        const cancel=()=>finish('deny')
         const finish=(choice:Decision)=>{
           if(!forwardReviews.delete(token))return
+          signal?.removeEventListener('abort',cancel)
           clearTimeout(timer);resolve(choice)
           void bot.api.editMessageReplyMarkup(cfg.owner_chat_id,msg.message_id,{reply_markup:{inline_keyboard:[]}}).catch(()=>{})
         }
         const timer=setTimeout(()=>finish('expired'),43000)
         forwardReviews.set(token,{mid:msg.message_id,finish})
+        if(signal?.aborted)cancel()
+        else signal?.addEventListener('abort',cancel,{once:true})
       })
     }catch{return 'deny'}
   },
@@ -685,7 +698,7 @@ export const telegramPlatform: Platform = {
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = await bot.api.sendDocument(target, new InputFile(file.bytes, file.name),
-          { disable_content_type_detection: true }, globalThis.AbortSignal.timeout(60_000))
+          { disable_content_type_detection: true }, apiSignal(globalThis.AbortSignal.timeout(60_000)))
         return confirmedMessage(sent,target) && sent.document?.file_id ? 'accepted' : 'unknown'
       } catch (e: any) {
         if (!canRetryTelegramSend(e) || attempt >= 2)

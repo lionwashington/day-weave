@@ -6,6 +6,9 @@ The webhook token lives only at this single daemon exit; agent-runtime processes
 
 > See [Channel and Workshop](../../ARCHITECTURE.md) and [Lark setup](SETUP.md).
 
+Use [in-chat turn controls](../../KA_CLI_USAGE.md#in-chat-turn-controls)
+to stop, correct or clear a mate's work in this authorized chat.
+
 ```
 Lark (group msg)
    │ ① lark-cli poll (per-group: base 1s, per-group override e.g. alert group 5s)

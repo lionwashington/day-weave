@@ -120,7 +120,7 @@ test('Telegram routes an owner message through a persistent Codex target', async
 
     const push = (id: number, text: string) => telegram.push({
       update_id: id,
-      message: { message_id: id, date: Math.floor(Date.now() / 1000), from: { id: 12345 }, chat: { id: 12345 }, text },
+      message: { message_id: id, date: Math.floor(Date.now() / 1000), from: { id: 12345 }, chat: { id: 12345, type:'private' }, text },
     })
     push(1, 'to codex-main: hello')
     const replied = await waitFor(() => telegram.sent().some(message => message.text.includes('echo:hello')), 5_000)
@@ -264,7 +264,20 @@ test('Telegram routes an owner message through a persistent Codex target', async
             b.channelName === 'codex-main' && b.activeTurnId === turn.id)
       } catch { return false } // the fake server may be persisting its next snapshot
     }, 5_000), true, 'the interrupt fixture must have an active bound turn before /stop')
-    push(7, 'to codex-main: /stop')
+    push(7, 'to codex-main: should-be-cleared')
+    push(8, 'to codex-main: /queue')
+    assert.ok(await waitFor(() => telegram.sent().some(m => m.text.includes('等待 1 条')), 5000))
+    push(9, 'to codex-main: /clear')
+    assert.ok(await waitFor(() => telegram.sent().some(m => m.text.includes('已移除 1 条')), 5000))
+    push(10, 'to codex-main: after-correction')
+    push(11, 'to codex-main: /interrupt corrected')
+    assert.ok(await waitFor(() => telegram.sent().some(m => m.text.includes('echo:after-correction')), 5000))
+    const turns=()=>JSON.parse(readFileSync(statePath,'utf8')).requests.filter((r:any)=>r.method==='turn/start').map((r:any)=>r.params.input[0].text)
+    assert.deepEqual(turns().slice(-3),['wait-for-interrupt','corrected','after-correction'])
+    assert.ok(!turns().includes('should-be-cleared'))
+    push(12, 'to codex-main: wait-for-interrupt')
+    assert.ok(await waitFor(()=>turns().at(-1)==='wait-for-interrupt',5000))
+    push(13, 'to codex-main: /stop')
     assert.equal(await waitFor(() => telegram.sent().some(message => message.text.includes('Interrupt requested.')), 5_000), true)
   } finally {
     await daemon.stop()

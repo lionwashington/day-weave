@@ -96,6 +96,10 @@ and `2 study：hello` all switch and send. A leading quote escapes routing:
   and files also go to that mate. No history is replayed. The reserved `[KA]`
   prefix on every reply chunk prevents feedback loops; do not strip it.
 
+For [in-chat turn controls](../../KA_CLI_USAGE.md#in-chat-turn-controls)
+such as `to study: /interrupt Use the corrected problem`, send a text
+message to one mate, including in Message Yourself mode.
+
 ## If connected but silent
 
 Start with `ka channel status`. The human view reports `baileys self-chat` or

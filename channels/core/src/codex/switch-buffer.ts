@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import { hasInboxView, projected, restoreProjection } from '../copyparty.ts'
 import type { RuntimeTarget, RuntimeTargetMessage } from '../targets.ts'
+import { parseTurnCommand, type TurnCommand } from '../turn-queue.ts'
 
 export interface UpgradeHold {
   id: string
@@ -20,6 +21,7 @@ export class SwitchBuffer implements RuntimeTarget {
   readonly file: string
   draining = false
   private control?: (message: RuntimeTargetMessage) => Promise<void>
+  private activeDrain?: RuntimeTarget['controlTurn']
   state: { held: boolean; expectedRuntime?: string; upgrade?: UpgradeHold; entries: Array<{ message: RuntimeTargetMessage; status: string; inboxMate?: string }> }
   constructor(name: string, file: string, begin?: { upgrade?: UpgradeHold; expectedRuntime?: string }) {
     this.name = name; this.file = file
@@ -34,6 +36,12 @@ export class SwitchBuffer implements RuntimeTarget {
     this.save()
   }
   isAlive(): boolean { return true }
+  controlTurn(command:TurnCommand,source:RuntimeTargetMessage,platform:string) {
+    // Never journal a cancel for a future generation, or apply an ordinary
+    // /clear to a durable handoff. Only the in-flight delivery is stoppable.
+    if (command.kind==='stop' && this.activeDrain) return this.activeDrain(command,source,platform)
+    return '正在切换会话或恢复投递；命令未执行、未排队，请稍后重试。'
+  }
   save(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
     const tmp = this.file + '.' + randomUUID() + '.tmp'
@@ -48,7 +56,7 @@ export class SwitchBuffer implements RuntimeTarget {
   async deliver(message: RuntimeTargetMessage): Promise<void> {
     // Do not queue a Codex decision behind the turn waiting for it. Pass it
     // through the normal target, which still validates the sender and request.
-    if (this.control && (message.content.trim() === '/stop' || /^\/(?:approve|deny)\s+\d+$/i.test(message.content.trim()))) {
+    if (this.control && /^\/(?:approve|deny)\s+\d+$/i.test(message.content.trim())) {
       return this.control(message)
     }
     const files = message.attachments ?? []
@@ -72,6 +80,14 @@ export class SwitchBuffer implements RuntimeTarget {
       if (entry.status !== 'pending') continue
       if(!canRelease())throw Error('runtime ownership changed while draining')
       const {attachments:files=[],meta}=entry.message
+      // Older releases could persist a bare /stop. It has no turn identity
+      // after a handoff; never apply it or turn it into a new model prompt.
+      if (!meta.source && !meta.literal_text && !files.length && !meta.attachment_path &&
+          parseTurnCommand(entry.message.content)) {
+        entry.status='expired-control'
+        try { this.save() } catch(err) { entry.status='pending'; throw err }
+        continue
+      }
       if (entry.inboxMate !== undefined || hasInboxView(files)) {
         // Older journals predate inboxMate. Only accept the actual original
         // array and matching indexed paths written by owner ingress.
@@ -92,8 +108,11 @@ export class SwitchBuffer implements RuntimeTarget {
       }
       entry.status = 'in-flight'
       try { this.save() } catch(err) { entry.status='pending'; throw err }
+      if(target.controlTurn) this.activeDrain=(command,source,platform)=>canRelease()
+        ? target.controlTurn!(command,source,platform) : '会话已更换，命令未执行。'
       try { await target.deliver(entry.message); entry.status = 'delivered' }
       catch { entry.status = 'uncertain' }
+      finally { this.activeDrain=undefined }
       // A stopped worker must not overwrite a successor's durable queue.
       if (!canRelease()) {
         entry.status = 'uncertain'

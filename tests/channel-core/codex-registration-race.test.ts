@@ -41,6 +41,11 @@ async function fixture(t: any) {
       const message = JSON.parse(line)
       const send = (result: unknown) => socket.write(JSON.stringify({ id: message.id, result }) + '\n')
       if (message.method === 'initialize') send({ userAgent: 'synthetic' })
+      if (message.method === 'turn/start' && message.params.input[0]?.text === 'pending') {
+        const turn = {id:'restored',status:'completed',items:[{type:'agentMessage',text:'resumed'}]}
+        send({turn})
+        socket.write(JSON.stringify({method:'turn/completed',params:{threadId:message.params.threadId,turn}})+'\n')
+      }
       if (message.method === 'thread/read') send({ thread: { id: message.params.threadId, cwd: dir, status: threadStatus } })
       if (message.method === 'thread/resume') resumes.push({ finish: (fail = false) => {
         if (fail) socket.write(JSON.stringify({ id: message.id, error: { code: -32000, message: 'synthetic resume failure' } }) + '\n')
@@ -110,12 +115,16 @@ test('upgrade ownership survives a lost begin reply, protects foreign holds and 
   let finish!: () => void
   const long = new Promise<void>(resolve => { finish = resolve })
   native.deliver = async m => { seen.push(m.content); if (m.content === 'long') await long }
+  native.controlTurn = command => { seen.push('/'+command.kind);return 'interrupted' }
+  const stop={content:'/stop',meta:{chat_id:'synthetic',message_id:'1',telegram_owner_dm:'true'}}
+  assert.match(held.controlTurn!({kind:'stop'},stop,'telegram'),/未执行/)
   await held.deliver({content:'long', meta:{}})
   await held.deliver({content:'queued', meta:{}})
   assert.equal((await call('release', owner)).released, true)
   assert.equal((await call('status', owner)).draining, true)
   await call('release', owner)
-  await held.deliver({content:'/stop', meta:{}})
+  assert.equal(held.controlTurn!({kind:'stop'},stop,'telegram'),'interrupted')
+  assert.match(held.controlTurn!({kind:'clear'},stop,'telegram'),/未执行/)
   assert.deepEqual(seen, ['long','/stop'])
   finish()
   await waitFor(() => runtimeTargetOf(name) === native)
@@ -154,7 +163,8 @@ test('HTTP upgrade handoff survives Channel restart and only continues pending w
   native.deliver = () => new Promise<void>(resolve => { finish = resolve })
   const queue = runtimeTargetOf(name)!
   await queue.deliver({content:'in flight',meta:{}})
-  await queue.deliver({content:'/stop',meta:{}})
+  await queue.deliver({content:'/stop',meta:{}}) // legacy journal
+  await queue.deliver({content:'pending',meta:{}})
   assert.equal((await post('release')).result.released, true)
   assert.equal((await post('status')).result.draining, true)
   await manager.stop()
@@ -168,12 +178,12 @@ test('HTTP upgrade handoff survives Channel restart and only continues pending w
     await attach(restored, 'other-thread')
     assert.equal((await restored.sessionSwitch(name,'status',threadId,dir,undefined,owner) as any).owned, false)
     assert.equal(snapshot().held, true)
-    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','pending'])
+    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','pending','pending'])
     await attach(restored, threadId)
     await waitFor(() => !snapshot().held)
     finish() // A stale delivery must not overwrite the new owner's receipt.
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','delivered'])
+    assert.deepEqual(snapshot().entries.map((e:any)=>e.status), ['uncertain','expired-control','delivered'])
     assert.equal(snapshot().upgrade, undefined)
   } finally { await restored.stop() }
 })
