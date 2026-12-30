@@ -81,12 +81,14 @@ test('late native binding, duplicate requests and a rejected previous delivery c
   assert.match(command('/interrupt'),/请使用/)
   assert.match(command('/interrupt correction'),/优先/)
   assert.match(command('/queue'),/2\. correction.*\n1\. next/)
+  const tail=send('tail')
+  assert.match(command('/queue'),/2\. correction.*\n1\. next.*\n3\. tail/)
   assert.match(command('/interrupt duplicate'),/未重复/)
   await tick()
   assert.deepEqual(trace,['old'])
   gate.resolve()
-  await Promise.all([first,next])
-  assert.deepEqual(trace,['old','cancel:old','correction','next'])
+  await Promise.all([first,next,tail])
+  assert.deepEqual(trace,['old','cancel:old','correction','next','tail'])
   assert.equal(q.busy,false)
 })
 
@@ -121,7 +123,7 @@ test('numbered controls are strict; typos cannot become a bulk clear or a model 
   }
 })
 
-test('IDs survive promotion, gaps and draining; removing a waiter never stops the active turn',async()=>{
+test('waiters retain their IDs across promotion and gaps; an empty queue starts over',async()=>{
   const gates=[Promise.withResolvers<void>(),Promise.withResolvers<void>()]
   const started:string[]=[], withdrawn:string[]=[]
   const q=new TurnQueue(async (s,c)=>{
@@ -148,9 +150,41 @@ test('IDs survive promotion, gaps and draining; removing a waiter never stops th
   assert.deepEqual(started,['active','one','three','four'])
   assert.deepEqual(withdrawn,['two'])
   const again=[add('after'),add('fresh')]
-  assert.match(cmd('/queue'),/5\. fresh/)
+  assert.match(cmd('/queue'),/1\. fresh/)
   assert.match(cmd('/clear 2'),/找不到/)
   await Promise.all(again)
+})
+
+test('reuse only the free tail of this chat, including a cleared queue behind an active turn',async()=>{
+  const gate=Promise.withResolvers<void>()
+  const ran:string[]=[]
+  const q=new TurnQueue(async (s,c)=>{
+    ran.push(s.content)
+    await gate.promise
+    assert.ok(!c.signal.aborted)
+  },()=>{})
+  const add=(s:string,chat='a')=>q.add(msg(s,chat),'lark')
+  const cmd=(s:string,chat='a')=>q.control(parseTurnCommand(s)!,msg(s,chat),'lark')
+  const jobs=['active','one','two','three'].map(s=>add(s))
+  cmd('/clear 2')
+  jobs.push(add('four'))
+  assert.match(cmd('/queue'),/1\. one.*\n3\. three.*\n4\. four/)
+  cmd('/clear 4')
+  assert.match(cmd('/queue 4'),/找不到/)
+  jobs.push(add('replacement'))
+  assert.match(cmd('/queue 4'),/\nreplacement$/)
+  cmd('/clear 4')
+  cmd('/clear 3')
+  jobs.push(add('new-two'))
+  assert.match(cmd('/queue'),/1\. one.*\n2\. new-two/)
+  jobs.push(add('other','b'),add('other-next','b'))
+  cmd('/clear')
+  jobs.push(add('new-one'))
+  assert.match(cmd('/queue 1'),/\nnew-one$/)
+  assert.match(cmd('/queue 2','b'),/\nother-next$/)
+  gate.resolve()
+  await Promise.all(jobs)
+  assert.deepEqual(ran,['active','other','other-next','new-one'])
 })
 
 test('previews count 100 visible characters; details preserve lines, never attachment paths',async()=>{

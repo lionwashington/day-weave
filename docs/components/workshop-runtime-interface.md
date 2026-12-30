@@ -63,8 +63,11 @@ turn with the same owner provenance. It does not inject input into a tool.
 Queue counts exclude not-yet-received platform messages and local pane input.
 
 Waiting numbers are allocated on enqueue, per authenticated chat within a
-live runtime target. They are independent of FIFO position and never reused
-within that queue, even after draining. The current delivery is not a waiter.
+live runtime target. Assign one more than the highest number still waiting,
+starting at 1 when empty. Never renumber survivors or fill internal gaps.
+Priority insertions mean the last row need not have the highest number.
+The current delivery is not a waiter. Numbers can be reused, so they are
+not durable message identifiers or idempotency keys for retries.
 `/queue N` and `/clear N` select the same chat's waiting entry synchronously
 before any network I/O. Only withdrawal releases its delivery reservation;
 neither operation invokes native cancellation. Adapters mark generated
