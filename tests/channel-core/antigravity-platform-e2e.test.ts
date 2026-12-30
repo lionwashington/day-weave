@@ -106,6 +106,31 @@ for(const variant of ['telegram','lark','telegram-parity','lark-parity'] as cons
         assert.ok(await tg.waitFor(()=>vendor.sent().some((m:any)=>m.text?.includes('PEER_SHELL_ONLY')),6000),'final not delivered')
         assert.doesNotMatch(consoleText.slice(offset),/Permission: pwd/);assert.equal(readFileSync(board,'utf8'),after)
       }
+      const journal=join(work,'controls.jsonl')
+      const history:ReturnType<typeof lk.ownerMsg>[]=[]
+      const submitted=()=>existsSync(journal)?readFileSync(journal,'utf8').split('\n').slice(0,-1).map(l=>JSON.parse(l)):[]
+      const send=(i:number,body:string)=>{
+        const text='to fixture: '+body
+        if(kind==='telegram')vendor.push({update_id:i,message:{message_id:i,date:1,from:{id:12345},chat:{id:12345,type:'private'},text}})
+        else {
+          history.unshift(lk.ownerMsg({mid:'om_control_'+i,text,createTime:'2030-01-01 01:'+String(i-50).padStart(2,'0')}))
+          daemon.pushMessages('oc_test',history)
+        }
+      }
+      const seen=(text:string)=>vendor.sent().some((m:any)=>m.text.includes(text))
+      send(50,'CTRL:wait')
+      assert.ok(await tg.waitFor(()=>submitted().length===1,8000))
+      send(51,'CTRL:wrong')
+      send(52,'/queue')
+      assert.ok(await tg.waitFor(()=>seen('等待 1 条'),8000))
+      send(53,'/clear')
+      assert.ok(await tg.waitFor(()=>seen('已移除 1 条'),8000))
+      send(54,'CTRL:next')
+      send(55,'/interrupt CTRL:correction')
+      assert.ok(await tg.waitFor(()=>seen('answer:CTRL:next'),10000))
+      assert.deepEqual(submitted().map(r=>r.control),['CTRL:wait','CTRL:correction','CTRL:next'])
+      assert.equal(new Set(submitted().map(r=>r.id)).size,1)
+      assert.ok(seen('已中断'))
       return
     }
     let fileReview=''

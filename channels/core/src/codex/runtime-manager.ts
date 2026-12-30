@@ -415,6 +415,18 @@ export class CodexRuntimeManager {
     // Runtime IDs are scoped to a peer: two sessions can use the same turn ID.
     let streamId = 'turnId' in event && event.turnId ? JSON.stringify([name, replyTarget, event.turnId]) : ''
     const wait = this.waiting.get(meta)
+    if (event.type === 'withdrawn') {
+      // Finish the original preview instead of leaving a permanent "queued"
+      // card. The command itself already has a single aggregate receipt.
+      if (!wait) return
+      this.waiting.delete(meta)
+      const stream = this.streams.get(wait.id)
+      if (stream && this.platform.finishStream) {
+        const error = await this.finishStream(wait.id,stream,'已从等待队列移除，未执行。')
+        if (error) throw Error('queue notice delivery failed')
+      } else this.streams.delete(wait.id)
+      return
+    }
     if (wait && event.type !== 'pending' && 'turnId' in event &&
         ['turn-started','error','final','turn-completed'].includes(event.type)) {
       this.waiting.delete(meta)
@@ -542,13 +554,13 @@ export class CodexRuntimeManager {
         const text = failed ? notice : stream.text || notice
         const error = await this.finishStream(streamId, stream, text)
         if (error) throw new Error(error)
-        if (failed) counters.repliesFailed++
-        else counters.replies++
+        if (!failed) counters.replies++
+        else if (!event.operatorCancelled) counters.repliesFailed++
         log(`codex target ${name} closed empty stream (turn=${event.turnId}, status=${event.status})`)
       } else if (failed) {
         const target = this.platform.resolveReplyTarget(replyTarget)
         if (!target || await this.platform.send(target, notice)) throw Error('status delivery failed')
-        counters.repliesFailed++
+        if (!event.operatorCancelled) counters.repliesFailed++
       }
     }
   }

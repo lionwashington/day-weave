@@ -53,6 +53,32 @@ For example, its [Antigravity 1.5.14 compatibility note](https://github.com/agen
 records HTTP MCP support despite a missing declaration. A missing flag alone
 should not mark KB offline; neither should a live ACP process mark KB healthy.
 
+## Channel turn control
+
+The [chat commands](../KA_CLI_USAGE.md#in-chat-turn-controls) are parsed on
+authenticated platform ingress before normal model dispatch. There is one
+in-memory Channel FIFO per runtime target. Controls do not enter the model,
+MCP fanout, capture stream or switch journal. A correction is a new ordinary
+turn with the same owner provenance. It does not inject input into a tool.
+Queue counts exclude not-yet-received platform messages and local pane input.
+
+- Codex cancels using the bound thread and the ID from the accepted
+  `turn/start` response. An early stop latches until binding or withdraws
+  the entry before submission. A late completion cannot retarget a stop.
+- Antigravity uses the existing generation-checked private host socket and
+  an opaque per-submission ID. The host either removes that waiting submission
+  behind a console turn or cancels that exact active turn via ACP. A stale
+  generation or ID is rejected. There is no terminal keystroke fallback.
+- Session switches and upgrades protect durable held work: while a handoff
+  is draining, only `/stop` can address the active delivery. Other controls
+  are rejected rather than saved for a future session. Pre-upgrade stale
+  commands are marked expired instead of being replayed.
+
+Roll out matching Channel and Workshop code. Reload idle Antigravity hosts
+and restart the active Channel to enable all controls. No special model,
+new service, credentials or permission changes are needed. Never retry a
+cancel against an unverified successor after a timeout or disconnection.
+
 ## Naming convention
 
 Functions live in `workshop/ops/runtimes/<runtime>/<topic>.sh` and are named

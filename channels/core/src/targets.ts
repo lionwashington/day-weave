@@ -1,4 +1,5 @@
 import { allSessions, byName, channelNumberOf, sessionsOf } from './sessions.ts'
+import type { TurnCommand } from './turn-queue.ts'
 
 // This is an outcome, not a model/ACP failure. No second error reply or replay.
 export class DeliveryFailure extends Error {
@@ -37,6 +38,7 @@ export interface RuntimeTarget {
   readonly name: string
   readonly runtime: string
   deliver(message: RuntimeTargetMessage): Promise<void>
+  controlTurn?(command: TurnCommand, source: RuntimeTargetMessage, platform: string): string
   isAlive?(): boolean
   isBusy?(): boolean
 }

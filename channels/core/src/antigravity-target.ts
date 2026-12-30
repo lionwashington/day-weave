@@ -10,6 +10,7 @@ import {DeliveryFailure,type RuntimeTargetMessage} from './targets.ts'
 import {previewPath, projected} from './copyparty.ts'
 import {stageTelegramOriginals} from './telegram-workspace-files.ts'
 import type {CodexChannelEvent} from './codex/channel-target.ts'
+import {TurnQueue,type TurnCommand,type TurnControl} from './turn-queue.ts'
 
 function approvalNotice(note:any):string {
   const actions:Record<string,string>={command:'本机 Shell 命令',read:'读取文件',tool:'工具操作',mail_send:'发送邮件',
@@ -42,7 +43,8 @@ import { ownerTurn, TurnFiles } from './outbound.ts'
 export class AntigravityTarget {
   activeFiles?: TurnFiles
   readonly runtime='antigravity'
-  pending=0;lastSeen=Date.now(); closed=false; tail=Promise.resolve()
+  lastSeen=Date.now(); closed=false
+  private readonly queue:TurnQueue
   private activeSource:RuntimeTargetMessage|null=null
   hasActiveDelivery(chat:string,fallback:string){return !!this.activeSource&&(this.activeSource.meta.chat_id||fallback)===chat}
   readonly name:string;readonly socket:string;readonly generation:string
@@ -57,13 +59,14 @@ export class AntigravityTarget {
     this.larkIngress=larkIngress
     this.originals=originals
     this.reviewForward=reviewForward
+    this.queue=new TurnQueue((source,control)=>this.runTurn(source,control),onEvent)
     this.name=name;this.socket=socket;this.generation=generation;this.registration=registration;this.attachments=attachments;this.onEvent=onEvent
   }
   static async discover(name:string,socket:string,generation:string){const s=await inspect(socket,generation);if(s.name!==name)throw Error('wrong mate');return s}
   async freeze(){const s=await inspect(this.socket,this.generation,'/freeze');if(s.busy||!s.frozen)throw Error('mate is busy')}
   async unfreeze(){await inspect(this.socket,this.generation,'/unfreeze')}
   isAlive(){return !this.closed&&Date.now()-this.lastSeen<12000}
-  isBusy(){return this.pending!==0}
+  isBusy(){return this.queue.busy}
   modelStatus(){return {observed_model:this.registration.model}}
   async inputs(source:RuntimeTargetMessage){
     const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind}]:[]
@@ -125,9 +128,13 @@ export class AntigravityTarget {
   }
   deliver(source:RuntimeTargetMessage){
     const kind=this.larkIngress?'lark':source.meta.chat_id==='owner'?'whatsapp':'telegram'
-    if(ownerTurn(kind,source))void this.onEvent({type:'pending',queued:this.pending>0},source)
-    this.pending++
-    const run=async()=>{
+    return this.queue.add(source,kind)
+  }
+  controlTurn(command:TurnCommand,source:RuntimeTargetMessage,platform:string){
+    return this.queue.control(command,source,platform)
+  }
+  private async runTurn(source:RuntimeTargetMessage,control:TurnControl){
+      const kind=this.larkIngress?'lark':source.meta.chat_id==='owner'?'whatsapp':'telegram'
       const turnId=randomUUID(),threadId=this.registration.threadId
       let approval=''
       try{
@@ -139,30 +146,43 @@ export class AntigravityTarget {
         try{input=await this.inputs(source)}catch(e){if(e instanceof AttachmentError)throw e;throw new AttachmentError('本地附件无法安全读取，未送入模型。')}
         // Telegram uses its owner-DM review signal. Only actual Lark ingress may
         // forward Lark's authenticated owner marker; never infer it from text.
-        const res=await callHost(this.socket,'/turn',this.generation,{...input,ownerReview,todoReview:ownerReview,
+        if(control.signal.aborted){
+          await this.onEvent({type:'withdrawn'},source)
+          return
+        }
+        const res=await callHost(this.socket,'/turn',this.generation,{...input,requestId:turnId,ownerReview,todoReview:ownerReview,
           ...(this.activeFiles ? {acceptImages:true,replyRef:this.activeFiles.ref} : {}),
           captureLength:source.meta.source ? 0 : source.content.length,
           scheduledInput:source.meta.source==='cron',
           ...(source.meta.source==='cc' && source.meta.workshop_peer_verified==='true' ? {verifiedPeer:true,verifiedPeerName:source.meta.from_channel} : {}),
           ...(this.larkIngress && source.meta.lark_verified_owner==='true' ? {verifiedOwner:true} : {})})
         let started=false,done=false
+        control.onStop(()=>{
+          void callHost(this.socket,'/cancel-turn',this.generation,{requestId:turnId})
+            .then(r=>r.resume()).catch(async()=>{
+              if(!control.finished)await this.onEvent({type:'activity',text:'停止请求未确认，未重试。请用 /queue 核对。'},source)
+            }).catch(()=>{})
+        })
         for await(const line of createInterface({input:res})){
           const v=JSON.parse(line)
           if(v.kind==='start'&&!started){started=true;await this.onEvent({type:'turn-started',threadId,turnId},source)}
           else if(started&&!done&&ownerReview&&['review-send','review-todo'].includes(v.kind)&&typeof v.id==='string'&&/^[a-f0-9-]{36}$/.test(v.id)&&typeof v.target==='string'&&(v.kind==='review-todo'?/^[a-z0-9][a-z0-9_-]{0,63}$/.test(v.target):/^[a-z][a-z0-9_-]{0,63}$/.test(v.target)&&v.target!=='all')&&typeof v.text==='string'&&v.text.length<=3000){
             let choice:'allow'|'deny'|'expired'='deny'
-            try{choice=await this.reviewForward!(this.name,v.target,v.text,v.kind==='review-todo'?'todo':'forward')}catch{/* no grant */}
+            try{choice=await this.reviewForward!(this.name,v.target,v.text,v.kind==='review-todo'?'todo':'forward',control.signal)}catch{/* no grant */}
+            if(control.signal.aborted)continue
             try{(await callHost(this.socket,'/decision',this.generation,{id:v.id,allow:choice==='allow',expired:choice==='expired'})).resume()}catch{/* never replay an uncertain decision */}
           }
           else if(started&&!done&&this.activeFiles&&v.kind==='image')this.activeFiles.inline(v.mimeType,v.data)
           else if(started&&!done&&v.kind==='delta'&&typeof v.text==='string')await this.onEvent({type:'text-delta',turnId,threadId,delta:v.text},source)
           else if(started&&!done&&(v.kind==='final'||v.kind==='error')){
+            control.finished=true
             approval=approvalNotice(v.approval)||(v.kind==='error'&&typeof v.notice==='string'&&v.notice.length<=3000?v.notice:'')
             if(v.kind==='error'||typeof v.text!=='string'||!v.text.trim())throw Error('incomplete ACP turn')
             if(v.interrupted===true){
               this.activeFiles=undefined
               done=true
-              await this.onEvent({type:'turn-completed',turnId,threadId,status:'interrupted',notice:v.text},source)
+              await this.onEvent({type:'turn-completed',turnId,threadId,status:'interrupted',notice:v.text,
+                operatorCancelled:control.signal.aborted},source)
               if(source.meta.source==='cron')throw new DeliveryFailure('incomplete')
               return
             }
@@ -183,8 +203,6 @@ export class AntigravityTarget {
         await this.onEvent({type:'error',threadId,turnId,error:Error(notice),notice},source)
         throw Error(approval?'Antigravity turn incomplete after local approval check; not retried':'Antigravity delivery unconfirmed')
       }
-      finally{this.activeFiles=undefined;this.activeSource=null;this.pending--}
-    }
-    const result=this.tail.then(run);this.tail=result.catch(()=>{});return result
+      finally{control.finished=true;this.activeFiles=undefined;this.activeSource=null}
   }
 }

@@ -9,9 +9,11 @@ import {projected} from '../copyparty.ts'
 import {stageTelegramOriginals} from '../telegram-workspace-files.ts'
 import { BindingStore, type ChannelBinding, type ChannelPlatform } from '../bindings.ts'
 import { counters } from '../counters.ts'
+import { TurnQueue, type TurnCommand, type TurnControl } from '../turn-queue.ts'
 import { DeliveryFailure, type RuntimeTarget, type RuntimeTargetMessage } from '../targets.ts'
 
 export type CodexChannelEvent =
+  | { type: 'withdrawn' }
   | { type: 'pending'; queued: boolean }
   | { type: 'turn-started'; threadId: string; turnId: string }
   | { type: 'text-delta'; threadId: string; turnId: string; delta: string }
@@ -20,7 +22,7 @@ export type CodexChannelEvent =
   | { type: 'progress'; threadId: string; turnId: string; text: string }
   | { type: 'final'; threadId: string; turnId: string; text: string; originals?: Batch }
   | { type: 'error'; threadId?: string; turnId?: string; error: Error; notice?: string }
-  | { type: 'turn-completed'; threadId: string; turnId: string; status: string; notice?: string }
+  | { type: 'turn-completed'; threadId: string; turnId: string; status: string; notice?: string; operatorCancelled?: boolean }
 
 export interface CodexChannelTargetOptions {
   name: string
@@ -101,8 +103,7 @@ export class CodexChannelTarget implements RuntimeTarget {
   readonly name: string
   private readonly options: CodexChannelTargetOptions
   private binding?: ChannelBinding
-  private queue: Promise<void> = Promise.resolve()
-  private pendingDeliveries = 0
+  private readonly queue: TurnQueue
   private activeTurnId?: string
   private activeSource?: RuntimeTargetMessage
   activeFiles?: TurnFiles
@@ -120,6 +121,7 @@ export class CodexChannelTarget implements RuntimeTarget {
 
   constructor(options: CodexChannelTargetOptions) {
     this.options = options
+    this.queue = new TurnQueue((source,control) => this.runTurn(source,control),options.onEvent)
     this.name = options.name
     this.binding = options.bindings.find({
       channelName: options.name,
@@ -163,7 +165,7 @@ export class CodexChannelTarget implements RuntimeTarget {
     return this.activeSource?.meta.chat_id === replyTarget
   }
 
-  isBusy(): boolean { return this.pendingDeliveries > 0 || this.threadBusy || !!this.activeTurnId }
+  isBusy(): boolean { return this.queue.busy || this.threadBusy || !!this.activeTurnId }
 
   shutdown(): void {
     this.shuttingDown = true
@@ -226,19 +228,11 @@ export class CodexChannelTarget implements RuntimeTarget {
   deliver(message: RuntimeTargetMessage): Promise<void> {
     const approval = message.content.trim().match(/^\/(approve|deny)\s+(\d+)$/i)
     if (approval) return this.answerApproval(Number(approval[2]), approval[1].toLowerCase() === 'approve', message)
-    if (message.content.trim() === '/stop') {
-      return this.interrupt().then(interrupted => this.options.onEvent({
-        type: 'activity',
-        text: interrupted ? 'Interrupt requested.' : 'No active Codex turn.',
-      }, message)).then(() => {})
-    }
-    if (ownerTurn(this.options.platform, message)) {
-      void this.options.onEvent({type:'pending', queued:this.pendingDeliveries > 0 || this.threadBusy}, message)
-    }
-    this.pendingDeliveries++
-    const work = this.queue.catch(() => {}).then(() => this.runTurn(message)).finally(() => { this.pendingDeliveries-- })
-    this.queue = work
-    return work
+    return this.queue.add(message,this.options.platform,this.threadBusy)
+  }
+
+  controlTurn(command: TurnCommand, source: RuntimeTargetMessage) {
+    return this.queue.control(command,source,this.options.platform)
   }
 
   ownsThread(threadId: string): boolean {
@@ -298,14 +292,15 @@ export class CodexChannelTarget implements RuntimeTarget {
     return this.binding
   }
 
-  private async runTurn(source: RuntimeTargetMessage): Promise<void> {
+  private async runTurn(source: RuntimeTargetMessage, control: TurnControl): Promise<void> {
     let binding: ChannelBinding | undefined
     let turnId: string | undefined
     let failCompleted: ((error: Error) => void) | undefined
     try {
       if (!this.connected || !this.options.client.running) await this.connect()
       binding = await this.ensureBinding()
-      await this.waitUntilThreadIdle()
+      await this.waitUntilThreadIdle(control.signal)
+      control.signal.throwIfAborted()
       if(this.options.platform==='telegram' || this.options.platform==='whatsapp'){
         const files=source.attachments?.length?source.attachments:source.meta.attachment_path?[{path:source.meta.attachment_path,kind:source.meta.attachment_kind||'file'}]:[]
         if(files.length&&!projected(files))source={...source,attachments:await stageTelegramOriginals(join(dirname(this.options.bindings.filePath),'attachments'),binding.cwd,this.name,files)}
@@ -323,8 +318,9 @@ export class CodexChannelTarget implements RuntimeTarget {
         } catch { /* optional on older app servers */ }
         this.primedThread = binding.runtimeSessionId
         // A console turn may have started while the read was in flight.
-        await this.waitUntilThreadIdle()
+        await this.waitUntilThreadIdle(control.signal)
       }
+      control.signal.throwIfAborted()
       this.activeSource = source
       if (owner && this.options.supportsOriginals !== false) this.activeFiles = new TurnFiles(source, binding.cwd, binding.runtimeSessionId)
       const images = new Map<string, string | null>()
@@ -503,14 +499,27 @@ export class CodexChannelTarget implements RuntimeTarget {
       // arrives late or never arrives. Bind the queued preview before any deltas.
       if (!completionSettled) void this.options.onEvent({type:'turn-started',threadId:binding.runtimeSessionId,turnId},source)
       replayEarly()
+      control.onStop(() => {
+        if (completionSettled) return
+        // Capture the exact accepted ID. Never retry against the next turn.
+        void this.options.client.request('turn/interrupt', {
+          threadId: binding!.runtimeSessionId, turnId,
+        }, 5000).catch(async () => {
+          if (!completionSettled) await this.options.onEvent({
+            type:'activity', text:'停止请求未确认，未重试。请用 /queue 核对。',
+          },source)
+        }).catch(()=>{})
+      })
       void this.pollTurnCompletion(binding, turnId, () => completionSettled, () => lastNotificationAt, () => recovering).then(turn => {
         if (turn) resolveCompleted({ turn, text: finalAgentText(turn) || text })
       }).catch(error => failCompleted?.(error))
       const result = await completed
+      control.finished = true
       if (result.turn?.id !== turnId) throw Error('Mismatched Codex turn result')
       if (result.turn.status !== 'completed') {
         this.activeFiles = undefined
-        await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId, turnId, status:result.turn.status},source)
+        await this.options.onEvent({type:'turn-completed', threadId:binding.runtimeSessionId, turnId, status:result.turn.status,
+          operatorCancelled:control.signal.aborted && result.turn.status==='interrupted'},source)
         if (workflow || source.meta.source === 'cron') throw new DeliveryFailure('incomplete')
         return
       }
@@ -568,6 +577,11 @@ export class CodexChannelTarget implements RuntimeTarget {
         throw new DeliveryFailure('incomplete')
       }
     } catch (error: any) {
+      control.finished = true
+      if (control.signal.aborted && error === control.signal.reason) {
+        await this.options.onEvent({type:'withdrawn'},source)
+        return
+      }
       if (error instanceof DeliveryFailure) throw error
       // A timed-out JSON-RPC mutation can still be accepted by App Server
       // later. Detach this delivery's watcher before that late turn emits
@@ -577,6 +591,12 @@ export class CodexChannelTarget implements RuntimeTarget {
       await this.options.onEvent({ type: 'error', threadId: binding?.runtimeSessionId, turnId, error }, source)
       throw error
     } finally {
+      for (const [key,pending] of this.pendingApprovals) {
+        if (pending.turnId !== turnId) continue
+        clearTimeout(pending.timer)
+        pending.resolve({decision:'decline'})
+        this.pendingApprovals.delete(key)
+      }
       this.activeTurnId = undefined
       this.activeSource = undefined
       this.activeFiles = undefined
@@ -731,8 +751,8 @@ export class CodexChannelTarget implements RuntimeTarget {
     this.idleWaiters.clear()
   }
 
-  private async waitUntilThreadIdle(): Promise<void> {
-    if (!this.threadBusy) return
+  private async waitUntilThreadIdle(signal: AbortSignal): Promise<void> {
+    if (!this.threadBusy || signal.aborted) return
     await new Promise<void>((resolve, reject) => {
       // A TUI turn has no Channel completion watcher. While a delivery is
       // actually waiting, check lightweight status without loading the rollout.
@@ -750,14 +770,16 @@ export class CodexChannelTarget implements RuntimeTarget {
         finally { checking = false }
       }, this.options.completionPollIntervalMs ?? 10_000)
       probe.unref()
-      const done = () => { clearInterval(probe); clearTimeout(timer); this.idleWaiters.delete(done); resolve() }
+      const done = () => { clearInterval(probe); clearTimeout(timer); this.idleWaiters.delete(done); signal.removeEventListener('abort',done); resolve() }
       const timer = setTimeout(() => {
+        signal.removeEventListener('abort',done)
         clearInterval(probe)
         this.idleWaiters.delete(done)
         reject(new Error('Codex thread remained busy for 10 minutes'))
       }, 10 * 60_000)
       timer.unref()
       this.idleWaiters.add(done)
+      signal.addEventListener('abort',done,{once:true})
     })
   }
 }

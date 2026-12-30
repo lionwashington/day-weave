@@ -65,6 +65,13 @@ async function handle(msg){
     result(msg.id,{stopReason:'end_turn'});return
   }
   const text=p.prompt[0].text
+  const control=p.prompt.at(-1)?.text
+  if(mode==='overlap'&&control?.startsWith('CTRL:')){
+    if(control==='CTRL:wait')pending=msg.id
+    await appendFile(join(work,'controls.jsonl'),JSON.stringify({id,control})+'\n')
+    if(control==='CTRL:wait'){delta(id,'waiting');return}
+    delta(id,'answer:'+control);result(msg.id,{stopReason:'end_turn'});return
+  }
   const originals=p.prompt.find(v=>v.type==='text'&&v.text.includes('\n\nTelegram original files (ordered JSON;'))
   if(originals){
     const rows=JSON.parse(originals.text.split('\n').at(-1)), hashes=[]

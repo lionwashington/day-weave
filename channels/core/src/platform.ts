@@ -62,7 +62,7 @@ export interface Platform {
   /** Trusted native subscription challenge. Only an owner-private transport may implement this. */
   verificationButton?(mate:string,number:number,url:string):Promise<void>
   /** Trusted DM ingress only. Returns one explicit decision for the complete, immutable preview. */
-  reviewForward?(mate:string,target:string,text:string,action?:'forward'|'todo'):Promise<'allow'|'deny'|'expired'>
+  reviewForward?(mate:string,target:string,text:string,action?:'forward'|'todo',signal?:AbortSignal):Promise<'allow'|'deny'|'expired'>
   /** Optional editable-message streaming. Platforms without it receive only the final text. */
   startStream?(target: string, initialText: string, context?: StreamContext): Promise<unknown>
   updateStream?(handle: unknown, text: string): Promise<string | null>

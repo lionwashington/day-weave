@@ -5,6 +5,8 @@ import {useInbox,publish,releaseDownloads} from './copyparty.ts'
 import { log } from './log.ts'
 import { counters } from './counters.ts'
 import { transfers } from './transfer.ts'
+import { ownerTurn } from './outbound.ts'
+import { parseTurnCommand } from './turn-queue.ts'
 import { type Session, sessionsOf, allSessions, resolveTargetToName } from './sessions.ts'
 import { resolveTargetList } from './routing.ts'
 import type { Platform } from './platform.ts'
@@ -144,6 +146,27 @@ async function route(platform:Platform,rawTargets:string[],content:string,metaBa
     resolveTargetToName,
     name => targetCount(name) > 0,
   )
+
+  // Control is not model input. Only the platform's authenticated single
+  // owner route can invoke it, never MCP fanout, cron, a file or a broadcast.
+  const command = !metaBase.literal_text && parseTurnCommand(content)
+  if (command && deliver.length) {
+    const source = {content,meta:Object.fromEntries(Object.entries(metaBase).map(([k,v])=>[k,String(v)]))}
+    const {chat_id} = source.meta
+    if (!chat_id || !ownerTurn(platform.name,source)) return
+    const name = deliver[0]
+    const target = runtimeTargetOf(name)
+    let response: string
+    if (rawTargets.length !== 1 || name === 'all' || attachments.length || metaBase.attachment_path) {
+      response = '控制命令仅支持单个 mate 的纯文字消息，未执行。'
+    } else if (!target?.controlTurn) {
+      response = name + '：当前不支持控制命令，未执行。'
+    } else {
+      response = name + '：' + target.controlTurn(command,source,platform.name)
+    }
+    if (await platform.send(chat_id,response)) counters.repliesFailed++
+    return
+  }
 
   // All adapters have already applied the shared sticky routing rule. A bare
   // selector changes the destination but is not an empty model turn. Let a

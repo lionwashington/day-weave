@@ -43,7 +43,7 @@ try {
   await mkdir(root,{recursive:true,mode:0o700})
   await withMate({stateRoot:root,mate:name,cwd},async (saved,bind)=>{
     const ui=paneConsole()
-    let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false
+    let activeSource='',started=0,tool='',queue=[],draining=false,cancelled=false,currentJob
     const brief=()=>({source:activeSource||null,elapsed_s:busy?Math.floor((Date.now()-started)/1000):0,tool:busy?tool:null,queued:queue.length})
     let reportApproval, remoteReview, peerReply=null, fileReplyRef, ownerTurn=false,peerShellTurn=false,activeBrief=false,unattendedBrief=false,declinedShell=false,composeOnly=false
     const ask=(title,review,operation)=>new Promise(resolve=>{
@@ -204,6 +204,7 @@ try {
         // Do not publish an unvalidated draft/receipt as the scheduled brief.
         async function generate(input){
           const path=store(),baseline=path?await nativeSteps(path): -1,since=Date.now()
+          if(cancelled||closing)abort('cancelled')
           let problem
           const filter=privateLinkFilter(t=>{body+=t;ui.delta(t);if(!workflow)emit(t)})
           try{await peer.prompt(input,filter.write,!workflow && outputImage ? image=>{
@@ -233,6 +234,7 @@ try {
           await generate(workflow.compose)
         }
         if(cancelled||closing)abort('cancelled')
+        if(currentJob)currentJob.finished=true
         const answer=finish()
         // Use only the pre-guide user text. The channel supplies its original
         // length before attaching any file manifests, extracted text or images.
@@ -247,6 +249,10 @@ try {
         }
         return answer
       }catch(err){
+        if(cancelled&&currentJob?.requestId&&(err.code==='cancelled'||err.message==='cancelled')){
+          ui.end();ui.write('[turn ended] cancelled; not replayed')
+          return {interrupted:true,text:'当前任务已中断。'}
+        }
         if(err.message==='provider_verification_required'){
           ui.end();ui.write('[waiting] Google 要求本人验证；本轮未完成，未自动重试。')
           throw err
@@ -258,17 +264,19 @@ try {
       }
       finally {fileReplyRef=undefined;activeBrief=false;unattendedBrief=false;declinedShell=false;composeOnly=false;ownerTurn=false;peerShellTurn=false;peerReply=null;remoteReview=undefined;reportApproval=undefined;pending?.finish(false);busy=false;turnKey=undefined;activeSource='';tool=''}
     }
-    function schedule(source,fn,first=false){
+    function schedule(source,fn,first=false,requestId){
       if(closing||frozen||control||queue.length>=8)return Promise.reject(Error('queue_unavailable'))
       return new Promise((ok,no)=>{
-        const job={source,fn,ok,no};if(first)queue.unshift(job);else queue.push(job)
+        const job={source,fn,ok,no,requestId};if(first)queue.unshift(job);else queue.push(job)
         void drain()
       })
     }
     async function drain(){
       if(draining)return;draining=true
       try{while(queue.length){
-        const j=queue.shift();try{if(closing||frozen)abort('unavailable');j.ok(await j.fn())}catch(err){j.no(err)}
+        const j=currentJob=queue.shift()
+        try{if(closing||frozen)abort('unavailable');j.ok(await j.fn())}catch(err){j.no(err)}
+        finally{currentJob=undefined}
       }}finally{draining=false}
     }
     async function stopTurn(){
@@ -319,6 +327,21 @@ try {
           if(control||recovering||replace||!peer?.isAlive())return finish(409,{error:'peer_not_ready'})
           frozen=false;return finish(200,status())
         }
+        if(req.url==='/cancel-turn'){
+          let s='';for await(const b of req){s+=b;if(s.length>100)return finish(400,{ok:false})}
+          const {requestId}=JSON.parse(s)
+          if(typeof requestId!=='string'||!/^[0-9a-f-]{36}$/.test(requestId))return finish(400,{ok:false})
+          // A Channel turn may be waiting behind a local console turn. Never
+          // translate a stale cancel into "stop whatever is running now".
+          const index=queue.findIndex(j=>j.requestId===requestId)
+          if(index>=0){
+            queue.splice(index,1)[0].ok({interrupted:true,text:'已撤回，未执行。'})
+          }else{
+            if(!busy||currentJob?.requestId!==requestId||currentJob.finished)return finish(409,{ok:false})
+            await stopTurn()
+          }
+          return finish(200,{ok:true})
+        }
         if(req.url==='/decision'){
           let input='';for await(const b of req){input+=b;if(input.length>200)return finish(400,{ok:false})}
           const d=JSON.parse(input)
@@ -327,7 +350,9 @@ try {
         }
         if(req.url!=='/turn')return finish(404,{error:'unsupported_request'})
         let s='';for await(const b of req){s+=b;if(s.length>16*1024*1024)abort('message_too_large')}
-        const {content,scheduledInput,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength,acceptImages,replyRef}=JSON.parse(s)
+        const {content,requestId,scheduledInput,images=[],ownerReview=false,verifiedOwner=false,verifiedPeer=false,verifiedPeerName,todoReview:canReviewTodo=false,captureLength,acceptImages,replyRef}=JSON.parse(s)
+        if(requestId!==undefined&&(typeof requestId!=='string'||!/^[0-9a-f-]{36}$/.test(requestId)||
+          currentJob?.requestId===requestId||queue.some(j=>j.requestId===requestId)))return finish(400,{ok:false})
         if(typeof content!=='string'||!Array.isArray(images)||images.length>10||
           images.some(i=>i?.type!=='image'||!['image/png','image/jpeg','image/webp'].includes(i.mimeType)||typeof i.data!=='string')||
           (images.length&&!peer?.features.image))abort('unsupported_input')
@@ -368,7 +393,7 @@ try {
         const answer=await schedule('channel',()=>{
           if(res.destroyed)abort('disconnected_before_submission')
           return turn([{type:'text',text:scheduled||content},...images],text=>emit({kind:'delta',text}),review,scheduled?'local-cron':'channel',!!scheduled||verifiedOwner===true||ownerReview===true,!scheduled&&verifiedPeer===true,verifiedPeerName,captureLength,scheduledInput,imageOutput,replyRef)
-        })
+        },false,requestId)
         return finish(200,{kind:'final',...answer})
       }catch(err){if(res.headersSent)res.end(JSON.stringify({kind:'error',error:'turn_incomplete',notice:err.receipt})+'\n');else finish(400,{error:'request_rejected'})}
     })

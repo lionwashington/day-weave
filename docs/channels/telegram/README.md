@@ -8,6 +8,8 @@ token lives only at this single daemon exit; agent processes never touch it.
 
 > Implementation-level design / invariants / historical decisions are in [`ARCHITECTURE.md`](ARCHITECTURE.md) (as-built).
 
+Sent the wrong task? Use `to main: /stop` or [other in-chat turn controls](../../KA_CLI_USAGE.md#in-chat-turn-controls).
+
 ```
 Owner's Telegram DM
   │ ① getUpdates long-poll (daemon owns the token exclusively, offset cursor)

@@ -97,6 +97,29 @@ check `ka services status`, `ka services doctor`, `ka workshop startup-plan`
 and `ka workshop check-defaults`. A paused or empty Workshop may have no
 session. Do not change the global socket or start a second server.
 
+### In-chat turn controls
+
+These are **chat messages**, not host CLI commands. In Telegram owner DMs,
+authorized Lark chats or WhatsApp (including Message Yourself), address one
+Codex or Antigravity mate explicitly by name or number. A bare command uses
+the last single target. For example:
+
+| Message | Effect |
+|---|---|
+| `to main: /queue` | Show the current state and this chat's wait count, types and ages (first 10, no message bodies). |
+| `to main: /stop` | Request cancellation of the current chat turn; leave later messages intact. |
+| `to main: /interrupt Use the revised dates` | Request cancellation and place the correction first, ahead of waiting messages. |
+| `to main: /clear` | Discard this chat's waiting messages, not the current turn. |
+| `to main: /stopall` | Stop the current turn and clear this chat's waiters for **this mate**, not the Workshop. |
+
+Send controls as standalone text, not captions, multi-target messages or
+broadcasts. They do not stop another chat, a local console turn, a peer
+delegation or cron. `/interrupt` does not clear older queued instructions;
+use `/stopall` then send the corrected request if those are wrong too.
+Acknowledgement means **requested**, not guaranteed stopped. Wait for the
+turn result or recheck `/queue`. Already performed actions are not rolled back.
+For runtime and upgrade limits see [turn control](components/workshop-runtime-interface.md#channel-turn-control).
+
 For a configured **standalone** installation with no running server, use
 `ka channel start`, optionally `ka kb start`, then `ka workshop`.
 For managed deployments [follow the native runbook](components/service-design.md).
