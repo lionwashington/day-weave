@@ -62,6 +62,16 @@ MCP fanout, capture stream or switch journal. A correction is a new ordinary
 turn with the same owner provenance. It does not inject input into a tool.
 Queue counts exclude not-yet-received platform messages and local pane input.
 
+Waiting numbers are allocated on enqueue, per authenticated chat within a
+live runtime target. They are independent of FIFO position and never reused
+within that queue, even after draining. The current delivery is not a waiter.
+`/queue N` and `/clear N` select the same chat's waiting entry synchronously
+before any network I/O. Only withdrawal releases its delivery reservation;
+neither operation invokes native cancellation. Adapters mark generated
+attachment placeholders so previews do not copy file names or storage metadata.
+Numbers and previews have no separate persistent store. Replacing a target
+or restarting Channel starts a new queue.
+
 - Codex cancels using the bound thread and the ID from the accepted
   `turn/start` response. An early stop latches until binding or withdraws
   the entry before submission. A late completion cannot retarget a stop.

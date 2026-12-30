@@ -425,6 +425,7 @@ async function deliverTelegramGroup(updates: any[], mediaGroupId?: string): Prom
     : `\n (${failed} attachment download(s) failed; remaining files only)`
   const first = messages[0]
   await inboundDispatch(rawTargets, content, {
+    ...(!p.body && refs.length ? {attachment_placeholder:true} : {}),
     telegram_owner_dm: first.chat?.type==='private'&&String(first.chat.id)===cfg.owner_chat_id&&telegramPlatform.isSelf(first),
     ...((!p.matched && p.body!==routingText) || first.forward_origin || first.forward_date ? {literal_text:true} : {}),
     chat_id: first.chat?.id ?? cfg.owner_chat_id,

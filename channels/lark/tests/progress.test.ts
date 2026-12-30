@@ -46,6 +46,27 @@ test('webhook requires a top-level receipt and cannot expose error bodies or fol
   assert.ok(options.signal instanceof AbortSignal)
 })
 
+test('long plain queue replies fit the webhook, preserve Unicode and stop on a missing receipt', async t => {
+  const parts:string[] = []
+  let failAt = 0
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    assert.equal(url,'https://owner.invalid')
+    const body=String(init.body)
+    assert.ok(Buffer.byteLength(body)<20_000)
+    parts.push(JSON.parse(body).content.text)
+    return Response.json({code:parts.length===failAt ? 1 : 0})
+  })
+  const text='等待消息 7\n'+('🚥一\n\t"\u0001'.repeat(5000))
+  assert.equal(await larkPlatform.send('owner',text),null)
+  assert.ok(parts.length>=3)
+  assert.equal(parts.join(''),text)
+  assert.ok(parts.every(s=>Buffer.from(s).toString()===s))
+  const firstTwo=parts.splice(0).slice(0,2)
+  failAt=2
+  assert.ok(await larkPlatform.send('owner',text))
+  assert.deepEqual(parts,firstTwo)
+})
+
 function setup(t: TestContext, failure: 'create' | 'send' | 'update' | 'none',
   onPost?: (options: RequestInit, index: number) => Promise<void>) {
   process.env.LARK_MOCK_CARDKIT_FAIL = failure === 'create' ? '1' : '0'
