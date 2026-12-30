@@ -68,9 +68,6 @@ export class TurnControl {
 export class TurnQueue {
   private waiting: Entry[] = []
   private active?: { entry: Entry; control: TurnControl; started: number }
-  // Numbers belong to the waiting message, not its position in this snapshot.
-  // Do not recycle them on clear, drain, promotion or priority insertion.
-  private readonly lastId = new Map<string, number>()
   private readonly run: (source: RuntimeTargetMessage, control: TurnControl) => Promise<void>
   private readonly emit: Emit
   constructor(run: TurnQueue['run'], emit: Emit) {
@@ -79,16 +76,24 @@ export class TurnQueue {
   }
   get busy() { return !!this.active || this.waiting.length > 0 }
 
+  // Only current waiters reserve numbers. A priority correction may put
+  // the largest number at the front, so neither length nor tail is enough.
+  private nextWaitingId(chat: string) {
+    let max = 0
+    for (const entry of this.waiting) {
+      if (entry.owner && entry.source.meta.chat_id === chat && entry.id !== undefined) {
+        max = Math.max(max, entry.id)
+      }
+    }
+    return max + 1
+  }
+
   add(source: RuntimeTargetMessage, platform: string, externalBusy = false, first = false): Promise<void> {
     const owner = ownerTurn(platform, source)
     if (owner) void this.emit({type:'pending', queued:this.busy || externalBusy}, source)
     return new Promise((resolve, reject) => {
       const entry: Entry = { source, owner, resolve, reject, received: performance.now() }
-      if (owner && this.busy) {
-        const chat = source.meta.chat_id
-        entry.id = (this.lastId.get(chat) ?? 0) + 1
-        this.lastId.set(chat,entry.id)
-      }
+      if (owner && this.busy) entry.id = this.nextWaitingId(source.meta.chat_id)
       if (first) this.waiting.unshift(entry)
       else this.waiting.push(entry)
       this.next()

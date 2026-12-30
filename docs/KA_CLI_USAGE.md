@@ -114,12 +114,17 @@ the last single target. For example:
 | `to main: /clear 2` | Discard only waiting message **2**, without interrupting the current turn. |
 | `to main: /stopall` | Stop the current turn and clear this chat's waiters for **this mate**, not the Workshop. |
 
-Use the number printed beside a waiter, **not its row position**. If 1 starts
-running, 2 stays 2. A priority correction can appear first with a larger
-number. Once an item starts or is removed, looking it up or clearing it
-returns “not found” without affecting anything else. Numbers belong to one
-chat and mate's live queue. Recheck `/queue` after a restart, session change
-or target switch. `/stop` and `/stopall` do not take numbers.
+Use the number printed beside a waiter, **not its row position**. Existing
+waiters keep their numbers. New messages get one more than the largest
+number still waiting for this chat and mate, or 1 if none are waiting.
+For example, clearing 2 from 1, 2, 3 leaves 1, 3; the next number is 4.
+Clear 4 and its replacement gets 4 again. Priority corrections can appear
+first with a larger number. The active turn does not reserve a number.
+
+`/queue N` and `/clear N` refer to the **current** waiter with that number.
+If absent, the response is “not found”. Since numbers can be reused, check
+`/queue` before repeating an old `/clear N` or changing targets. `/stop`
+and `/stopall` do not take numbers.
 
 Previews show up to 100 characters, followed by `......` only when truncated.
 Details preserve line breaks. Both are posted back into the originating chat,
