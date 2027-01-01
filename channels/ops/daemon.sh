@@ -127,6 +127,13 @@ if d.get('transport') == 'baileys':
     print(f"  inbound {os.environ['INBOUND']} · event-driven")
 elif 'inbound_health' in d:
     print(f"  inbound {os.environ['INBOUND']} · last poll {d.get('last_poll_at') or '-'} · errors {d.get('poll_errors_total', 0)}")
+if 'poll_recoveries_total' in d:
+    print("  polling:", numeric(d, ('poll_recoveries_total','poll_pool_resets_total','poll_retry_in_ms',
+                                   'poll_outage_ms','last_poll_outage_ms','last_message_lag_ms','max_message_lag_ms')))
+    fault = d.get('last_poll_error')
+    if isinstance(fault,dict) and fault.get('kind') in ('auth','rate_limit','conflict','upstream','http',
+                                                       'timeout','dns','network','invalid_response','handle_update'):
+        print("  last poll error:", fault['kind'], numeric(fault, ('http_status','api_code','elapsed_ms','delay_ms')))
 names = sorted(on.keys(), key=lambda n: nums.get(n, 999))
 if names:
     print(f"  {'CHANNEL':<16}{'#':<5}{'RUNTIME':<9}{'ONLINE':<8}ALIVE")

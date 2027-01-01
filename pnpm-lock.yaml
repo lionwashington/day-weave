@@ -40,6 +40,9 @@ importers:
       grammy:
         specifier: ^1.39.3
         version: 1.43.0
+      node-fetch:
+        specifier: 2.7.0
+        version: 2.7.0
       yaml:
         specifier: ^2.4.0
         version: 2.8.3

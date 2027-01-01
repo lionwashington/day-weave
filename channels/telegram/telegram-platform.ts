@@ -4,7 +4,7 @@
  * channel-core provides the platform-independent kernel (sessions, routing,
  * dispatch, MCP server, HTTP, probe-M6 + reconnect). This module implements the
  * Platform interface — everything Telegram-specific:
- *   inbound    : Bot.api.getUpdates long-poll (single offset cursor)
+ *   inbound    : TelegramPoller getUpdates long-poll (single offset cursor)
  *   outbound   : Bot.api.sendMessage(owner_chat_id, …)
  *   identity   : isSelf = update.message.from.id === owner_chat_id
  *   attachment : getFile → download bytes to ATTACH_DIR
@@ -18,6 +18,7 @@
 import {downloadOriginal, releaseDownloads} from '../core/src/copyparty.ts'
 import { transfers } from '../core/src/transfer.ts'
 import { Bot, InputFile } from 'grammy'
+import { TelegramPoller } from './poll-recovery.ts'
 import {verificationUrl} from '../../workshop/ops/runtimes/antigravity/verification-url.mjs'
 import { randomUUID } from 'node:crypto'
 import { retryTelegramEdit, canRetryTelegramSend } from './retry-edit.ts'
@@ -164,13 +165,12 @@ let OWNER_ID: number
 let TOKEN: string
 let bot: Bot
 let lastPollAt = ''
-let pollErrors = 0
-let inboundFailed = false
+let poller: TelegramPoller
 let lastProgress = Date.now()
 function inboundHealth() {
   const staleMs = Math.max(30_000, cfg.poll_timeout * 1000, cfg.poll_hard_timeout_ms) + 15_000
   if (Date.now() - lastProgress > staleMs) return 'stale'
-  if (inboundFailed || failedGroups.size) return 'degraded'
+  if (poller.degraded || failedGroups.size) return 'degraded'
   return lastPollAt ? 'healthy' : 'starting'
 }
 let running = true
@@ -573,20 +573,13 @@ async function handleUpdate(u: any): Promise<'ok' | 'stop'> {
 // Single long-poll loop (B1).
 async function pollLoop(): Promise<void> {
   while (running) {
-    let phase = 'getUpdates'
+    const updates = await poller.receive(state.offset)
+    if (!updates) continue // failed polls have already backed off; cursor is unchanged
+    const start = performance.now()
     try {
-      // The client-side hard cap that bounds this call lives in grammY's
-      // client.timeoutSeconds (set from poll_hard_timeout_ms in initTelegram). A stuck
-      // getUpdates aborts there and lands in the catch below, which reconnects on the
-      // next iteration (offset NOT advanced → no message lost). Without it grammY would
-      // wait out its 500s default and hang inbound for ~8 min.
-      const updates = await bot.api.getUpdates({
-        offset: state.offset,
-        timeout: cfg.poll_timeout,
-        allowed_updates: ['message','callback_query'],
-      })
-      phase = 'handleUpdate'
-      lastPollAt = new Date().toISOString()
+      const receivedAt = Date.now()
+      lastPollAt = new Date(receivedAt).toISOString()
+      poller.observe(updates, OWNER_ID, receivedAt)
       if (updates.length > 0) log(`getUpdates: ${updates.length} update(s); next offset=${state.offset}`)
       let deferred = false
       for (const u of updates) {
@@ -596,17 +589,13 @@ async function pollLoop(): Promise<void> {
         lastProgress = Date.now()
         if (r === 'stop') { deferred = true; break }
       }
-      if (inboundFailed) log('Telegram inbound recovered')
-      inboundFailed = false
+      poller.recovered()
       lastProgress = Date.now()
       if (deferred) await sleep(3000)
     } catch {
       // Keep exactly one consumer. Retry from the last committed offset;
       // never print update contents, transport URLs or filesystem errors.
-      pollErrors++
-      inboundFailed = true
-      log(`${phase} failed; resuming from committed offset after backoff`)
-      await sleep(3000)
+      await poller.handleError(start)
     }
   }
 }
@@ -616,18 +605,22 @@ async function pollLoop(): Promise<void> {
 // latest pending update without confirming it; we set offset past it.
 async function anchorOffsetIfFresh(): Promise<void> {
   if (existsSync(STATE_PATH)) return  // not a fresh boot — keep persisted offset
+  const latest = await poller.receive(-1, true)
+  // Never repeat -1 after waiting: it could skip new arrivals during backoff.
+  if (!latest) return
+  const start = performance.now()
   try {
-    const latest = await bot.api.getUpdates({ offset: -1, timeout: 0, allowed_updates: ['message','callback_query'] })
     if (latest.length > 0) {
-      state.offset = latest[latest.length - 1].update_id + 1
-      saveState(state)
+      const next = { ...state, offset: latest[latest.length - 1].update_id + 1 }
+      saveState(next)
+      state = next
       log(`anchored offset at ${state.offset} (skipped ${latest.length} backlog update(s))`)
     } else {
       saveState(state)
       log(`fresh boot, no backlog; offset starts at ${state.offset}`)
     }
   } catch {
-    log(`anchor getUpdates failed (will start at offset ${state.offset})`)
+    await poller.handleError(start)
   }
 }
 
@@ -743,7 +736,7 @@ export const telegramPlatform: Platform = {
       ok: health === 'healthy' || health === 'starting',
       inbound_health: health,
       last_progress_age_ms: Math.max(0, Date.now() - lastProgress),
-      poll_errors_total: pollErrors,
+      ...poller.status(),
       last_poll_at: lastPollAt,
       offset: state.offset,
       pending_attachment_batches: Object.keys(state.pending_media_groups ?? {}).length,
@@ -759,9 +752,14 @@ export const telegramPlatform: Platform = {
   async startInbound(dispatch: InboundDispatch): Promise<void> {
     inboundDispatch = dispatch
     await anchorOffsetIfFresh()
+    if (!running) return
     for (const groupKey of Object.keys(state.pending_media_groups ?? {})) scheduleMediaGroup(groupKey)
     log(`getUpdates long-poll starting (timeout=${cfg.poll_timeout}s, offset=${state.offset})`)
     void pollLoop()
+  },
+  async stopInbound() {
+    running = false
+    poller.close()
   },
 }
 
@@ -788,10 +786,9 @@ export function initTelegram() {
   // apiRoot override (env): prod unset → real api.telegram.org; e2e points it at a
   // mock Telegram Bot API for full black-box coverage without real Telegram.
   const apiRoot = process.env.TELEGRAM_API_ROOT
-  // grammY's default client.timeoutSeconds is 500 (~8m20s) — THE reason a half-dead
-  // socket hung inbound for ~9 min (grammY waited out its own 500s cap). Lower it to
-  // poll_hard_timeout_ms so a stuck request aborts (grammY's own AbortSignal) and the
-  // pollLoop's catch reconnects on the next iteration. 0 keeps grammY's 500s default.
+  running = true
+  poller = new TelegramPoller(apiRoot || 'https://api.telegram.org', TOKEN, cfg, log)
+  // Keep the existing grammY budget for outbound calls and downloads.
   const clientOpts: Record<string, any> = {}
   if (apiRoot) clientOpts.apiRoot = apiRoot
   if (cfg.poll_hard_timeout_ms > 0) clientOpts.timeoutSeconds = Math.ceil(cfg.poll_hard_timeout_ms / 1000)

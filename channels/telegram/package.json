@@ -4,12 +4,13 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "node --experimental-strip-types --test tests/unit.test.ts tests/e2e.test.ts tests/codex-e2e.test.ts"
+    "test": "node --experimental-strip-types --test tests/unit.test.ts tests/e2e.test.ts tests/codex-e2e.test.ts tests/poll-timeout.test.ts tests/poll-recovery.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "express": "^4.21.2",
     "grammy": "^1.39.3",
+    "node-fetch": "2.7.0",
     "yaml": "^2.4.0"
   }
 }

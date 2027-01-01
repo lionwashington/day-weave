@@ -43,7 +43,10 @@ export interface MockTelegram {
   close(): Promise<void>
 }
 
-export async function startMockTelegram(): Promise<MockTelegram> {
+export async function startMockTelegram(
+  interceptPoll?: (req: express.Request, res: express.Response) => boolean,
+  interceptSend?: (req: express.Request, res: express.Response) => boolean,
+): Promise<MockTelegram> {
   const app = express()
   const documents: Buffer[] = []
   const documentResponses: number[] = []
@@ -81,6 +84,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   // grammy posts to ${apiRoot}/bot<token>/<method>
   app.post('/bot:token/getUpdates', (req, res) => {
     getUpdatesCount++
+    if (interceptPoll?.(req, res)) return
     // Hang mode: never respond → the request stays open until the CLIENT aborts it.
     // This IS a half-dead TCP socket — the exact symptom we're reproducing.
     if (hang) return
@@ -95,6 +99,7 @@ export async function startMockTelegram(): Promise<MockTelegram> {
   })
   app.post('/bot:token/sendMessage', (req, res) => {
     sendAttempts++
+    if (interceptSend?.(req, res)) return
     if (sendFailures > 0) {
       sendFailures--
       if (acceptFailedSend) sentMsgs.push({ chat_id: String(req.body?.chat_id ?? ''), text: String(req.body?.text ?? '') })

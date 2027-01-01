@@ -33,7 +33,8 @@ Owner's Telegram DM
 | File | Purpose |
 |---|---|
 | `telegram-platform.ts` | the telegram platform adapter (getUpdates polling, send, identity), driven by the `channels/core` kernel |
-| `package.json` | dependencies: `@modelcontextprotocol/sdk` + `express` + `grammy` |
+| `poll-recovery.ts` | single inbound connection pool, retry policy and redacted diagnostics |
+| `package.json` | dependencies: `@modelcontextprotocol/sdk`, `express`, `grammy`, `node-fetch`, `yaml` |
 | `daemon.sh` | foreground runner: exports `KA_HOME` → runs the `daemon.mjs` bundle under `flock`. **Don't run directly**, use `start.sh` |
 | `start.sh` | idempotent launch: probe → orphan cleanup → background launch → wait 5s |
 | `stop.sh` / `status.sh` | `POST /api/shutdown` / `GET /api/status` |
@@ -141,6 +142,13 @@ TG_CHANNEL_PORT=9999 channels/telegram/tg-ch main   # change daemon port (defaul
 - `secrets.yaml` is `chmod 600` and gitignored; CC processes never see the token.
 
 ## Troubleshooting
+
+For late messages, check `ka channel status --json` first. `last_message_lag_ms`
+measures time before Channel received the message, not time spent in a mate.
+`last_poll_error` is historical: check `inbound_health` and `poll_retry_in_ms`
+for the current condition. During `rate_limit`, let the server-requested wait
+expire. Do not run another `getUpdates` consumer or restart to skip the wait.
+See [recovery behavior and metrics](ARCHITECTURE.md#polling-recovery).
 
 | Symptom | Cause / Handling |
 |---|---|
