@@ -276,9 +276,27 @@ test('Telegram routes an owner message through a persistent Codex target', async
     assert.deepEqual(turns().slice(-3),['wait-for-interrupt','corrected','after-correction'])
     assert.ok(!turns().includes('should-be-cleared'))
     push(12, 'to codex-main: wait-for-interrupt')
-    assert.ok(await waitFor(()=>turns().at(-1)==='wait-for-interrupt',5000))
+    const binding = () => {
+      const {bindings} = JSON.parse(readFileSync(join(daemon.dataDir, 'bindings.json'), 'utf8'))
+      return Object.values(bindings).find((b: any) => b.channelName === 'codex-main') as {activeTurnId?:string} | undefined
+    }
+    assert.ok(await waitFor(() => {
+      try {
+        const state = JSON.parse(readFileSync(statePath, 'utf8'))
+        const latest = state.requests.filter((r:any) => r.method === 'turn/start').at(-1)
+        const turn = state.threads['thread-1'].turns.at(-1)
+        return latest.params.input[0].text === 'wait-for-interrupt' &&
+          turn.status === 'inProgress' && binding()?.activeTurnId === turn.id
+      } catch { return false } // wait for both the fake's snapshot and the binding
+    },5000))
     push(13, 'to codex-main: /stop')
     assert.equal(await waitFor(() => telegram.sent().some(message => message.text.includes('Interrupt requested.')), 5_000), true)
+    // The notification only confirms the request. Don't tear down the socket
+    // while the interrupt RPC and its turn/completed notification are in flight.
+    assert.ok(await waitFor(() => {
+      const current = binding()
+      return !!current && !current.activeTurnId
+    },5000), 'the interrupted turn must be released before shutdown')
   } finally {
     await daemon.stop()
     await appServer.close()

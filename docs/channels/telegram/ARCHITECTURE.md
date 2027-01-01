@@ -55,7 +55,7 @@ the first chunk; finalization sends any remaining chunks as follow-up messages.
   - `config/secrets.yaml` → `channels.telegram.{token, owner_chat_id}` — the bot token and the single allowed owner. The daemon **fails closed** on an empty token or owner (no fallback, no default).
   - `config/config.yaml` → `channels.telegram.{port, ...}` — non-secret host/port/poll tuning.
 
-> Note that the grammy `Bot` is used only for raw API calls (`getUpdates` / `sendMessage`) and **never calls `bot.start()`** — otherwise grammy would spin up its own long-polling loop and compete with this daemon for "the single allowed getUpdates consumer". The offset cursor is advanced manually by the daemon.
+> grammY handles outbound calls and file lookup. **Never call `bot.start()`**: `poll-recovery.ts` owns the sole `getUpdates` loop's transport, separate from outbound sockets. The daemon advances the offset manually.
 
 ---
 
@@ -78,7 +78,7 @@ the first chunk; finalization sends any remaining chunks as follow-up messages.
 
 ## 4. Inbound Path (Telegram → CC)
 
-A single `pollLoop()`: a `bot.api.getUpdates({ offset, timeout: poll_timeout, allowed_updates: ['message'] })` long-poll loop (not per-group). Each update goes through `handleUpdate`:
+A single `pollLoop()` requests `getUpdates` with the committed offset and `allowed_updates: ['message','callback_query']` (not per-group). Each update goes through `handleUpdate`:
 
 1. **owner-only filter + empty-message discard**: a deliverable message must have `from.id === OWNER_ID` and carry text **or** one of the attachment types. Everything else → advance the offset (acked) but do not deliver. This prevents prompt injection.
 2. **No registered targets**: `totalTargetCount() === 0` → defer owner messages without advancing the offset. Poll again when targets reconnect.
@@ -267,6 +267,7 @@ A CC has [two] independent connections to the daemon: ① the **tool client** (P
 |---|---|---|
 | `http_port` | 9877 | MCP-over-HTTP (127.0.0.1) |
 | `poll_timeout` | 25s | getUpdates long-poll |
+| `poll_hard_timeout_ms` | (poll_timeout + 10s) × 1000 | Deadline including response body. 0 retains the legacy 500s normal-poll fallback. |
 | `PER_NAME_FIFO_CAP` | 4 | per-channel session cap |
 | `PROBE_INTERVAL_MS` | 5s | ping probe period |
 | `PROBE_TIMEOUT_MS` | 4s | pong wait window |
@@ -289,6 +290,36 @@ backs off and resumes from the committed offset. Failed offset writes do not
 advance the in-memory cursor; an already committed attempt is not replayed.
 `failed_attachment_batches` counts groups that failed to finish flushing.
 They keep inbound health degraded even if the next long poll succeeds.
+
+### Polling recovery
+
+After a timeout, DNS/network failure, invalid response or
+5xx, back off 1s, 2s, then 3s per attempt. Every second consecutive transient
+failure replaces only the inbound pool. Retry with at most a 3s Telegram poll
+and 8s client deadline until the first valid response, then resume normal
+polling. A 429 also gets a short probe, but only after waiting at least the
+larger of Telegram `parameters.retry_after`, HTTP `Retry-After` and the 3s
+fallback. The same floor applies on first boot: if the one-time `offset=-1`
+anchor fails, fall back to the initial cursor after waiting, not another
+negative offset that could skip new arrivals. Pending backlog can then replay.
+Authentication failures, conflicts, and local update errors do not rotate
+connections. Waiting and diagnostics are per-process, not persisted.
+
+`ka channel status --json` exposes:
+
+- `last_poll_error`: `phase`, `kind`, HTTP status (null if none), API code,
+  timestamp, elapsed time, server retry floor and selected delay. Retained
+  after recovery. No raw errors, body or request URL.
+- `poll_probe`, `poll_retry_in_ms`, `poll_pool_resets_total`, `poll_recoveries_total`,
+  `poll_outage_ms` (0 if healthy) and `last_poll_outage_ms`. Incident time runs
+  from first detected failure through the next successfully handled poll,
+  not from the start of the first failed request.
+- `last_message_lag_ms` / `max_message_lag_ms`: owner message timestamp to first
+  receipt of that update, before downloads, dispatch, model processing or send.
+  Approximate (Telegram timestamps have second precision; clocks may differ).
+  Replays, callbacks, and messages from other users do not update these metrics.
+
+### Delivery
 
 For synchronous runtime `/deliver`, HTTP 200 means a confirmed platform send,
 not that the owner read the message. A held switch queue returns 202 with
